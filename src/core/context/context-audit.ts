@@ -11,10 +11,13 @@ import {
 	type ContextEvidence,
 	type ContextSelection,
 } from "./goal-pins.js";
+import type { PersonalMemoryItem } from "./personal-memory.js";
 
 export interface ContextAuditOptions {
 	pinsBudget?: number;
 	recentBudget?: number;
+	/** Saved memories merged into GoalPins, same as `_context pins`. */
+	memories?: PersonalMemoryItem[];
 }
 
 export interface ContextAudit {
@@ -41,6 +44,7 @@ function renderEvidence(items: ContextEvidence[], limit = 3): string[] {
 export function auditContext(events: EventBase[], options: ContextAuditOptions = {}): ContextAudit {
 	const pins = selectGoalPins(events, {
 		tokenBudget: options.pinsBudget ?? 1200,
+		memories: options.memories,
 	});
 	const recent = selectRecentContext(events, { tokenBudget: options.recentBudget ?? 2000 });
 	const pinIds = ids(pins);

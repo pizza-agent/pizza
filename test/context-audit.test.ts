@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
 import { auditContext } from "../src/core/context/context-audit.js";
+import type { PersonalMemoryItem } from "../src/core/context/personal-memory.js";
 import { contextCommand } from "../src/builtin-extensions/context-router/index.js";
 import type { ExtensionContext } from "../src/core/extensions/types.js";
 
@@ -68,13 +72,70 @@ describe("context audit", () => {
 		expect(audit.risk).toBe("low");
 	});
 
+	it("reports saved memories as pins-only when they are outside the recent window", () => {
+		const memory: PersonalMemoryItem = {
+			id: "mem_stable",
+			kind: "constraint",
+			text: "never change the public API",
+			scope: "project",
+			sourceEventId: "not-in-recent",
+			workspaceId: "ws1",
+			confidence: 1,
+			createdAt: 0,
+			updatedAt: 0,
+			createdBy: "user_explicit",
+		};
+		const audit = auditContext(store.query({}), {
+			pinsBudget: 2000,
+			recentBudget: 2000,
+			memories: [memory],
+		});
+		const pinned = audit.pinsOnly.find((item) => item.type === "MEMORY");
+		expect(pinned?.eventId).toBe("memory:mem_stable");
+		expect(pinned?.summary).toContain("never change the public API");
+		expect(audit.recent.evidence.some((item) => item.eventId === "memory:mem_stable")).toBe(false);
+		expect(audit.risk).toBe("high");
+	});
+
 	it("parses and executes _context audit", async () => {
 		expect(contextCommand.parseArguments?.(["audit", "--budget", "1000", "--json"], undefined, {})).toMatchObject({
 			subcommand: "audit",
 			budget: 1000,
 			json: true,
 		});
+		expect(contextCommand.classify?.({ subcommand: "audit" })).toMatchObject({ category: "file_read" });
 		const result = await contextCommand.execute("ctx-audit", { subcommand: "audit" }, undefined, undefined, ctx);
 		expect((result.content[0] as { text: string }).text).toContain("Context audit");
+	});
+
+	it("merges saved memories into _context audit the same way pins does", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pizza-context-audit-"));
+		const previous = process.env.PIZZA_CODING_AGENT_DIR;
+		process.env.PIZZA_CODING_AGENT_DIR = dir;
+		try {
+			const eventId = store.query({})[0]?.event_id;
+			await contextCommand.execute(
+				"ctx-remember",
+				{ subcommand: "remember", eventId, scope: "project", kind: "constraint" },
+				undefined,
+				undefined,
+				ctx,
+			);
+			const result = await contextCommand.execute(
+				"ctx-audit-memory",
+				{ subcommand: "audit", budget: 2000 },
+				undefined,
+				undefined,
+				ctx,
+			);
+			const audit = result.details as { pinsOnly: Array<{ type: string; summary: string }>; risk: string };
+			expect(audit.pinsOnly.some((item) => item.type === "MEMORY" && item.summary.includes("public API stable"))).toBe(true);
+			expect(audit.risk).toBe("high");
+			expect(contextCommand.classify?.({ subcommand: "audit" })?.category).toBe("file_read");
+		} finally {
+			if (previous === undefined) delete process.env.PIZZA_CODING_AGENT_DIR;
+			else process.env.PIZZA_CODING_AGENT_DIR = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
