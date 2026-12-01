@@ -7,6 +7,7 @@
  *   _context recent [--budget 2000] [--json]
  *   _context path <path> [--budget 2000] [--json]
  *   _context route <query> [--json]
+ *   _context audit [--budget N] [--json]
  *
  *   _context remember <event_id> [--kind constraint] [--scope project|session|global]
  *                                   [--text "..."] [--confidence 0.9] [--expires ISO]
@@ -33,6 +34,7 @@ import {
 	summarizeEvent,
 	type ContextSelection,
 } from "../../core/context/goal-pins.js";
+import { auditContext } from "../../core/context/context-audit.js";
 import {
 	PersonalMemoryStore,
 	type MemoryKind,
@@ -41,7 +43,7 @@ import {
 
 export const CONTEXT_ROUTER_EXTENSION_ID = "context-router";
 
-type Subcommand = "pins" | "recent" | "path" | "route" | "remember" | "forget" | "memories" | "export" | "help";
+type Subcommand = "pins" | "recent" | "path" | "route" | "audit" | "remember" | "forget" | "memories" | "export" | "help";
 
 interface ContextArgs {
 	subcommand: Subcommand;
@@ -65,6 +67,7 @@ const USAGE = [
 	"_context recent [--budget N] [--json]",
 	"_context path <path> [--budget N] [--json]",
 	"_context route <query> [--json]",
+	"_context audit [--budget N] [--json]",
 	"_context remember <event_id> [--kind constraint|preference|decision|fact] [--scope session|project|global] [--text ...] [--confidence 0-1] [--expires ISO]",
 	"_context forget <memory_id>",
 	"_context memories [--json]",
@@ -78,7 +81,7 @@ function parseArgs(args: string[]): ContextArgs {
 	const raw = (args[0] ?? "help").toLowerCase();
 	const alias: Record<string, Subcommand> = { pin: "remember", unpin: "forget" };
 	const subcommand = (alias[raw] ?? raw) as Subcommand;
-	if (!["pins", "recent", "path", "route", "remember", "forget", "memories", "export", "help"].includes(subcommand)) {
+	if (!["pins", "recent", "path", "route", "audit", "remember", "forget", "memories", "export", "help"].includes(subcommand)) {
 		throw new Error(`Unknown _context subcommand: ${raw}\n\n${USAGE}`);
 	}
 	const parsed: ContextArgs = { subcommand };
@@ -151,6 +154,7 @@ export const contextCommand: CliCommandDefinition<ContextArgs> = {
 	usage: USAGE,
 	promptGuidelines: [
 		"Use _context pins for early user constraints, and _context recent for next-action work.",
+		"Use _context audit to see whether early pins are absent from the recent window before choosing a strategy.",
 		"Use _context remember only when the user explicitly asks to remember something.",
 	],
 	parseArguments: parseArgs,
@@ -195,6 +199,13 @@ export const contextCommand: CliCommandDefinition<ContextArgs> = {
 					? selectGoalPins(events, { tokenBudget: budget, limit, memories })
 					: selectRecentContext(events, { tokenBudget: budget });
 				return asResult(selection, params.json);
+			}
+			case "audit": {
+				const audit = auditContext(events, { pinsBudget: budget, recentBudget: budget, memories });
+				return {
+					content: [{ type: "text", text: params.json ? JSON.stringify(audit, null, 2) : audit.markdown }],
+					details: audit,
+				};
 			}
 			case "remember": {
 				const event = events.find((candidate) => candidate.event_id === params.eventId);
