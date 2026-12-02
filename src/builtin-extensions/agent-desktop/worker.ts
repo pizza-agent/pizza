@@ -11,6 +11,7 @@ import { delimiter, join } from "node:path";
 import { connect } from "node:net";
 import { resolveCliSpawn } from "../../../packages/rpc/cli-spawn.js";
 import type { DesktopRunOptions, DesktopRunResult } from "./runner.js";
+import { workerSocketPath, workerTokenPath } from "./worker-paths.js";
 
 const REQUEST_TIMEOUT_MS = 120_000;
 const SPAWN_WAIT_MS = 5_000;
@@ -19,7 +20,7 @@ const RESPAWN_COOLDOWN_MS = 10_000;
 let lastSpawnAt = 0;
 
 function socketPath(): string {
-	return process.env.PIZZA_DESKTOP_WORKER_SOCKET ?? join(homedir(), ".pizza", "desktop-worker.sock");
+	return workerSocketPath();
 }
 
 function probe(path: string): Promise<boolean> {
@@ -101,7 +102,7 @@ async function ensureWorker(path: string): Promise<boolean> {
  */
 function readWorkerToken(path: string): string | undefined {
 	try {
-		return readFileSync(`${path}.token`, "utf8").trim() || undefined;
+		return readFileSync(workerTokenPath(path), "utf8").trim() || undefined;
 	} catch {
 		// Worker started before token auth or still writing; the request goes
 		// without one and an unauthorized reply falls back to the CLI.

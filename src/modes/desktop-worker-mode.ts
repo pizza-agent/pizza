@@ -19,6 +19,7 @@ import { execCommand } from "../core/exec/exec.js";
 import { loadDesktopFfi, type FfiAdapter } from "../builtin-extensions/agent-desktop/ffi.js";
 import { dispatchViaFfi } from "../builtin-extensions/agent-desktop/ffi-dispatch.js";
 import { resolveAgentDesktop } from "../builtin-extensions/agent-desktop/resolve-binary.js";
+import { isPipePath, workerSocketPath, workerTokenPath } from "../builtin-extensions/agent-desktop/worker-paths.js";
 
 interface WorkerRequest {
 	id: number;
@@ -39,7 +40,7 @@ interface WorkerResponse {
 }
 
 export function desktopWorkerSocketPath(agentDir = join(homedir(), ".pizza")): string {
-	return process.env.PIZZA_DESKTOP_WORKER_SOCKET ?? join(agentDir, "desktop-worker.sock");
+	return workerSocketPath(agentDir);
 }
 
 export interface DesktopWorkerHandle {
@@ -126,20 +127,21 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 		socket.on("error", () => pending.delete(socket));
 	});
 
-	if (existsSync(socketPath)) {
-		// A live worker already owns this path — a second instance must not
-		// unlink it and strand the incumbent. Probe first; exit when it answers.
-		const alive = await new Promise<boolean>((resolvePromise) => {
-			const probe = connect(socketPath);
-			probe.once("connect", () => {
-				probe.destroy();
-				resolvePromise(true);
-			});
-			probe.once("error", () => resolvePromise(false));
+	// A live worker may already own this path — a second instance must not
+	// unlink it and strand the incumbent. Probe unconditionally: on Windows the
+	// path is a named pipe, for which existsSync is never true.
+	const alive = await new Promise<boolean>((resolvePromise) => {
+		const probe = connect(socketPath);
+		probe.once("connect", () => {
+			probe.destroy();
+			resolvePromise(true);
 		});
-		if (alive) {
-			return null;
-		}
+		probe.once("error", () => resolvePromise(false));
+	});
+	if (alive) {
+		return null;
+	}
+	if (!isPipePath(socketPath) && existsSync(socketPath)) {
 		unlinkSync(socketPath);
 	}
 	await new Promise<void>((resolvePromise, rejectPromise) => {
@@ -149,13 +151,16 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 	// Lock the socket down: it is a capability for driving the desktop through
 	// this machine's accessibility grant. 0600 keeps other local users out;
 	// the token file (also 0600) makes connecting alone insufficient.
-	try {
-		chmodSync(socketPath, 0o600);
-	} catch {
-		// best effort on platforms that ignore socket modes
+	if (!isPipePath(socketPath)) {
+		try {
+			chmodSync(socketPath, 0o600);
+		} catch {
+			// best effort on platforms that ignore socket modes
+		}
 	}
-	const tokenPath = `${socketPath}.token`;
-	writeFileSync(tokenPath, `${workerToken}\n`, { mode: 0o600 });
+	const tokenPath = workerTokenPath(socketPath);
+	writeFileSync(tokenPath, `${workerToken}
+`, { mode: 0o600 });
 
 	return {
 		socketPath,
@@ -165,7 +170,8 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 			new Promise<void>((resolveClose) => {
 				server.close(() => resolveClose());
 				(server as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
-				for (const path of [socketPath, `${socketPath}.token`]) {
+				for (const path of [socketPath, workerTokenPath(socketPath)]) {
+					if (isPipePath(path)) continue;
 					try {
 						unlinkSync(path);
 					} catch {

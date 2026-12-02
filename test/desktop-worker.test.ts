@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDesktopWorker, type DesktopWorkerHandle } from "../src/modes/desktop-worker-mode.js";
 import { runDesktopViaWorker } from "../src/builtin-extensions/agent-desktop/worker.js";
+import { isPipePath, workerTokenPath } from "../src/builtin-extensions/agent-desktop/worker-paths.js";
 
 function rawRequest(path: string, payload: Record<string, unknown>): Promise<{ code: number; stdout: string; stderr: string }> {
 	return new Promise((resolvePromise, rejectPromise) => {
@@ -30,7 +31,12 @@ describe.sequential("desktop worker", () => {
 
 	beforeAll(async () => {
 		dir = mkdtempSync(join(tmpdir(), "pizza-desktop-worker-"));
-		socketPath = join(dir, "worker.sock");
+		// Windows cannot bind AF_UNIX sockets to file paths (listen EACCES);
+		// the production fallback is a named pipe, which is what CI exercises.
+		socketPath =
+			process.platform === "win32"
+				? `\\.\pipe\pizza-test-worker-${process.pid}-${Math.random().toString(36).slice(2)}`
+				: join(dir, "worker.sock");
 		previousSocketEnv = process.env.PIZZA_DESKTOP_WORKER_SOCKET;
 		process.env.PIZZA_DESKTOP_WORKER_SOCKET = socketPath;
 		handle = await startDesktopWorker(socketPath);
@@ -45,11 +51,16 @@ describe.sequential("desktop worker", () => {
 
 	it("starts on the socket and locks it down", () => {
 		expect(handle).not.toBeNull();
-		const socketMode = statSync(socketPath).mode & 0o777;
-		expect(socketMode).toBe(0o600);
-		const tokenPath = `${socketPath}.token`;
-		const tokenMode = statSync(tokenPath).mode & 0o777;
-		expect(tokenMode).toBe(0o600);
+		if (!isPipePath(socketPath)) {
+			const socketMode = statSync(socketPath).mode & 0o777;
+			expect(socketMode).toBe(0o600);
+		}
+		const tokenPath = workerTokenPath(socketPath);
+		// Token file modes are a unix hardening property; Windows ACLs differ.
+		if (process.platform !== "win32") {
+			const tokenMode = statSync(tokenPath).mode & 0o777;
+			expect(tokenMode).toBe(0o600);
+		}
 		expect(readFileSync(tokenPath, "utf8").trim()).toBe(handle!.token);
 	});
 
