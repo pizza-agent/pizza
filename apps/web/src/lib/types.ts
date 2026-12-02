@@ -22,6 +22,7 @@ export {
 	type RpcHistorySessionView,
 	type RpcHistoryTreeResult,
 	type RpcForensicEvent,
+	type RpcContextMemory,
 	type ScheduleSpec,
 	type ScheduleMode,
 	type TimeOfDay,

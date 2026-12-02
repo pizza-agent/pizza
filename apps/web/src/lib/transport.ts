@@ -12,6 +12,7 @@ import type {
 	RpcHistoryTreeNode,
 	RpcHistorySessionView,
 	RpcForensicEvent,
+	RpcContextMemory,
 	ModelInfo,
 	ModelTestResult,
 } from "./types";
@@ -429,6 +430,11 @@ export async function historyTreeRename(sessionId: string, name: string): Promis
 export async function getEvents(opts?: { eventTypes?: string[]; limit?: number; sessionScoped?: boolean }): Promise<RpcForensicEvent[]> {
 	const r = await sendCommandAwait<{ events: RpcForensicEvent[] }>({ type: "get_events", ...opts }, 30000);
 	return r.data?.events ?? [];
+}
+
+export async function getContextMemories(): Promise<RpcContextMemory[]> {
+	const r = await sendCommandAwait<{ memories: RpcContextMemory[] }>({ type: "get_context_memories" }, 30000);
+	return r.data?.memories ?? [];
 }
 
 /** Fork/rewind at a specific event id (used for "replay from here"). */

@@ -10,9 +10,20 @@
  * benchmarked classifier before it is wired into the default context builder.
  */
 
-import type { EventBase } from "../event-store/types.js";
 import type { PersonalMemoryItem } from "./personal-memory.js";
 import { estimateStringTokens } from "../compaction/token-estimation.js";
+
+/**
+ * Minimal structural input for the selectors. EventBase satisfies this, but
+ * web/RPC projections only carry these fields — typing against the subset
+ * keeps adapters honest without casts.
+ */
+export interface ContextEventInput {
+	event_id: string;
+	type: string;
+	sequence: number;
+	payload: unknown;
+}
 
 export type ContextStrategy = "pins" | "recent" | "path";
 
@@ -59,20 +70,10 @@ const CONSTRAINT_HINTS = [
 	"don't",
 	"do not",
 	"keep",
-	"call",
-	"create",
-	"read",
 	"remember",
-	"test",
-	"name",
-	"plan",
-	"branch",
-	"set",
-	"getter",
-	"listener",
-	"unsubscribe",
-	"main-new",
-	"refactor",
+	"never",
+	"always",
+	"avoid",
 	"constraint",
 	"require",
 	"preserve",
@@ -100,13 +101,13 @@ export function normalizePath(value: unknown): string | null {
 	return path.length > 0 ? path : null;
 }
 
-function payloadPath(event: EventBase): string | null {
+function payloadPath(event: ContextEventInput): string | null {
 	const payload = asRecord(event.payload);
 	return normalizePath(payload.path) ?? normalizePath(payload.file);
 }
 
 /** A compact, deterministic summary of one event for retrieval/budgeting. */
-export function summarizeEvent(event: EventBase): string {
+export function summarizeEvent(event: ContextEventInput): string {
 	const payload = asRecord(event.payload);
 	switch (event.type) {
 		case "USER_MESSAGE":
@@ -164,7 +165,7 @@ export function isPinnableUserMessage(text: string): boolean {
 	return true;
 }
 
-function toEvidence(event: EventBase): ContextEvidence {
+function toEvidence(event: ContextEventInput): ContextEvidence {
 	return {
 		eventId: event.event_id,
 		type: event.type,
@@ -197,7 +198,7 @@ function render(strategy: ContextStrategy, evidence: ContextEvidence[]): string 
 }
 
 /** Pin explicit user constraints and early decisions. */
-export function selectGoalPins(events: EventBase[], options: GoalPinsOptions = {}): ContextSelection {
+export function selectGoalPins(events: ContextEventInput[], options: GoalPinsOptions = {}): ContextSelection {
 	const limit = Math.max(1, Math.min(options.limit ?? 8, 20));
 	const budget = Math.max(100, options.tokenBudget ?? 1200);
 	const users = events.filter((event) => event.type === "USER_MESSAGE" && isPinnableUserMessage(summarizeEvent(event)));
@@ -229,7 +230,7 @@ export function selectGoalPins(events: EventBase[], options: GoalPinsOptions = {
 }
 
 /** Latest observations, for next-action work. */
-export function selectRecentContext(events: EventBase[], options: RecentOptions = {}): ContextSelection {
+export function selectRecentContext(events: ContextEventInput[], options: RecentOptions = {}): ContextSelection {
 	const budget = Math.max(100, options.tokenBudget ?? 2000);
 	const candidates = events
 		.filter((event) => ["USER_MESSAGE", "AGENT_MESSAGE_END", "TOOL_EXECUTION_END", "FILE_MUTATION_APPLIED"].includes(event.type))
@@ -239,7 +240,7 @@ export function selectRecentContext(events: EventBase[], options: RecentOptions 
 	for (const event of [...candidates].reverse()) {
 		const item = toEvidence(event);
 		const cost = estimateStringTokens(item.summary);
-		if (evidence.length > 0 && used + cost > budget) continue;
+		if (evidence.length > 0 && used + cost > budget) break;
 		evidence.push(item);
 		used += cost;
 	}
@@ -248,7 +249,7 @@ export function selectRecentContext(events: EventBase[], options: RecentOptions 
 }
 
 /** File-scoped evidence for long-range/original-content questions. */
-export function selectPathContext(events: EventBase[], path: string, options: PathOptions = {}): ContextSelection {
+export function selectPathContext(events: ContextEventInput[], path: string, options: PathOptions = {}): ContextSelection {
 	const target = normalizePath(path);
 	const budget = Math.max(100, options.tokenBudget ?? 2000);
 	if (!target) {

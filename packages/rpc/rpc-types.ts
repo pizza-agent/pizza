@@ -135,6 +135,13 @@ export type RpcResponse =
 	// History tree / event forensics
 	| { id?: string; type: "response"; command: "history_tree"; success: true; data: RpcHistoryTreeResult }
 	| { id?: string; type: "response"; command: "get_events"; success: true; data: { events: RpcForensicEvent[] } }
+	| {
+			id?: string;
+			type: "response";
+			command: "get_context_memories";
+			success: true;
+			data: { memories: import("../protocol/index.js").RpcContextMemory[] };
+	  }
 	// Approval (safe mode)
 	| { id?: string; type: "response"; command: "approve"; success: true }
 	| { id?: string; type: "response"; command: "reject"; success: true }
