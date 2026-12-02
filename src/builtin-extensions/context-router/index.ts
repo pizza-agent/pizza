@@ -7,7 +7,7 @@
  *   _context recent [--budget 2000] [--json]
  *   _context path <path> [--budget 2000] [--json]
  *   _context route <query> [--json]
- *   _context audit [--budget N] [--json]
+ *   _context audit [--budget N] [--pins-budget N] [--recent-budget N] [--json]
  *
  *   _context remember <event_id> [--kind constraint] [--scope project|session|global]
  *                                   [--text "..."] [--confidence 0.9] [--expires ISO]
@@ -57,6 +57,8 @@ interface ContextArgs {
 	confidence?: number;
 	expires?: string;
 	budget?: number;
+	pinsBudget?: number;
+	recentBudget?: number;
 	limit?: number;
 	json?: boolean;
 	help?: boolean;
@@ -67,7 +69,7 @@ const USAGE = [
 	"_context recent [--budget N] [--json]",
 	"_context path <path> [--budget N] [--json]",
 	"_context route <query> [--json]",
-	"_context audit [--budget N] [--json]",
+	"_context audit [--budget N] [--pins-budget N] [--recent-budget N] [--json]",
 	"_context remember <event_id> [--kind constraint|preference|decision|fact] [--scope session|project|global] [--text ...] [--confidence 0-1] [--expires ISO]",
 	"_context forget <memory_id>",
 	"_context memories [--json]",
@@ -89,12 +91,14 @@ function parseArgs(args: string[]): ContextArgs {
 		const arg = args[i];
 		if (arg === "--json") parsed.json = true;
 		else if (arg === "--help" || arg === "-h") parsed.help = true;
-		else if (arg === "--budget" || arg === "--limit" || arg === "--confidence") {
+		else if (arg === "--budget" || arg === "--pins-budget" || arg === "--recent-budget" || arg === "--limit" || arg === "--confidence") {
 			const value = Number(args[++i]);
 			if (!Number.isFinite(value) || value < 0 || (arg !== "--confidence" && value === 0)) {
 				throw new Error(`${arg} must be a ${arg === "--confidence" ? "number between 0 and 1" : "positive number"}.`);
 			}
 			if (arg === "--budget") parsed.budget = Math.floor(value);
+			else if (arg === "--pins-budget") parsed.pinsBudget = Math.floor(value);
+			else if (arg === "--recent-budget") parsed.recentBudget = Math.floor(value);
 			else if (arg === "--limit") parsed.limit = Math.floor(value);
 			else {
 				if (value > 1) throw new Error("--confidence must be between 0 and 1.");
@@ -201,7 +205,11 @@ export const contextCommand: CliCommandDefinition<ContextArgs> = {
 				return asResult(selection, params.json);
 			}
 			case "audit": {
-				const audit = auditContext(events, { pinsBudget: budget, recentBudget: budget, memories });
+				const audit = auditContext(events, {
+					pinsBudget: params.pinsBudget ?? budget,
+					recentBudget: params.recentBudget ?? budget,
+					memories,
+				});
 				return {
 					content: [{ type: "text", text: params.json ? JSON.stringify(audit, null, 2) : audit.markdown }],
 					details: audit,

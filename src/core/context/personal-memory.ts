@@ -137,7 +137,16 @@ export class PersonalMemoryStore {
 				item.workspaceId === (scope === "project" ? input.workspaceId : undefined) &&
 				item.sessionId === (scope === "session" ? input.sessionId : undefined),
 		);
-		if (duplicate) return duplicate;
+		if (duplicate) {
+			const refresh: Partial<PersonalMemoryItem> = {};
+			if (input.confidence !== undefined && input.confidence !== duplicate.confidence) refresh.confidence = input.confidence;
+			if (input.expiresAt !== undefined && input.expiresAt !== duplicate.expiresAt) refresh.expiresAt = input.expiresAt;
+			if (Object.keys(refresh).length === 0) return duplicate;
+			const updated: PersonalMemoryItem = { ...duplicate, ...refresh, updatedAt: now };
+			file.items = file.items.map((item) => (item.id === duplicate.id ? updated : item));
+			await this.write(file);
+			return updated;
+		}
 		const item: PersonalMemoryItem = {
 			id: `mem_${randomUUID()}`,
 			kind: input.kind ?? "constraint",

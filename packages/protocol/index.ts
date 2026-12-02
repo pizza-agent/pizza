@@ -373,6 +373,7 @@ export type RpcCommand =
 	| { id?: string; type: "history_tree"; action: "fork"; sessionId: string }
 	| { id?: string; type: "history_tree"; action: "rename"; sessionId: string; name: string }
 	| { id?: string; type: "get_events"; eventTypes?: string[]; limit?: number; sessionScoped?: boolean }
+	| { id?: string; type: "get_context_memories" }
 
 	// Approval (safe mode)
 	| { id?: string; type: "approve"; intentEventId: string }
@@ -894,6 +895,7 @@ export type RpcResponse =
 	// History tree / event forensics
 	| { id?: string; type: "response"; command: "history_tree"; success: true; data: RpcHistoryTreeResult }
 	| { id?: string; type: "response"; command: "get_events"; success: true; data: { events: RpcForensicEvent[] } }
+	| { id?: string; type: "response"; command: "get_context_memories"; success: true; data: { memories: RpcContextMemory[] } }
 	// Approval (safe mode)
 	| { id?: string; type: "response"; command: "approve"; success: true }
 	| { id?: string; type: "response"; command: "reject"; success: true }
@@ -1003,6 +1005,19 @@ export interface RpcForensicEvent {
 	caused_by?: string;
 	thread_id?: string;
 	payload: unknown;
+}
+
+/** A user-owned personal memory, projected for read-only context inspection. */
+export interface RpcContextMemory {
+	id: string;
+	kind: string;
+	text: string;
+	scope: string;
+	sourceEventId?: string;
+	confidence: number;
+	createdAt: number;
+	updatedAt: number;
+	expiresAt?: number;
 }
 
 // ============================================================================

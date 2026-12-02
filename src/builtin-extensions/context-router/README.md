@@ -9,14 +9,14 @@ _context pins [--budget N] [--limit N] [--json]
 _context recent [--budget N] [--json]
 _context path <path> [--budget N] [--json]
 _context route <query> [--json]
-_context audit [--budget N] [--json]
+_context audit [--budget N] [--pins-budget N] [--recent-budget N] [--json]
 ```
 
 - `pins`: explicit user constraints / early decisions, plus saved memories
 - `recent`: latest observations for next-action work
 - `path`: file-scoped long-range evidence
 - `route`: deterministic intent router (`pins` for constraint/plan/why, otherwise `recent`)
-- `audit`: compare GoalPins (events plus saved memories) vs recent and flag pins that are absent from the recent window
+- `audit`: compare GoalPins (events plus saved memories) vs recent and flag event pins that are absent from the recent window. Memories are structural — they never appear in the event stream, so they are reported separately and do not drive the risk level. `--budget` sets both budgets; use `--pins-budget`/`--recent-budget` to tune them independently.
 
 ## Memory
 
