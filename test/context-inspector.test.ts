@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	selectInspectorTab,
 	toInspectorEvents,
+	toMemoryItems,
 } from "../apps/web/src/lib/context-inspector";
 
 const rows = [
@@ -55,5 +56,30 @@ describe("context inspector adapter", () => {
 
 	it("returns no path selection without a path", () => {
 		expect(selectInspectorTab("path", toInspectorEvents(rows as never, "t1"), [], "")).toBeNull();
+	});
+
+	it("merges saved memories into pins like the CLI does", () => {
+		const memories = toMemoryItems([
+			{
+				id: "mem_1",
+				kind: "constraint",
+				text: "never change the public API",
+				scope: "project",
+				confidence: 1,
+				createdAt: 0,
+				updatedAt: 0,
+			},
+		]);
+		const pins = selectInspectorTab("pins", toInspectorEvents(rows as never, "t1"), toInspectorEvents(rows as never, "t1"), "", memories);
+		expect(pins?.evidence.some((item) => item.type === "MEMORY" && item.summary.includes("never change the public API"))).toBe(true);
+	});
+
+	it("sanitizes unknown memory kind/scope from the wire", () => {
+		const items = toMemoryItems([
+			{ id: "mem_x", kind: "bogus", text: "note", scope: "nowhere", confidence: 1, createdAt: 0, updatedAt: 0 },
+		]);
+		expect(items[0].kind).toBe("fact");
+		expect(items[0].scope).toBe("project");
+		expect(items[0].createdBy).toBe("user_explicit");
 	});
 });

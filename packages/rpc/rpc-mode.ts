@@ -55,6 +55,7 @@ import { BrowserFrameServer } from "../../src/core/browser/frame-server.js";
 import { resolveNativeResult, setNativeBridge } from "../../src/core/browser/native-bridge.js";
 import { type Theme, theme, resolveThemeIcon, resolveThemeVideo, getBuiltinWebThemes } from "../../packages/tui/theme/theme.js";
 import { SchedulerEngine, type Dispatcher as SchedulerDispatcher } from "../../src/core/scheduler/index.js";
+import { PersonalMemoryStore } from "../../src/core/context/personal-memory.js";
 import { SCHEDULED_TASK_FIRED, SCHEDULED_TASK_COMPLETED, type MainGreetResult, type ScheduledTaskPatch, type SessionTarget } from "../protocol/index.js";
 import { installCrashHandlers } from "../../src/core/ops/crash-handlers.js";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.js";
@@ -1536,6 +1537,28 @@ export async function runRpcModeWithFacade(
 						caused_by: e.caused_by,
 						thread_id: e.thread_id,
 						payload: e.payload,
+					})),
+				});
+			}
+
+			case "get_context_memories": {
+				const descriptor = facade.getProjection().getDescriptor();
+				const memoryStore = new PersonalMemoryStore();
+				const memories = await memoryStore.list({
+					sessionId: descriptor.session_id,
+					workspaceId: descriptor.workspace_id,
+				});
+				return success(id, "get_context_memories", {
+					memories: memories.map((memory) => ({
+						id: memory.id,
+						kind: memory.kind,
+						text: memory.text,
+						scope: memory.scope,
+						...(memory.sourceEventId ? { sourceEventId: memory.sourceEventId } : {}),
+						confidence: memory.confidence,
+						createdAt: memory.createdAt,
+						updatedAt: memory.updatedAt,
+						...(memory.expiresAt !== undefined ? { expiresAt: memory.expiresAt } : {}),
 					})),
 				});
 			}

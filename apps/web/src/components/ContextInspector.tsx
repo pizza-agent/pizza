@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Clock, Copy, FileSearch, Pin, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Modal } from "@/components/ui";
-import { getEvents } from "@/lib/transport";
+import { getContextMemories, getEvents } from "@/lib/transport";
 import {
 	selectInspectorTab,
 	toInspectorEvents,
+	toMemoryItems,
 	type ContextSelection,
 	type InspectorEvent,
 } from "@/lib/context-inspector";
+import type { PersonalMemoryItem } from "../../../../src/core/context/personal-memory";
 
 type Tab = "pins" | "recent" | "path";
 
@@ -37,6 +39,7 @@ export function ContextInspector({
 	const [tab, setTab] = useState<Tab>("pins");
 	const [events, setEvents] = useState<InspectorEvent[]>([]);
 	const [pinsEvents, setPinsEvents] = useState<InspectorEvent[]>([]);
+	const [memories, setMemories] = useState<PersonalMemoryItem[]>([]);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [path, setPath] = useState("");
@@ -48,12 +51,14 @@ export function ContextInspector({
 		try {
 			// Pins need the whole user-message history, not the recent 1000-event
 			// page: early constraints are exactly what GoalPins is meant to keep.
-			const [recentRows, userRows] = await Promise.all([
+			const [recentRows, userRows, memoryRows] = await Promise.all([
 				getEvents({ limit: 1000, sessionScoped: true }),
 				getEvents({ eventTypes: ["USER_MESSAGE"], limit: 100000, sessionScoped: true }),
+				getContextMemories(),
 			]);
 			setEvents(toInspectorEvents(recentRows, threadId));
 			setPinsEvents(toInspectorEvents(userRows, threadId));
+			setMemories(toMemoryItems(memoryRows));
 		} catch (err: unknown) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -67,8 +72,8 @@ export function ContextInspector({
 	}, [open, loadEvents]);
 
 	const selection: ContextSelection | null = useMemo(
-		() => selectInspectorTab(tab, events, pinsEvents, path),
-		[tab, events, pinsEvents, path],
+		() => selectInspectorTab(tab, events, pinsEvents, path, memories),
+		[tab, events, pinsEvents, path, memories],
 	);
 
 	const copyJson = async () => {

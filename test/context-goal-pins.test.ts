@@ -77,6 +77,45 @@ describe("GoalPins context selectors", () => {
 		expect(selection.markdown).toContain("current contents");
 	});
 
+	it("keeps the recent window contiguous instead of skipping large tail events", () => {
+		const contig = new SqliteEventStore("goal-pins-contig", ":memory:");
+		contig.append({
+			actor_id: "runtime",
+			type: "TOOL_EXECUTION_END",
+			payload: { tool_call_id: "old", tool_name: "read", result: [{ type: "text", text: "small old output" }], is_error: false },
+			thread_id: "thread-a",
+		});
+		contig.append({
+			actor_id: "runtime",
+			type: "TOOL_EXECUTION_END",
+			payload: {
+				tool_call_id: "mid",
+				tool_name: "read",
+				result: [{ type: "text", text: "large middle output " + "x".repeat(4000) }],
+				is_error: false,
+			},
+			thread_id: "thread-a",
+		});
+		contig.append({
+			actor_id: "runtime",
+			type: "TOOL_EXECUTION_END",
+			payload: {
+				tool_call_id: "big",
+				tool_name: "read",
+				result: [{ type: "text", text: "large latest output " + "y".repeat(4000) }],
+				is_error: false,
+			},
+			thread_id: "thread-a",
+		});
+		// Budget fits the newest large event plus the small old one, but not the
+		// middle one: a contiguous tail must stop at the middle event rather
+		// than skipping it and admitting the older small one.
+		const selection = selectRecentContext(contig.query({}), { tokenBudget: 300 });
+		expect(selection.evidence).toHaveLength(1);
+		expect(selection.evidence[0]?.summary).toContain("large latest output");
+		expect(selection.evidence.some((item) => item.summary.includes("small old output"))).toBe(false);
+	});
+
 	it("selects path evidence", () => {
 		const selection = selectPathContext(store.query({}), "src/auth.ts");
 		expect(selection.evidence.some((item) => item.type === "FILE_MUTATION_APPLIED")).toBe(true);

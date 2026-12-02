@@ -72,7 +72,7 @@ describe("context audit", () => {
 		expect(audit.risk).toBe("low");
 	});
 
-	it("reports saved memories as pins-only when they are outside the recent window", () => {
+	it("reports saved memories as structural pins outside the pins-only risk analysis", () => {
 		const memory: PersonalMemoryItem = {
 			id: "mem_stable",
 			kind: "constraint",
@@ -90,11 +90,15 @@ describe("context audit", () => {
 			recentBudget: 2000,
 			memories: [memory],
 		});
-		const pinned = audit.pinsOnly.find((item) => item.type === "MEMORY");
+		const pinned = audit.memoryEvidence.find((item) => item.type === "MEMORY");
 		expect(pinned?.eventId).toBe("memory:mem_stable");
 		expect(pinned?.summary).toContain("never change the public API");
+		expect(audit.pinsOnly.some((item) => item.type === "MEMORY")).toBe(false);
 		expect(audit.recent.evidence.some((item) => item.eventId === "memory:mem_stable")).toBe(false);
-		expect(audit.risk).toBe("high");
+		// Memories alone must not escalate risk: they can never be in the recent
+		// window by design, so counting them would make every audit high-risk.
+		expect(audit.risk).not.toBe("high");
+		expect(audit.markdown).toContain("Memories: 1");
 	});
 
 	it("parses and executes _context audit", async () => {
@@ -102,6 +106,13 @@ describe("context audit", () => {
 			subcommand: "audit",
 			budget: 1000,
 			json: true,
+		});
+		expect(
+			contextCommand.parseArguments?.(["audit", "--pins-budget", "800", "--recent-budget", "3000"], undefined, {}),
+		).toMatchObject({
+			subcommand: "audit",
+			pinsBudget: 800,
+			recentBudget: 3000,
 		});
 		expect(contextCommand.classify?.({ subcommand: "audit" })).toMatchObject({ category: "file_read" });
 		const result = await contextCommand.execute("ctx-audit", { subcommand: "audit" }, undefined, undefined, ctx);
@@ -128,9 +139,13 @@ describe("context audit", () => {
 				undefined,
 				ctx,
 			);
-			const audit = result.details as { pinsOnly: Array<{ type: string; summary: string }>; risk: string };
-			expect(audit.pinsOnly.some((item) => item.type === "MEMORY" && item.summary.includes("public API stable"))).toBe(true);
-			expect(audit.risk).toBe("high");
+			const audit = result.details as {
+				memoryEvidence: Array<{ type: string; summary: string }>;
+				pinsOnly: Array<{ type: string; summary: string }>;
+				risk: string;
+			};
+			expect(audit.memoryEvidence.some((item) => item.type === "MEMORY" && item.summary.includes("public API stable"))).toBe(true);
+			expect(audit.pinsOnly.some((item) => item.type === "MEMORY")).toBe(false);
 			expect(contextCommand.classify?.({ subcommand: "audit" })?.category).toBe("file_read");
 		} finally {
 			if (previous === undefined) delete process.env.PIZZA_CODING_AGENT_DIR;

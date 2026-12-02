@@ -53,6 +53,23 @@ describe.sequential("PersonalMemoryStore", () => {
 		expect(await store.forget(mine.id, { workspaceId: "ws-a" })).toBe(true);
 	});
 
+	it("refreshes confidence and expiry on exact re-remember", async () => {
+		const store = new PersonalMemoryStore(dir);
+		const first = await store.remember({ text: "keep API stable", scope: "global", confidence: 0.5 });
+		const again = await store.remember({ text: "keep API stable", scope: "global" });
+		// No explicit overrides: the record is returned unchanged.
+		expect(again.confidence).toBe(0.5);
+		expect(again.updatedAt).toBe(first.updatedAt);
+
+		const expiresAt = Date.now() + 60_000;
+		const refreshed = await store.remember({ text: "keep API stable", scope: "global", confidence: 0.9, expiresAt });
+		expect(refreshed.id).toBe(first.id);
+		expect(refreshed.confidence).toBe(0.9);
+		expect(refreshed.expiresAt).toBe(expiresAt);
+		expect(refreshed.updatedAt).toBeGreaterThanOrEqual(first.updatedAt);
+		expect((await store.list({ includeExpired: true }))).toHaveLength(1);
+	});
+
 	it("dedupes, expires, forgets, and exports", async () => {
 		const store = new PersonalMemoryStore(dir);
 		const first = await store.remember({ text: "keep API stable", scope: "global", sourceEventId: "e1" });
