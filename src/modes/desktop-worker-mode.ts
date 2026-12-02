@@ -10,7 +10,8 @@
  * code takes down the worker, never an agent. The runner respawns it lazily.
  */
 
-import { existsSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -24,6 +25,10 @@ interface WorkerRequest {
 	args: string[];
 	stdin?: string;
 	timeout?: number;
+	/** Workspace cwd for the CLI fallback; the worker's own cwd is meaningless. */
+	cwd?: string;
+	/** Shared secret read from the 0600 token file next to the socket. */
+	token?: string;
 }
 
 interface WorkerResponse {
@@ -37,20 +42,32 @@ export function desktopWorkerSocketPath(agentDir = join(homedir(), ".pizza")): s
 	return process.env.PIZZA_DESKTOP_WORKER_SOCKET ?? join(agentDir, "desktop-worker.sock");
 }
 
-export async function runDesktopWorkerMode(agentDir: string): Promise<void> {
-	const socketPath = desktopWorkerSocketPath(agentDir);
+export interface DesktopWorkerHandle {
+	socketPath: string;
+	token: string;
+	ffiLoaded: boolean;
+	close(): Promise<void>;
+}
+
+/**
+ * Start the worker server on a socket path. Returns null when a live worker
+ * already owns the path. Exported separately from the --mode entry so tests
+ * can run the server in-process.
+ */
+export async function startDesktopWorker(socketPath: string): Promise<DesktopWorkerHandle | null> {
+	const workerToken = randomUUID();
 	// The macOS clipboard/keyboard helper path travels in the resolved spawn
 	// env for CLI calls; FFI needs it in this process's environment instead.
 	// Resolved once — the binary location does not change over a worker's life.
 	const resolved = await resolveAgentDesktop();
 	if (resolved?.env) Object.assign(process.env, resolved.env);
 	const ffi: FfiAdapter | undefined = await loadDesktopFfi();
-	process.stderr.write(
-		`desktop-worker: listening on ${socketPath} (ffi: ${ffi ? "loaded" : "unavailable — CLI fallback"})\n`,
-	);
 
 	async function handle(request: WorkerRequest): Promise<WorkerResponse> {
 		const { id, args, stdin, timeout } = request;
+		if (request.token !== workerToken) {
+			return { id, code: 1, stdout: "", stderr: "desktop-worker: unauthorized" };
+		}
 		if (ffi) {
 			const ffiResult = dispatchViaFfi(ffi, args, stdin);
 			if (ffiResult) return { id, ...ffiResult };
@@ -64,7 +81,7 @@ export async function runDesktopWorkerMode(agentDir: string): Promise<void> {
 			};
 		}
 		try {
-			const result = await execCommand(resolved.command, [...resolved.argsPrefix, ...args], process.cwd(), {
+			const result = await execCommand(resolved.command, [...resolved.argsPrefix, ...args], request.cwd ?? process.cwd(), {
 				timeout,
 				input: stdin,
 				env: resolved.env,
@@ -121,8 +138,7 @@ export async function runDesktopWorkerMode(agentDir: string): Promise<void> {
 			probe.once("error", () => resolvePromise(false));
 		});
 		if (alive) {
-			process.stderr.write(`desktop-worker: another worker owns ${socketPath}; exiting duplicate.\n`);
-			return;
+			return null;
 		}
 		unlinkSync(socketPath);
 	}
@@ -130,15 +146,48 @@ export async function runDesktopWorkerMode(agentDir: string): Promise<void> {
 		server.once("error", rejectPromise);
 		server.listen(socketPath, () => resolvePromise());
 	});
+	// Lock the socket down: it is a capability for driving the desktop through
+	// this machine's accessibility grant. 0600 keeps other local users out;
+	// the token file (also 0600) makes connecting alone insufficient.
+	try {
+		chmodSync(socketPath, 0o600);
+	} catch {
+		// best effort on platforms that ignore socket modes
+	}
+	const tokenPath = `${socketPath}.token`;
+	writeFileSync(tokenPath, `${workerToken}\n`, { mode: 0o600 });
 
+	return {
+		socketPath,
+		token: workerToken,
+		ffiLoaded: ffi !== undefined,
+		close: () =>
+			new Promise<void>((resolveClose) => {
+				server.close(() => resolveClose());
+				(server as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
+				for (const path of [socketPath, `${socketPath}.token`]) {
+					try {
+						unlinkSync(path);
+					} catch {
+						// already gone
+					}
+				}
+			}),
+	};
+}
+
+export async function runDesktopWorkerMode(agentDir: string): Promise<void> {
+	const socketPath = desktopWorkerSocketPath(agentDir);
+	const handle = await startDesktopWorker(socketPath);
+	if (!handle) {
+		process.stderr.write(`desktop-worker: another worker owns ${socketPath}; exiting duplicate.\n`);
+		return;
+	}
+	process.stderr.write(
+		`desktop-worker: listening on ${socketPath} (ffi: ${handle.ffiLoaded ? "loaded" : "unavailable — CLI fallback"})\n`,
+	);
 	const shutdown = () => {
-		server.close();
-		try {
-			unlinkSync(socketPath);
-		} catch {
-			// socket already gone
-		}
-		process.exit(0);
+		void handle.close().finally(() => process.exit(0));
 	};
 	process.on("SIGINT", shutdown);
 	process.on("SIGTERM", shutdown);

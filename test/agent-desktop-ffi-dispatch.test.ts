@@ -110,3 +110,51 @@ describe("dispatchViaFfi", () => {
 		expect(JSON.parse(result!.stdout).error.code).toBe("INTERNAL");
 	});
 });
+
+describe("read envelope disposition normalization", () => {
+	function errorFfi(disposition: { delivery: string; retry: string }): FfiAdapter {
+		const base = fakeFfi();
+		return {
+			...base,
+			snapshot: () =>
+				JSON.stringify({
+					version: "2.6",
+					ok: false,
+					command: "snapshot",
+					error: {
+						code: "WINDOW_NOT_FOUND",
+						message: "no window",
+						disposition,
+					},
+				}),
+		};
+	}
+
+	it("fills unknown disposition for read command errors", () => {
+		const result = dispatchViaFfi(errorFfi({ delivery: "unknown", retry: "unknown" }), ["snapshot", "--app", "Finder"]);
+		const envelope = JSON.parse(result!.stdout);
+		expect(envelope.error.disposition).toEqual({ delivery: "not_delivered", retry: "safe" });
+	});
+
+	it("keeps vendor disposition when already meaningful", () => {
+		const result = dispatchViaFfi(errorFfi({ delivery: "not_delivered", retry: "unsafe" }), ["snapshot", "--app", "Finder"]);
+		const envelope = JSON.parse(result!.stdout);
+		expect(envelope.error.disposition).toEqual({ delivery: "not_delivered", retry: "unsafe" });
+	});
+
+	it("does not normalize mutating ref action errors", () => {
+		const base = fakeFfi();
+		const ffi: FfiAdapter = {
+			...base,
+			executeRef: () =>
+				JSON.stringify({
+					ok: false,
+					command: "execute_by_ref",
+					error: { code: "STALE_REF", message: "stale", disposition: { delivery: "unknown", retry: "unknown" } },
+				}),
+		};
+		const result = dispatchViaFfi(ffi, ["click", "@s1:e2"]);
+		const envelope = JSON.parse(result!.stdout);
+		expect(envelope.error.disposition).toEqual({ delivery: "unknown", retry: "unknown" });
+	});
+});

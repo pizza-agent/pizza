@@ -468,6 +468,15 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 		}
 		if (sessionId) args.push("--session", sessionId);
 		const secret = secretText(params.secretRef);
+		if (params.secretRef !== undefined && secret === undefined) {
+			return blocked(
+				ctx,
+				subcommand,
+				"SECRET_EXPIRED",
+				"The typed text is no longer available (secrets expire after 15 minutes). Re-issue the command with the text.",
+				"error",
+			);
+		}
 		if (secret !== undefined) args.push("--stdin");
 
 		const runOnce = () =>

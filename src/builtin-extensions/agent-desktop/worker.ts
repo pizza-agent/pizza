@@ -5,9 +5,9 @@
  */
 
 import { spawn } from "node:child_process";
-import { openSync } from "node:fs";
+import { existsSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { connect } from "node:net";
 import { resolveCliSpawn } from "../../../packages/rpc/cli-spawn.js";
 import type { DesktopRunOptions, DesktopRunResult } from "./runner.js";
@@ -51,13 +51,27 @@ function spawnWorker(path: string): void {
 	// worker inherits an FFI-capable runtime. Under node it still works — the
 	// worker just CLI-fallbacks for every command.
 	const isBun = "bun" in (process.versions as Record<string, string>);
-	const command = binary ? cliPath : isBun ? process.execPath : (process.env.PIZZA_DESKTOP_WORKER_BUN ?? "node");
+	// Under node the worker cannot load bun:ffi, so prefer a bun binary when
+	// one is installed; otherwise the worker still works but CLI-fallbacks
+	// every command. PIZZA_DESKTOP_WORKER_BUN overrides the lookup.
+	const command = binary ? cliPath : isBun ? process.execPath : findBun() ?? "node";
 	const args = binary ? ["--mode", "desktop-worker"] : [cliPath, "--mode", "desktop-worker"];
 	const child = spawn(command, args, { detached: true, stdio, env });
 	// An unhandled 'error' event on a ChildProcess throws — a spawn failure
 	// (missing binary, EACCES) must never take down the agent.
 	child.on("error", () => {});
 	child.unref();
+}
+
+function findBun(): string | undefined {
+	if (process.env.PIZZA_DESKTOP_WORKER_BUN) return process.env.PIZZA_DESKTOP_WORKER_BUN;
+	const exe = process.platform === "win32" ? "bun.exe" : "bun";
+	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+		if (!dir) continue;
+		const candidate = join(dir, exe);
+		if (existsSync(candidate)) return candidate;
+	}
+	return undefined;
 }
 
 async function ensureWorker(path: string): Promise<boolean> {
@@ -85,6 +99,16 @@ async function ensureWorker(path: string): Promise<boolean> {
  * reached — the caller should use the CLI path. A worker that dies mid-request
  * also yields null; the next call respawns it after the cooldown.
  */
+function readWorkerToken(path: string): string | undefined {
+	try {
+		return readFileSync(`${path}.token`, "utf8").trim() || undefined;
+	} catch {
+		// Worker started before token auth or still writing; the request goes
+		// without one and an unauthorized reply falls back to the CLI.
+		return undefined;
+	}
+}
+
 export async function runDesktopViaWorker(
 	args: string[],
 	options: DesktopRunOptions,
@@ -92,6 +116,7 @@ export async function runDesktopViaWorker(
 	if (process.env.PIZZA_DESKTOP_WORKER === "off") return null;
 	const path = socketPath();
 	if (!(await ensureWorker(path))) return null;
+	const token = readWorkerToken(path);
 
 	return new Promise((resolvePromise) => {
 		const socket = connect(path);
@@ -116,6 +141,12 @@ export async function runDesktopViaWorker(
 			if (newline < 0) return;
 			try {
 				const response = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
+				// An unauthorized worker is a broken worker: fall back to the CLI
+				// rather than surfacing a confusing error to the model.
+				if (typeof response.stderr === "string" && response.stderr.includes("unauthorized")) {
+					finish(null);
+					return;
+				}
 				finish({ code: response.code ?? 1, stdout: response.stdout ?? "", stderr: response.stderr ?? "" });
 			} catch {
 				finish(null);
@@ -123,7 +154,8 @@ export async function runDesktopViaWorker(
 		});
 		socket.on("connect", () => {
 			socket.write(
-				`${JSON.stringify({ id: Date.now(), args, stdin: options.input, timeout: options.timeout })}\n`,
+				`${JSON.stringify({ id: Date.now(), args, stdin: options.input, timeout: options.timeout, cwd: options.cwd, token })}
+`,
 			);
 		});
 	});

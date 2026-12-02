@@ -105,6 +105,28 @@ const RESULT_CODES: Record<number, string> = {
 	[-17]: "SANDBOX_NOT_FOUND",
 };
 
+/**
+ * Observation commands cannot partially deliver and retrying them is always
+ * safe. The vendor FFI error envelopes say unknown/unknown where the CLI
+ * computes real values, so normalize the disposition for reads only.
+ * Mutating ref actions keep the conservative vendor values.
+ */
+function normalizeReadEnvelope(raw: string): string {
+	try {
+		const parsed = JSON.parse(raw) as {
+			ok?: boolean;
+			error?: { disposition?: { delivery?: string; retry?: string } };
+		};
+		const disposition = parsed.error?.disposition;
+		if (parsed.ok !== false || !disposition) return raw;
+		if (disposition.delivery === "unknown") disposition.delivery = "not_delivered";
+		if (disposition.retry === "unknown") disposition.retry = "safe";
+		return JSON.stringify(parsed);
+	} catch {
+		return raw;
+	}
+}
+
 function envelope(command: string, data: Record<string, unknown>): DesktopRunResult {
 	return ok(JSON.stringify({ version: "2.6", ok: true, command, data }));
 }
@@ -142,11 +164,11 @@ export function dispatchViaFfi(ffi: FfiAdapter, argv: string[], stdin?: string):
 
 	try {
 		if (subcommand === "status") {
-			return ok(ffi.status());
+			return ok(normalizeReadEnvelope(ffi.status()));
 		}
 
 		if (subcommand === "version") {
-			return ok(ffi.version());
+			return ok(normalizeReadEnvelope(ffi.version()));
 		}
 
 		// Clipboard goes to the CLI: the FFI adapter's clipboard read/write
@@ -178,15 +200,17 @@ export function dispatchViaFfi(ffi: FfiAdapter, argv: string[], stdin?: string):
 			const maxDepth = typeof depthFlag === "string" ? Number.parseInt(depthFlag, 10) : 10;
 			const appFlag = parsed.flags.get("app");
 			return ok(
-				ffi.snapshot(
-					{
-						app: typeof appFlag === "string" ? appFlag : undefined,
-						surface,
-						maxDepth: Number.isFinite(maxDepth) ? maxDepth : 10,
-						interactiveOnly: parsed.flags.has("interactive-only"),
-						compact: parsed.flags.has("compact"),
-					},
-					sessionId,
+				normalizeReadEnvelope(
+					ffi.snapshot(
+						{
+							app: typeof appFlag === "string" ? appFlag : undefined,
+							surface,
+							maxDepth: Number.isFinite(maxDepth) ? maxDepth : 10,
+							interactiveOnly: parsed.flags.has("interactive-only"),
+							compact: parsed.flags.has("compact"),
+						},
+						sessionId,
+					),
 				),
 			);
 		}
