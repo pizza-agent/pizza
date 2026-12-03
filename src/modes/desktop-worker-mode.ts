@@ -11,9 +11,9 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { execCommand } from "../core/exec/exec.js";
 import { loadDesktopFfi, type FfiAdapter } from "../builtin-extensions/agent-desktop/ffi.js";
@@ -159,8 +159,10 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 		}
 	}
 	const tokenPath = workerTokenPath(socketPath);
-	writeFileSync(tokenPath, `${workerToken}
-`, { mode: 0o600 });
+	// The parent dir may not exist yet (a pipe token lives in the agent dir,
+	// which first-run Windows machines have never created).
+	mkdirSync(dirname(tokenPath), { recursive: true });
+	writeFileSync(tokenPath, `${workerToken}\n`, { mode: 0o600 });
 
 	return {
 		socketPath,
