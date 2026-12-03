@@ -110,6 +110,14 @@ jobs:
         if: runner.os == 'Linux'
         uses: docker/setup-qemu-action@v3
 
+      # The macOS bundle includes libagent_desktop_ffi.dylib as a Tauri
+      # resource. Build it before `npm run build:desktop`; copy-agent-desktop.mjs
+      # stages the cached library into dist/ after `npm run clean` wipes it.
+      - name: Build agent-desktop FFI library (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/build-desktop-ffi.sh
+        shell: bash
+
       # tauri.updater.conf.json enables signed updater artifacts (.app.tar.gz,
       # AppImage, setup.exe + .sig). Kept out of tauri.conf.json so local
       # builds work without the signing key.
