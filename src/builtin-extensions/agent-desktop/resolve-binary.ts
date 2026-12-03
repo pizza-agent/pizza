@@ -11,7 +11,7 @@
  * JavaScript (node or bun, not the compiled Pizza binary).
  */
 
-import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,10 +77,14 @@ export function platformBinary(platform = process.platform, arch = process.arch)
 function isExecutable(file: string): boolean {
 	if (!existsSync(file)) return false;
 	if (process.platform === "win32") return true;
+	const mode = statSync(file).mode;
+	if (mode & 0o111) return true;
+	// npm extraction can drop the execute bit; repair it once rather than
+	// declaring the bundled CLI missing.
 	try {
 		chmodSync(file, 0o755);
 	} catch {
-		// A read-only install can still be executable already.
+		return false;
 	}
 	return true;
 }

@@ -14,6 +14,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const AD_ABI_VERSION_MAJOR = 7;
 
@@ -36,6 +37,12 @@ export function resolveDesktopDylib(): string | undefined {
 	if (override && existsSync(override)) return override;
 	const alongside = join(dirname(process.execPath), name);
 	if (existsSync(alongside)) return alongside;
+	// Dev builds: scripts/build-desktop-ffi.sh caches the cdylib in
+	// <repo>/.desktop-ffi. Compiled, this file lives at
+	// dist/src/builtin-extensions/agent-desktop/ffi.js, four levels below the
+	// repo root. The path simply does not exist in packaged installs.
+	const repoCache = join(dirname(fileURLToPath(import.meta.url)), "../../../../.desktop-ffi", name);
+	if (existsSync(repoCache)) return repoCache;
 	try {
 		const req = createRequire(import.meta.url);
 		const packageJson = req.resolve("agent-desktop/package.json");
