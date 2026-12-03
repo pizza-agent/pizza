@@ -35,7 +35,7 @@ describe.sequential("desktop worker", () => {
 		// the production fallback is a named pipe, which is what CI exercises.
 		socketPath =
 			process.platform === "win32"
-				? `\\.\pipe\pizza-test-worker-${process.pid}-${Math.random().toString(36).slice(2)}`
+				? `\\\\.\\pipe\\pizza-test-worker-${process.pid}-${Math.random().toString(36).slice(2)}`
 				: join(dir, "worker.sock");
 		previousSocketEnv = process.env.PIZZA_DESKTOP_WORKER_SOCKET;
 		process.env.PIZZA_DESKTOP_WORKER_SOCKET = socketPath;
