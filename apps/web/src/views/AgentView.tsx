@@ -1244,28 +1244,52 @@ export default function AgentView({
 		};
 	}, [sidecarReady, handleEvent]);
 
-	// Safety net: an inflight placeholder (or a bubble we joined mid-stream)
-	// can outlive its turn if the finalizing events were missed (e.g. the
-	// turn settled between our get_state snapshot and the next event). Once
-	// the sidecar reports idle, drop an empty spinner bubble / finalize one
-	// that already accumulated text.
+	// Safety net: a streaming bubble can outlive its turn when the finalizing
+	// events never arrive — e.g. the gateway crashed mid-stream, the agent
+	// aborted the turn during shutdown, and the completion events were emitted
+	// while this window's channel was down (silent reconnects re-fetch state
+	// but do not replay missed events). Once the sidecar reports idle, settle
+	// every streaming item: drop an empty spinner bubble, finalize one that
+	// already accumulated text, and interrupt tool cards that never got their
+	// TOOL_EXECUTION_END. Mirrors the AGENT_TURN_COMPLETED settling logic.
 	useEffect(() => {
 		if (!state || state.isStreaming) return;
-		deltaBufferRef.current?.flush(prevWsRef.current ?? "");
-		setItems((prev) => {
-			let changed = false;
-			const next = prev
-				.map((it) => {
-					if (!it.id.startsWith("inflight-") || !it.streaming) return it;
-					changed = true;
-					return !it.text && !it.thinking ? null : { ...it, status: "DONE", streaming: false };
-				})
-				.filter((it): it is TimelineItem => it !== null);
-			return changed ? next : prev;
-		});
-		if (activeAssistantRef.current?.startsWith("inflight-")) {
+		// Grace period before settling: a freshly started turn can briefly
+		// race a stale get_state snapshot (taken before AGENT_TURN_START).
+		// The turn-start event triggers a fresh fetchState well within this
+		// window, so a still-idle state after the delay is trustworthy. In the
+		// missed-events case the bubbles were already stuck, so the delay is
+		// invisible to the user.
+		const timer = setTimeout(() => {
+			deltaBufferRef.current?.flush(prevWsRef.current ?? "");
+			setItems((prev) => {
+				let changed = false;
+				const next = prev
+					.map((it) => {
+						if (!it.streaming) return it;
+						if (it.role === "assistant") {
+							changed = true;
+							return !it.text && !it.thinking ? null : { ...it, status: "DONE", streaming: false };
+						}
+						if (it.role === "tool" && !it.toolResult && !it.pendingApproval) {
+							changed = true;
+							return {
+								...it,
+								status: "INTERRUPTED",
+								streaming: false,
+								toolDurationMs:
+									it.toolDurationMs ??
+									(it.toolStartedAt !== undefined ? Date.now() - it.toolStartedAt : undefined),
+							};
+						}
+						return it;
+					})
+					.filter((it): it is TimelineItem => it !== null);
+				return changed ? next : prev;
+			});
 			activeAssistantRef.current = null;
-		}
+		}, 1500);
+		return () => clearTimeout(timer);
 	}, [state]);
 
 	// Cancel any pending session-switch reload on unmount.
