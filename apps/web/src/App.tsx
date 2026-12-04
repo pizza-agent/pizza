@@ -5,7 +5,7 @@ import { PxlKitSurfaceProvider } from "@pxlkit/ui-kit";
 import Layout from "@/components/Layout";
 import AgentView from "@/views/AgentView";
 import SettingsView from "@/views/SettingsView";
-import { subscribeSidecarExit, subscribeEvents, initSidecar, sendCommandAwait, listWorkspaces, deleteWorkspace, restartSidecar, stopMainAgent, setRpcWorkspace } from "@/lib/transport";
+import { subscribeSidecarExit, subscribeEvents, initSidecar, catchUpEvents, sendCommandAwait, listWorkspaces, deleteWorkspace, restartSidecar, stopMainAgent, setRpcWorkspace } from "@/lib/transport";
 import { refreshCustomThemes } from "@/lib/theme";
 import { BrandIcon } from "@/components/BrandIcon";
 import { BootSplash } from "@/components/BootSplash";
@@ -203,6 +203,11 @@ function AppInner() {
 			refreshWorkspaces();
 			// Completed a user-visible switch → let AgentView (re)load history.
 			setSwitchEpoch((e) => e + 1);
+			// If this was a crash restart (not a first-ever attach), events may
+			// have been emitted while the window was disconnected — replay the
+			// gap. On a fresh webview the watermark is zeroed and the history
+			// reload renders persisted state instead, so this is a no-op then.
+			if (expandedCwd) void catchUpEvents(expandedCwd);
 			return null;
 		} catch (e) {
 			if (!isCurrent()) return null; // superseded — leave state to the newer run
@@ -250,6 +255,12 @@ function AppInner() {
 			}
 			// Channel is healthy again — allow future silent reconnects.
 			restartCountRef.current = 0;
+			// Replay events the window missed while the channel was down (the
+			// pooled agent kept emitting — turn completion included). Without
+			// this, a turn that ended during the outage leaves streaming bubbles
+			// spinning forever; id-based dedupe makes the overlap with live
+			// delivery a no-op.
+			void catchUpEvents(cwd);
 		} catch (e) {
 			console.warn("[sidecar] silent reconnect failed, falling back to full restart:", e);
 			restartCountRef.current += 1;

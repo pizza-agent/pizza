@@ -1522,9 +1522,11 @@ export async function runRpcModeWithFacade(
 			case "get_events": {
 				const store = facade.runtime.store;
 				const eventTypes = command.eventTypes as EventType[] | undefined;
-				const events = command.sessionScoped
+				const afterSequence = typeof command.afterSequence === "number" ? command.afterSequence : undefined;
+				const events = (command.sessionScoped
 					? getFacadeSessionEvents(facade, eventTypes)
-					: store.query({ types: eventTypes });
+					: store.query({ types: eventTypes, after_sequence: afterSequence })
+				).filter((e) => afterSequence === undefined || e.sequence > afterSequence);
 				const limit = command.limit ?? 1000;
 				const sliced = events.length > limit ? events.slice(-limit) : events;
 				return success(id, "get_events", {

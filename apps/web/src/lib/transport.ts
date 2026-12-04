@@ -173,17 +173,136 @@ export async function sendCommandAwait<T = unknown>(
 export type EventHandler = (event: Record<string, unknown>) => void;
 export type ExitHandler = (code: number | null, cwd?: string) => void;
 
+/**
+ * Event hub (Tauri): a single rpc_event listener fans out to every
+ * subscribeEvents consumer, tracks the contiguous per-workspace sequence
+ * watermark, and dedupes by event_id. This exists so catchUpEvents() can
+ * replay store events a window missed while its gateway channel was down
+ * (gateway crash/restart) without double-applying events that already
+ * arrived live.
+ */
+const eventHandlers = new Set<EventHandler>();
+let hubStarted = false;
+
+interface WsEventTrack {
+	/** Highest sequence seen with no gaps below it. */
+	contig: number;
+	/** Sequences seen ahead of contig (a gap exists below them). */
+	ahead: number[];
+	ids: Set<string>;
+	idsQueue: string[];
+}
+const eventTrack = new Map<string, WsEventTrack>();
+const AHEAD_CAP = 500;
+const IDS_CAP = 4000;
+
+function trackOf(cwd: string): WsEventTrack {
+	let t = eventTrack.get(cwd);
+	if (!t) {
+		t = { contig: 0, ahead: [], ids: new Set(), idsQueue: [] };
+		eventTrack.set(cwd, t);
+	}
+	return t;
+}
+
+function ingestEventFrame(frame: Record<string, unknown>): void {
+	const t = trackOf(typeof frame._cwd === "string" ? frame._cwd : "");
+	const eventId = frame.event_id;
+	if (typeof eventId === "string" && eventId.length > 0) {
+		if (t.ids.has(eventId)) return; // duplicate (live + replay overlap)
+		t.ids.add(eventId);
+		t.idsQueue.push(eventId);
+		if (t.idsQueue.length > IDS_CAP) {
+			const evicted = t.idsQueue.splice(0, t.idsQueue.length - IDS_CAP);
+			for (const e of evicted) t.ids.delete(e);
+		}
+	}
+	const sequence = frame.sequence;
+	if (typeof sequence === "number" && sequence > 0) {
+		if (t.contig === 0 && t.ahead.length === 0) {
+			// First event ever seen for this workspace: the log usually started
+			// long before this window attached, so contiguity can only begin at
+			// this sequence — everything before it is pre-attach history that the
+			// history reload renders, not a gap to replay.
+			t.contig = sequence;
+		} else if (sequence === t.contig + 1) {
+			t.contig = sequence;
+			while (t.ahead.length > 0 && t.ahead[0] <= t.contig) t.ahead.shift();
+			while (t.ahead.length > 0 && t.ahead[0] === t.contig + 1) {
+				t.contig = t.ahead.shift()!;
+			}
+		} else if (sequence > t.contig + 1) {
+			if (!t.ahead.includes(sequence)) {
+				t.ahead.push(sequence);
+				t.ahead.sort((a, b) => a - b);
+				if (t.ahead.length > AHEAD_CAP) t.ahead.splice(0, t.ahead.length - AHEAD_CAP);
+			}
+		}
+	}
+	for (const handler of eventHandlers) {
+		try {
+			handler(frame);
+		} catch {
+			// A throwing consumer must not starve the others.
+		}
+	}
+}
+
+async function ensureEventHub(): Promise<void> {
+	if (hubStarted) return;
+	hubStarted = true;
+	const { listen } = await import("@tauri-apps/api/event");
+	await listen("rpc_event", (event) => {
+		ingestEventFrame(event.payload as Record<string, unknown>);
+	}).catch(() => {
+		// Registration failed (reload race) — allow a retry on next subscribe.
+		hubStarted = false;
+	});
+}
+
 export async function subscribeEvents(handler: EventHandler): Promise<() => void> {
 	if (isTauri()) {
-		const { listen } = await import("@tauri-apps/api/event");
-		// Await registration and swallow failures so a reload-time rejection is
-		// never unhandled; the returned unlisten is guarded against a torn-down
-		// registry (`listeners[eventId].handlerId`).
-		const unlisten = await listen("rpc_event", (event) => handler(event.payload as Record<string, unknown>)).catch(() => null);
-		return () => { try { unlisten?.(); } catch { /* registry gone (reload) */ } };
+		eventHandlers.add(handler);
+		void ensureEventHub();
+		return () => { eventHandlers.delete(handler); };
 	}
 	// Browser: SSE
 	return subscribeSse(handler);
+}
+
+/**
+ * Replay store events the window missed while its channel was down. Called
+ * after a silent reconnect: the pooled agent kept emitting (and persisting)
+ * events — turn completion, tool results, full message text — but the dead
+ * channel never delivered them. Fetches everything after the contiguous
+ * watermark and routes it through the same ingestion path as live events;
+ * id-based dedupe makes the overlap with live delivery a no-op. Events are
+ * sequence-ordered per workspace, so replaying the gap also heals the
+ * watermark.
+ */
+export async function catchUpEvents(cwd?: string): Promise<void> {
+	if (!isTauri()) return;
+	const ws = cwd ?? rpcWorkspace;
+	if (!ws) return;
+	const t = trackOf(ws);
+	// Never saw a live event for this workspace (fresh webview): there is no
+	// watermark to catch up from, and replaying the whole log would duplicate
+	// everything the history reload already renders. Nothing to heal.
+	if (t.contig === 0) return;
+	try {
+		const r = await sendCommandAwait<{ events: Array<Record<string, unknown>> }>(
+			{ type: "get_events", afterSequence: t.contig, limit: 2000 },
+			30000,
+		);
+		const events = (r.data?.events ?? []).slice().sort((a, b) =>
+			(typeof a.sequence === "number" ? a.sequence : 0) - (typeof b.sequence === "number" ? b.sequence : 0),
+		);
+		for (const event of events) {
+			ingestEventFrame({ ...event, _cwd: ws });
+		}
+	} catch (e) {
+		console.warn("[events] catch-up replay failed:", e);
+	}
 }
 
 /** Subscribe to extension_ui_request frames emitted by the sidecar. */
