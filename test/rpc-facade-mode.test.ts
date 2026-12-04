@@ -401,6 +401,91 @@ describe("runRpcModeWithFacade", () => {
 		facade.dispose();
 	});
 
+	it("streams AGENT_MESSAGE_CHUNK events over JSONL so gateway observers see liveness", async () => {
+		// The gateway watchdog counts stream liveness from the events it
+		// observes on the pooled client. Chunk events are notify-only (never
+		// persisted) — this pins down that they still cross the rpc boundary.
+		const streamingClient: LLMClient = {
+			async complete(params): Promise<LLMResponse> {
+				params.onChunk?.({ kind: "thinking_delta", contentIndex: 0, delta: "hmm" });
+				params.onChunk?.({ kind: "text_delta", contentIndex: 1, delta: "hello" });
+				params.onChunk?.({ kind: "text_delta", contentIndex: 1, delta: " world" });
+				return makeTextResponse("hello world");
+			},
+		};
+		const facade = createFacade(streamingClient);
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+
+		rpcIo.lineHandler!(JSON.stringify({ id: "stream-1", type: "prompt", message: "hi" }));
+
+		await vi.waitFor(() => {
+			const records = parseOutputLines();
+			const chunks = records.filter(
+				(record) => (record as unknown as EventBase).type === "AGENT_MESSAGE_CHUNK",
+			);
+			expect(chunks.length).toBeGreaterThanOrEqual(3);
+			expect(records).toContainEqual(
+				expect.objectContaining({ id: "stream-1", type: "response", command: "prompt", success: true }),
+			);
+		});
+
+		facade.dispose();
+	});
+
+	it("get_events honors afterSequence so reconnect catch-up only replays the gap", async () => {
+		const facade = createFacade();
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+
+		rpcIo.lineHandler!(JSON.stringify({ id: "ge-prompt", type: "prompt", message: "hi" }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(
+				expect.objectContaining({ id: "ge-prompt", type: "response", command: "prompt", success: true }),
+			);
+		});
+
+		rpcIo.lineHandler!(JSON.stringify({ id: "ge-all", type: "get_events" }));
+		let watermark = 0;
+		await vi.waitFor(() => {
+			const response = parseOutputLines().find((r) => (r as { id?: string }).id === "ge-all") as
+				| { data?: { events?: Array<{ sequence: number }> } }
+				| undefined;
+			const events = response?.data?.events ?? [];
+			expect(events.length).toBeGreaterThan(0);
+			watermark = events[events.length - 1].sequence;
+		});
+
+		// Nothing after the watermark yet — the window is fully caught up.
+		rpcIo.lineHandler!(JSON.stringify({ id: "ge-caught-up", type: "get_events", afterSequence: watermark }));
+		await vi.waitFor(() => {
+			const response = parseOutputLines().find((r) => (r as { id?: string }).id === "ge-caught-up") as
+				| { data?: { events?: Array<{ sequence: number }> } }
+				| undefined;
+			expect(response?.data?.events).toEqual([]);
+		});
+
+		// A new turn produces events strictly after the watermark — and only those.
+		rpcIo.lineHandler!(JSON.stringify({ id: "ge-prompt-2", type: "prompt", message: "again" }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(
+				expect.objectContaining({ id: "ge-prompt-2", type: "response", command: "prompt", success: true }),
+			);
+		});
+		rpcIo.lineHandler!(JSON.stringify({ id: "ge-gap", type: "get_events", afterSequence: watermark }));
+		await vi.waitFor(() => {
+			const response = parseOutputLines().find((r) => (r as { id?: string }).id === "ge-gap") as
+				| { data?: { events?: Array<{ sequence: number; type: string }> } }
+				| undefined;
+			const events = response?.data?.events ?? [];
+			expect(events.length).toBeGreaterThan(0);
+			expect(events.every((e) => e.sequence > watermark)).toBe(true);
+			expect(events.some((e) => e.type === "AGENT_TURN_COMPLETED")).toBe(true);
+		});
+
+		facade.dispose();
+	});
+
 	it("serves the managed-browser control commands and keeps frame tokens out of events", async () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
