@@ -470,8 +470,15 @@
 .md h3 { font-size: 1.05em; }
 .md h4 { font-size: 0.95em; }
 .md ul, .md ol { margin: 0.6em 0; padding-left: 1.4em; }
-.md ul { list-style: disc; }
-.md ol { list-style: decimal; }
+/*
+ * WKWebView (the desktop shell) lays `list-style-position: outside` markers
+ * outside the list item's border box, where any horizontally clipping
+ * ancestor cuts them off — and nested-list first-item markers sometimes
+ * never paint at all. Inside markers are part of the item's first line box,
+ * so they always render within the item's padding box.
+ */
+.md ul { list-style: inside disc; }
+.md ol { list-style: inside decimal; }
 .md li { margin: 0.25em 0; }
 .md li > ul, .md li > ol { margin: 0.25em 0; }
 .md a { color: var(--link); }
