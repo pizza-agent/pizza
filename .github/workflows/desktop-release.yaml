@@ -176,6 +176,41 @@ jobs:
           node scripts/prepare-macos-binary.mjs --verify "$CHECK_DIR/Pizza.app/Contents/Resources/pizza"
         shell: bash
 
+      # tauri-bundler builds the updater .app.tar.gz with the Rust `tar` crate,
+      # which drops Contents/_CodeSignature — the extracted app then fails
+      # codesign verification and TCC grants never match. Repack with bsdtar
+      # (preserves everything) and regenerate the updater .sig.
+      - name: Repack macOS updater artifact with intact code signature
+        if: runner.os == 'macOS'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          BUNDLE_DIR=apps/desktop/target/release/bundle/macos
+          APP="$BUNDLE_DIR/Pizza.app"
+          TGZ="$BUNDLE_DIR/Pizza.app.tar.gz"
+
+          # Sanity: the bundle itself must be signed with the stable identity.
+          if codesign -dv "$APP" 2>&1 | grep -q "Signature=adhoc"; then
+            echo "::error::Pizza.app is adhoc-signed; cert import or signingIdentity failed"
+            exit 1
+          fi
+
+          rm -f "$TGZ" "$TGZ.sig"
+          COPYFILE_DISABLE=1 tar -czf "$TGZ" -C "$BUNDLE_DIR" Pizza.app
+
+          # The updater signature covers the archive bytes, so re-sign.
+          cargo tauri signer sign "$TGZ"
+
+          # Verify the repacked archive really carries the signature.
+          CHECK_DIR=$(mktemp -d)
+          trap 'rm -rf "$CHECK_DIR"' EXIT
+          tar -xzf "$TGZ" -C "$CHECK_DIR"
+          ls "$CHECK_DIR/Pizza.app/Contents/_CodeSignature/CodeResources"
+          codesign --verify --strict "$CHECK_DIR/Pizza.app"
+          echo "updater archive repacked with intact signature"
+        shell: bash
+
       - name: Rename artifacts with platform name
         run: |
           LABEL="${{ matrix.label }}"
