@@ -146,6 +146,14 @@ jobs:
           security find-certificate -c "Pizza Local Signing" "$KEYCHAIN"
         shell: bash
 
+      # The cargo cache restores target/ wholesale, including PREVIOUS release
+      # bundle outputs (e.g. Pizza_0.6.0_macos_arm64.app.tar.gz). Leftover
+      # artifacts collide with fresh ones in the rename step and silently
+      # overwrite them. Packaging outputs are cheap to regenerate — drop them.
+      - name: Remove stale bundle outputs from cache
+        run: rm -rf apps/desktop/target/release/bundle
+        shell: bash
+
       # tauri.updater.conf.json enables signed updater artifacts (.app.tar.gz,
       # AppImage, setup.exe + .sig). Kept out of tauri.conf.json so local
       # builds work without the signing key.
