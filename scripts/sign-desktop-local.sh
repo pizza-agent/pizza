@@ -49,6 +49,23 @@ if ! security find-certificate -c "$CERT_NAME" >/dev/null 2>&1; then
 	echo "sign-desktop-local: cert imported. Grant Accessibility once; it stays valid for all builds signed with this cert."
 fi
 
-codesign --force --deep --sign "$CERT_NAME" --timestamp=none "$APP"
-codesign --verify --deep --strict "$APP"
+# Sign inside-out: nested binaries/dylibs first, then the outer bundle.
+# NOTE: 'codesign --deep' does NOT reliably re-sign nested adhoc-signed
+# binaries (they keep their hash-based identity, and TCC grants then fail
+# to match). Every Mach-O in the bundle must carry the stable cert.
+NESTED=()
+while IFS= read -r -d '' f; do
+	NESTED+=("$f")
+done < <(find "$APP/Contents" -type f \( -perm +111 -o -name '*.dylib' \) \
+	! -path '*/MacOS/*' -print0 2>/dev/null)
+
+for f in "${NESTED[@]}"; do
+	# Only Mach-O files; skip scripts/resources that happen to be executable.
+	if file -b "$f" | grep -q 'Mach-O'; then
+		codesign --force --sign "$CERT_NAME" --timestamp=none "$f"
+	fi
+done
+
+codesign --force --sign "$CERT_NAME" --timestamp=none "$APP"
+codesign --verify --strict "$APP"
 echo "sign-desktop-local: signed $APP as '$(codesign -dv "$APP" 2>&1 | awk -F= '/^Identifier/{print $2}')'"

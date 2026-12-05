@@ -46,7 +46,7 @@
 		"build:release": "npm run build && npm run vendor-tools",
 		"build:binary": "npm run build && npm run vendor-tools && bun build --compile ./dist/src/bun/cli.js --external chromium-bidi --external electron --outfile dist/pizza && npm run copy-binary-assets && node scripts/prepare-macos-binary.mjs",
 		"build:remote-server": "node scripts/build-remote-server.mjs",
-		"build:desktop": "npm run clean && npm run build:binary && npm run build:remote-server && npm run prepare-desktop-vendor && cd apps/desktop && cargo tauri build",
+		"build:desktop": "npm run clean && npm run build:binary && npm run build:remote-server && npm run prepare-desktop-vendor && bash scripts/sign-dist-macos.sh && cd apps/desktop && cargo tauri build",
 		"dev:desktop": "npm run build && npm run fix:pty-permissions && npm run prepare-desktop-resources && npm run prepare-desktop-vendor && node scripts/dev-desktop.mjs",
 		"fix:pty-permissions": "node scripts/fix-pty-permissions.mjs",
 		"prepare-desktop-vendor": "node scripts/prepare-desktop-vendor.mjs",
@@ -61,7 +61,8 @@
 		"bench:check": "tsc -p tsconfig.bench.json",
 		"test:pg": "cross-env PIZZA_OFFLINE=1 vitest --run test/postgres-storage.integration.test.ts",
 		"install:local": "npm run build && npm link",
-		"prepublishOnly": "npm run clean && npm run build && npm run vendor-tools"
+		"prepublishOnly": "npm run clean && npm run build && npm run vendor-tools",
+		"build:desktop-local": "npm run build:desktop && bash scripts/sign-desktop-local.sh"
 	},
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.5.2",
