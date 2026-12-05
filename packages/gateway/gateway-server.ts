@@ -856,25 +856,59 @@ function nextMessageId(): string {
 		// assistant text and deliver it back to the sender as an inbound message.
 		// The synthesized tell carries `relay: true` so the turn it triggers is
 		// never relayed again (loop guard: A→B relay, B→A relay, stop).
-		if (willRelay && senderCwd) {
-			void settled.then(async () => {
-				let reply: string | null = null;
-				try {
-					reply = await entry.client.getLastAssistantText();
-				} catch {
-					reply = null;
-				}
-				if (!reply || !reply.trim()) return;
-				await handleTell({
-					type: "tell",
-					id: `relay_${request.id}_${messageId}`,
-					to: senderCwd,
-					message: reply,
-					from: { kind: "agent", id: entry.cwd },
-					relay: true,
-				}).catch(() => {});
+	if (willRelay && senderCwd) {
+		// Capture the turn-completion reason so a failed turn (model error,
+		// insufficient balance, crash) does not black-hole the conversation:
+		// the sender must always receive SOMETHING back. The subscription rides
+		// the client we already own; events stream continuously so we only
+		// remember the LAST completion before settle.
+		let turnError: string | null = null;
+		const stopWatching = entry.client.onEvent((event) => {
+			const e = event as { type?: string; error_message?: string; payload?: { error_message?: string } };
+			if (e.type === "AGENT_TURN_COMPLETED") {
+				turnError = e.error_message ?? e.payload?.error_message ?? null;
+			}
+		});
+		void settled.then(async () => {
+			stopWatching();
+			let reply: string | null = null;
+			try {
+				reply = await entry.client.getLastAssistantText();
+			} catch {
+				reply = null;
+			}
+			if (!reply || !reply.trim()) {
+				// Empty reply after a completed turn means the turn failed
+				// before producing output. Relay the failure as a synthesized
+				// notice so the sender is not left hanging forever.
+				reply = turnError
+					? `[relay] the agent at ${entry.cwd} failed to answer — its turn ended with an error: ${turnError}`
+					: `[relay] the agent at ${entry.cwd} finished its turn without producing any reply (possible crash or empty output).`;
+			}
+			await handleTell({
+				type: "tell",
+				id: `relay_${request.id}_${messageId}`,
+				to: senderCwd,
+				message: reply,
+				from: { kind: "agent", id: entry.cwd },
+				relay: true,
 			}).catch(() => {});
-		}
+		}).catch(() => {
+			stopWatching();
+			// The settle watcher timed out (or errored) — the told agent never
+			// produced a settle signal within the relay window. Tell the sender
+			// instead of black-holing; the agent may still finish later, but the
+			// sender must not wait forever in silence.
+			void handleTell({
+				type: "tell",
+				id: `relay_timeout_${request.id}_${messageId}`,
+				to: senderCwd,
+				message: `[relay] the agent at ${entry.cwd} did not finish its turn within the relay timeout — no reply was captured. It may still be working; contact it directly if needed.`,
+				from: { kind: "agent", id: entry.cwd },
+				relay: true,
+			}).catch(() => {});
+		});
+	}
 
 		// The turn plays out in the background; release the slot when it settles.
 		void settled.then(
