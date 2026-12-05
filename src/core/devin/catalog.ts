@@ -153,6 +153,33 @@ export async function fetchDevinCatalog(
  */
 export const DEVIN_FALLBACK_MODELS: ProviderModelConfig[] = [
 	{
+		id: "swe-2-1-medium",
+		name: "SWE-2.1 Medium",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 524288,
+		maxTokens: 128000,
+	},
+	{
+		id: "swe-2-1-high",
+		name: "SWE-2.1 High",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 524288,
+		maxTokens: 128000,
+	},
+	{
+		id: "swe-2-1-max",
+		name: "SWE-2.1 Max",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 524288,
+		maxTokens: 128000,
+	},
+	{
 		id: "swe-2-high",
 		name: "SWE-2 High",
 		reasoning: true,

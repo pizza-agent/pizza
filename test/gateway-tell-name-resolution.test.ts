@@ -141,7 +141,9 @@ describe("gateway tell destination name resolution", () => {
 		expect(parsed.type).toBe("tell_result");
 		expect(parsed.error ?? parsed.ok, JSON.stringify(parsed)).toBeUndefined ?? undefined;
 		expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
-		expect(fake.received).toHaveLength(1);
+		// The first entry is the delivered tell; a second may follow once the
+		// empty-reply notice is relayed back (the fake produces no text).
+		expect(fake.received.length).toBeGreaterThanOrEqual(1);
 		expect(fake.received[0]).toContain("ping by name");
 	});
 

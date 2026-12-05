@@ -154,7 +154,10 @@ describe("gateway tell provenance", () => {
 		});
 		const parsed = JSON.parse(res);
 		expect(parsed.ok).toBe(true);
-		expect(fake.received).toHaveLength(1);
+		// The fake never produces assistant text, so the empty-reply notice
+		// is relayed back to the sender — same fake serves both ends here.
+		await expect.poll(() => fake.received.length, { timeout: 2000 }).toBe(2);
+		expect(fake.received[1]).toContain("[relay]");
 		const delivered = fake.received[0]!;
 		expect(delivered).toContain('<message from="agent:/proj/pizza"');
 		expect(delivered).toContain("do these two files conflict?");
@@ -232,7 +235,10 @@ describe("gateway tell provenance", () => {
 		expect(typeof parsed.messageId).toBe("string");
 		expect(parsed.reply).toBeUndefined();
 		// Still delivered with provenance; the receiver replies on its own.
-		expect(fake.received).toHaveLength(1);
+		// A second entry arrives when the empty-reply notice is relayed back
+		// (the fake produces no assistant text — same fake serves both ends).
+		await expect.poll(() => fake.received.length, { timeout: 2000 }).toBe(2);
+		expect(fake.received[1]).toContain("[relay]");
 		expect(fake.received[0]).toContain("agent:/proj/pizza");
 		expect(fake.received[0]).toContain("build it and tell me when done");
 	});
@@ -296,9 +302,12 @@ describe("gateway tell provenance", () => {
 		fake.holdTurn = false;
 		fake.finishTurn();
 		expect(JSON.parse(await second).ok).toBe(true);
+		// `second` must be delivered at position 1 — a relayed empty-reply
+		// notice (queued behind it) may add further entries, but must never
+		// overtake the queued tell.
 		await expect
 			.poll(() => fake.received.length, { timeout: 2000 })
-			.toBe(2);
+			.toBeGreaterThanOrEqual(2);
 		expect(fake.received[1]).toContain("second");
 	});
 
@@ -391,5 +400,51 @@ describe("gateway tell provenance", () => {
 		await new Promise((r) => setTimeout(r, 100));
 		expect(sender.received).toHaveLength(1);
 		expect(target.received).toHaveLength(1);
+	});
+
+	it("relays a failure notice back when the told turn produces no reply", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pizza-gw-prov-"));
+		dirs.push(dir);
+		const targetCwd = join(dir, "web");
+		const senderCwd = join(dir, "pizza");
+		const target = new RecordingAgent(targetCwd);
+		const sender = new RecordingAgent(senderCwd);
+		target.holdTurn = true;
+		// No assistant text: simulates a turn that errored (e.g. 402 insufficient
+		// balance) before producing any output. The sender must not black-hole.
+
+		const socketPath = uniqueSocketPath();
+		sockets.push(socketPath);
+		server = createGatewayServer({
+			socketPath,
+			agentDir: dir,
+			createAgent: (cwd) => (cwd === targetCwd ? target : sender),
+		});
+		await server.start();
+
+		const res = JSON.parse(
+			await sendAndWait(server!.socketPath, {
+				type: "tell",
+				id: "r10",
+				to: targetCwd,
+				message: "are you there?",
+				from: { kind: "agent", id: senderCwd },
+			}),
+		);
+		expect(res.ok).toBe(true);
+
+		target.finishTurn();
+		const deadline = Date.now() + 3000;
+		while (sender.received.length === 0 && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		expect(sender.received).toHaveLength(1);
+		const notice = sender.received[0]!;
+		// The sender receives a notice (not silence) explaining the failure.
+		expect(notice).toContain(`<message from="agent:${targetCwd}"`);
+		expect(notice).toContain("[relay]");
+		expect(notice).toContain("without producing any reply");
+		// Loop guard applies to notices too.
+		expect(notice).not.toContain('relay="auto"');
 	});
 });
