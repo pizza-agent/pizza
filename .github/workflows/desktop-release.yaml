@@ -118,6 +118,34 @@ jobs:
         run: bash scripts/build-desktop-ffi.sh
         shell: bash
 
+      # Import the self-signed "Pizza Local Signing" certificate so tauri can
+      # sign the bundle with a stable identity (signingIdentity is set in
+      # tauri.updater.conf.json). TCC accessibility/screen-recording grants
+      # anchor to this cert, so users grant once and keep it across updates.
+      # This is NOT Developer ID: Gatekeeper still warns on other machines.
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS'
+        env:
+          MACOS_SIGN_CERT_BASE64: ${{ secrets.MACOS_SIGN_CERT_BASE64 }}
+          MACOS_SIGN_CERT_PASSWORD: ${{ secrets.MACOS_SIGN_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_SIGN_CERT_BASE64" ]; then
+            echo "::error::Missing MACOS_SIGN_CERT_BASE64 secret"
+            exit 1
+          fi
+          CERT_PATH="$RUNNER_TEMP/pizza-signing.p12"
+          echo "$MACOS_SIGN_CERT_BASE64" | base64 --decode > "$CERT_PATH"
+          KEYCHAIN=build.keychain-db
+          security create-keychain -p ci "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p ci "$KEYCHAIN"
+          security import "$CERT_PATH" -k "$KEYCHAIN" -P "$MACOS_SIGN_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
+          rm -f "$CERT_PATH"
+          security find-certificate -c "Pizza Local Signing" "$KEYCHAIN"
+        shell: bash
+
       # tauri.updater.conf.json enables signed updater artifacts (.app.tar.gz,
       # AppImage, setup.exe + .sig). Kept out of tauri.conf.json so local
       # builds work without the signing key.

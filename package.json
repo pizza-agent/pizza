@@ -46,7 +46,7 @@
 		"build:release": "npm run build && npm run vendor-tools",
 		"build:binary": "npm run build && npm run vendor-tools && bun build --compile ./dist/src/bun/cli.js --external chromium-bidi --external electron --outfile dist/pizza && npm run copy-binary-assets && node scripts/prepare-macos-binary.mjs",
 		"build:remote-server": "node scripts/build-remote-server.mjs",
-		"build:desktop": "npm run clean && npm run build:binary && npm run build:remote-server && npm run prepare-desktop-vendor && cd apps/desktop && cargo tauri build",
+		"build:desktop": "npm run clean && npm run build:binary && npm run build:remote-server && npm run prepare-desktop-vendor && bash scripts/sign-dist-macos.sh && cd apps/desktop && cargo tauri build",
 		"dev:desktop": "npm run build && npm run fix:pty-permissions && npm run prepare-desktop-resources && npm run prepare-desktop-vendor && node scripts/dev-desktop.mjs",
 		"fix:pty-permissions": "node scripts/fix-pty-permissions.mjs",
 		"prepare-desktop-vendor": "node scripts/prepare-desktop-vendor.mjs",
