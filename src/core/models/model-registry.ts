@@ -461,6 +461,9 @@ export class ModelRegistry {
 	/** Live Devin catalog once fetched (replaces the static fallback list). */
 	private devinCatalogModels: NonNullable<ProviderConfigInput["models"]> | undefined;
 	private devinCatalogRequested = false;
+	/** In-flight (or settled) background catalog fetch — awaited when the
+	 * initial model resolution needs a catalog-only model id. */
+	private devinCatalogPromise: Promise<void> | null = null;
 
 	private constructor(
 		readonly authStorage: AuthStorage,
@@ -560,7 +563,7 @@ export class ModelRegistry {
 		this.devinCatalogRequested = true;
 		const cred = this.authStorage.get("devin");
 		if (cred?.type !== "oauth") return;
-		void (async () => {
+		this.devinCatalogPromise = (async () => {
 			try {
 				const auth = await getOAuthRequestAuth("devin", cred);
 				if (!auth?.apiKey) return;
@@ -577,6 +580,21 @@ export class ModelRegistry {
 				// Offline or invalid token — keep the fallback model list.
 			}
 		})();
+		// Swallow rejections: callers awaiting the catalog must never crash
+		// on a background refresh failure.
+		this.devinCatalogPromise.catch(() => {});
+	}
+
+	/**
+	 * Await the in-flight live-catalog refresh (at most once, bounded by the
+	 * fetch's own 15s timeout). Initial model resolution uses this when the
+	 * configured default model is missing from the static fallback list —
+	 * otherwise fresh processes would fall back to a wrong provider's model
+	 * before the catalog arrives (e.g. default swe-2-1-medium resolving to
+	 * deepseek-v4-pro in gateway-spawned headless agents).
+	 */
+	async awaitDevinCatalogRefresh(): Promise<void> {
+		await this.devinCatalogPromise?.catch(() => {});
 	}
 
 	/** Load built-in models and apply provider/model overrides */

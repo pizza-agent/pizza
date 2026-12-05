@@ -12,6 +12,7 @@ import type { ModelRegistry } from "./model-registry.js";
 
 /** Default model IDs for each known provider */
 export const defaultModelPerProvider: Record<string, string> = {
+	devin: "swe-2-1-medium",
 	"amazon-bedrock": "us.anthropic.claude-opus-4-6-v1",
 	"ant-ling": "Ring-2.6-1T",
 	anthropic: "claude-opus-4-6",
@@ -534,7 +535,16 @@ export async function findInitialModel(options: {
 
 	// 3. Try saved default from settings
 	if (defaultProvider && defaultModelId) {
-		const found = modelRegistry.find(defaultProvider, defaultModelId);
+		let found = modelRegistry.find(defaultProvider, defaultModelId);
+		if (!found && defaultProvider === "devin") {
+			// The live Devin catalog loads in the background and can carry
+			// models the static fallback list lacks (e.g. swe-2-1-*). Without
+			// this wait, fresh processes (gateway-spawned agents, print mode)
+			// resolve the default BEFORE the catalog arrives and silently
+			// fall through to a wrong provider's default (deepseek-v4-pro).
+			await modelRegistry.awaitDevinCatalogRefresh();
+			found = modelRegistry.find(defaultProvider, defaultModelId);
+		}
 		if (found) {
 			model = found;
 			if (defaultThinkingLevel) {
