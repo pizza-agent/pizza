@@ -61,7 +61,8 @@
 		"bench:check": "tsc -p tsconfig.bench.json",
 		"test:pg": "cross-env PIZZA_OFFLINE=1 vitest --run test/postgres-storage.integration.test.ts",
 		"install:local": "npm run build && npm link",
-		"prepublishOnly": "npm run clean && npm run build && npm run vendor-tools"
+		"prepublishOnly": "npm run clean && npm run build && npm run vendor-tools",
+		"build:desktop-local": "npm run build:desktop && bash scripts/sign-desktop-local.sh"
 	},
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.5.2",
