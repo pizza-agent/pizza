@@ -40,6 +40,9 @@ function fakeBridge(): ChannelBridge & { tells: string[]; attached: string[] } {
 			// turn completes — the same pair ChannelRuntime watches for.
 			setTimeout(() => {
 				listener?.({ type: "USER_MESSAGE", payload: { content: `<message id="${messageId}">` } }, to);
+				// The turn's reply is captured from AGENT_MESSAGE_END text parts —
+				// not from a post-hoc get_last_assistant_text rpc.
+				listener?.({ type: "AGENT_MESSAGE_END", payload: { content: [{ type: "text", text: "pong" }] } }, to);
 				listener?.({ type: "AGENT_TURN_COMPLETED" }, to);
 			}, 0);
 			return { messageId };
@@ -114,6 +117,57 @@ describe("inline channel hosting", () => {
 		sup.setEnabled(saved.id, false);
 		await waitFor(() => stops.length === 1);
 		expect(sup.list()[0].status).toBe("disconnected");
+	});
+
+	it("never posts a stale earlier reply when the turn errors without output", async () => {
+		const dir = agentDir();
+		// Bridge simulates: a PREVIOUS turn ended with text "old summary" (what
+		// get_last_assistant_text would return), and OUR turn 402s before
+		// producing any output. The deliver must surface the failure, never
+		// the stale text.
+		let listener: ((event: Record<string, unknown>, ws: string) => void) | undefined;
+		const bridge: ChannelBridge & { tells: string[]; attached: string[] } = {
+			tells: [],
+			attached: [],
+			tell: async (to, message) => {
+				bridge.tells.push(`${to}:${message}`);
+				const messageId = "m_err";
+				setTimeout(() => {
+					listener?.({ type: "USER_MESSAGE", payload: { content: `<message id="${messageId}">` } }, to);
+					listener?.({
+						type: "AGENT_MESSAGE_END",
+						payload: { content: [] },
+					}, to);
+					listener?.({
+						type: "AGENT_TURN_COMPLETED",
+						payload: { reason: "error", error_message: "402: Insufficient Balance" },
+					}, to);
+				}, 0);
+				return { messageId };
+			},
+			attach: async (ws) => {
+				bridge.attached.push(ws);
+				return ws;
+			},
+			detach: async () => {},
+			onEvent: (l) => {
+				listener = l as never;
+				return () => {};
+			},
+			// The stale text a post-hoc lookup WOULD have returned — must be ignored.
+			sendToWorkspace: async () => ({ success: true, data: { text: "old summary" } }),
+		};
+		const { ChannelRuntime } = await import("../packages/channels/runtime.js");
+		const runtime = new ChannelRuntime({
+			agentDir: dir,
+			bridge,
+			onFatal: () => {},
+		});
+		await runtime.start();
+		const reply = await runtime.deliver("/ws", "hi", { kind: "lark", id: "oc_x" });
+		expect(reply).not.toContain("old summary");
+		expect(reply).toContain("402");
+		expect(reply).toContain("could not answer");
 	});
 
 	it("marks a start failure as error and schedules respawn within budget", async () => {

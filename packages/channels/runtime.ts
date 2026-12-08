@@ -93,15 +93,37 @@ function isIdleEvent(event: ChannelEvent): boolean {
  *
  * `tell` is a delivery ack, not a synchronous reply — the agent's reply is
  * captured by watching the event stream: our prompt lands as a USER_MESSAGE
- * containing `id="<messageId>"`, the turn that follows ends with an idle
- * event, and `get_last_assistant_text` then yields the reply. Correlating on
- * messageId is what keeps concurrent chats (and the queued-follow-up path)
- * attributed to the right deliver.
+ * containing `id="<messageId>"`, the turn that follows streams its assistant
+ * output as AGENT_MESSAGE_END text, and the idle event closes the turn. The
+ * reply is the text THIS turn produced — never a post-hoc
+ * `get_last_assistant_text` lookup, which returns the previous turn's stale
+ * output whenever the current turn errors before writing anything.
+ * Correlating on messageId is what keeps concurrent chats (and the
+ * queued-follow-up path) attributed to the right deliver.
  *
  * Concurrent delivers to the SAME workspace are serialized by the gateway
  * (queued — the agent processes one prompt at a time); delivers to DIFFERENT
  * workspaces run in parallel.
  */
+
+/** Extract concatenated text parts from an assistant message content array. */
+function extractAssistantText(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	return content
+		.filter((part): part is { type: string; text: string } =>
+			typeof part === "object" && part !== null &&
+			(part as { type?: string }).type === "text" &&
+			typeof (part as { text?: unknown }).text === "string")
+		.map((part) => part.text)
+		.join("\n")
+		.trim();
+}
+
+/** One-line, length-capped error text for user-facing failure notices. */
+function truncateForReply(error: string, max = 300): string {
+	const flat = error.replace(/\s+/g, " ").trim();
+	return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
 
 export class ChannelRuntime {
 	private readonly bridge: ChannelBridge;
@@ -116,7 +138,6 @@ export class ChannelRuntime {
 	/** cwd → recent events, so a turn that beats the tell ack is still matched. */
 	private readonly recentEvents = new Map<string, ChannelEvent[]>();
 	private readonly replyWaiters = new Set<(event: ChannelEvent, cwd: string) => void>();
-	private rpcSeq = 0;
 
 	constructor(options: ChannelRuntimeOptions) {
 		this.agentDir = options.agentDir;
@@ -179,16 +200,14 @@ export class ChannelRuntime {
 			const ack = await this.bridge.tell(workspace, text, source);
 			waiter.setMessageId(ack.messageId);
 			await waiter.done;
-			const response = await this.bridge.sendToWorkspace(
-				cwd,
-				{ id: `ch_${++this.rpcSeq}`, type: "get_last_assistant_text" },
-				{ headless: true },
-			);
-			if ((response as { success?: boolean }).success === false) {
-				throw new Error(String((response as { error?: unknown }).error ?? "get_last_assistant_text failed"));
+			// The reply is whatever THIS turn produced, captured from the event
+			// stream — never a stale earlier message. An errored turn surfaces
+			// its failure so the external user is not left in silence.
+			if (waiter.replyText) return waiter.replyText;
+			if (waiter.turnError) {
+				return `⚠️ the agent could not answer — its turn failed: ${truncateForReply(waiter.turnError)}`;
 			}
-			const data = response.data as { text?: string | null } | undefined;
-			return typeof data?.text === "string" ? data.text : "";
+			return "";
 		} finally {
 			waiter.dispose();
 		}
@@ -202,12 +221,24 @@ export class ChannelRuntime {
 	 */
 	private expectReply(cwd: string): {
 		done: Promise<void>;
+		readonly replyText: string;
+		readonly turnError: string | null;
 		setMessageId: (id: string) => void;
 		dispose: () => void;
 	} {
 		let messageId: string | null = null;
 		let sawOwnMessage = false;
 		let settled = false;
+		/** Text of the assistant message(s) produced by THIS turn — captured
+		 * from AGENT_MESSAGE_END between our USER_MESSAGE and the idle event.
+		 * Never read get_last_assistant_text after the fact: when the turn
+		 * errors before producing output (402, offline, crash), that rpc
+		 * returns the PREVIOUS turn's text and the channel posts a stale,
+		 * wrong reply (observed: lark users getting an old PR summary
+		 * re-posted on every message). */
+		let replyText = "";
+		/** Error string when the turn completes with reason="error". */
+		let turnError: string | null = null;
 		let resolveDone!: () => void;
 		let rejectDone!: (err: Error) => void;
 		const done = new Promise<void>((resolve, reject) => {
@@ -236,6 +267,16 @@ export class ChannelRuntime {
 				if (event.type === "USER_MESSAGE" && containsId(event)) sawOwnMessage = true;
 				return;
 			}
+			if (event.type === "AGENT_MESSAGE_END") {
+				const payload = event.payload as { content?: unknown } | undefined;
+				const text = extractAssistantText(payload?.content);
+				if (text) replyText = text;
+				return;
+			}
+			if (event.type === "AGENT_TURN_COMPLETED") {
+				const payload = event.payload as { reason?: string; error_message?: string } | undefined;
+				if (payload?.reason === "error") turnError = payload.error_message ?? "unknown error";
+			}
 			if (isIdleEvent(event)) finish();
 		};
 		const containsId = (event: ChannelEvent): boolean =>
@@ -262,6 +303,12 @@ export class ChannelRuntime {
 		this.replyWaiters.add(listener);
 		return {
 			done,
+			get replyText() {
+				return replyText;
+			},
+			get turnError() {
+				return turnError;
+			},
 			setMessageId: (id: string) => {
 				messageId = id;
 				// The USER_MESSAGE — and in a fast-turn edge case the idle event
