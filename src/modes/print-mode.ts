@@ -99,11 +99,22 @@ export async function runPrintModeWithFacade(facade: SessionFacade, options: Pri
 	};
 
 	const signalCleanupHandlers = registerPrintModeSignalHandlers(disposeRuntime);
+	// The LLM-facing context sanitizer drops empty failed-turn assistant
+	// messages (context-sanitizer.ts), so buildContext() can end with the user
+	// message and print mode would exit 0 in silence on API errors. Track turn
+	// errors at the event level instead — they never reach the projection.
+	let turnError: string | undefined;
 
 	try {
 		unsubscribe = facade.subscribe((event) => {
 			if (mode === "json") {
 				writeRawStdout(`${JSON.stringify(event)}\n`);
+			}
+			if (event.type === "AGENT_MESSAGE_END" || event.type === "AGENT_TURN_COMPLETED") {
+				const payload = event.payload as { stop_reason?: string; reason?: string; error_message?: string };
+				if ((payload.stop_reason === "error" || payload.reason === "error") && payload.error_message) {
+					turnError = payload.error_message;
+				}
 			}
 		});
 
@@ -117,6 +128,10 @@ export async function runPrintModeWithFacade(facade: SessionFacade, options: Pri
 
 		if (mode === "text") {
 			exitCode = writeFinalAssistantText(facade.getProjection().buildContext().messages);
+			if (exitCode === 0 && turnError) {
+				console.error(turnError);
+				exitCode = 1;
+			}
 		}
 
 		return exitCode;
