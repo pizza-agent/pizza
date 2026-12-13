@@ -291,7 +291,15 @@ export class SessionProjection {
 			maskBeforeSequence = Math.max(maskBeforeSequence, boundary.sequence);
 		}
 
-		let result = events.filter((event) => event.type !== "COMPACTION_END");
+		// Keep mask-mode COMPACTION_END events in the stream: they cost nothing
+		// to compact away (masking rewrites the masked content, not these
+		// events) and they are the ONLY persistent evidence a mask compaction
+		// ever happened. Filtering them out left the chat with zero trace —
+		// mask compaction is instantaneous, so even the "Auto-compacting…"
+		// loader never becomes visible, and users hit a shrinking context with
+		// no explanation. They still convert to compactionSummary messages,
+		// which both the TUI and the web view render as boundary cards.
+		let result = events.filter((event) => event.type !== "COMPACTION_END" || isMaskCompaction(event));
 		if (latestCompaction) {
 			const payload = latestCompaction.payload as { first_kept_event_id?: string };
 			const firstKept = payload.first_kept_event_id ? this.store.get(payload.first_kept_event_id) : undefined;
