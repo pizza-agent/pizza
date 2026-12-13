@@ -935,6 +935,18 @@ export class EventSourcedRuntime {
 	 * Dispose the runtime.
 	 */
 	async disposeAsync(): Promise<void> {
+		// Mid-turn disposal (SIGTERM in print mode, rpc shutdown) used to close
+		// the SQLite store under the live reactor: its next append crashed the
+		// process with a raw "database is not open" stack. Interrupt the turn
+		// and give it a bounded window to settle before closing anything.
+		if (this._isProcessing) {
+			try {
+				this.abort();
+			} catch {
+				// abort() appends USER_INTERRUPT — a broken store must not block disposal
+			}
+			await Promise.race([this.waitForIdle(), new Promise<void>((resolve) => setTimeout(resolve, 2000))]);
+		}
 		this.dispose();
 		if (this.ownsStore) await this.rawStore.closeAsync?.();
 	}

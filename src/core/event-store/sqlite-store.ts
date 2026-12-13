@@ -83,6 +83,18 @@ export class SqliteEventStore implements EventStore, SessionStore {
 	}
 
 	append(partial: EventAppendInput): EventBase {
+		// Shutdown leniency: disposal closes the DB while a reactor/tool can
+		// still have one final emit in flight (SIGTERM racing a long-running
+		// shell command). Reads already go lenient on closed stores (query
+		// returns empty); a throwing append, by contrast, escapes as a raw
+		// "database is not open" crash. After close there is nothing to
+		// persist into anyway — drop the write and hand back the normalized
+		// event so emitters finish their control flow cleanly.
+		if (this._closed) {
+			const event = this._normalizeEvent(partial);
+			this._notify(event);
+			return event;
+		}
 		if (partial.idempotency_key) {
 			const existing = this._getByIdempotencyKey(partial.idempotency_key);
 			if (existing) return existing;
@@ -123,6 +135,13 @@ export class SqliteEventStore implements EventStore, SessionStore {
 	}
 
 	appendBatch(partials: EventAppendInput[]): EventBase[] {
+		// Same shutdown leniency as append(): after close there is nothing to
+		// persist into — drop the batch instead of crashing the process.
+		if (this._closed) {
+			const events = partials.map((partial) => this._normalizeEvent(partial));
+			for (const event of events) this._notify(event);
+			return events;
+		}
 		const events: EventBase[] = [];
 		const newEvents: EventBase[] = [];
 		for (let attempt = 0; ; attempt++) {

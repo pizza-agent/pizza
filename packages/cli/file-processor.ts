@@ -38,8 +38,16 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 			process.exit(1);
 		}
 
-		// Check if file is empty
 		const stats = await stat(absolutePath);
+
+		// Directories crash readFile with a raw EISDIR stack trace.
+		// Report cleanly instead — @dir expansion is not supported.
+		if (stats.isDirectory()) {
+			console.error(chalk.red(`Error: ${absolutePath} is a directory, not a file`));
+			process.exit(1);
+		}
+
+		// Check if file is empty
 		if (stats.size === 0) {
 			// Skip empty files
 			continue;

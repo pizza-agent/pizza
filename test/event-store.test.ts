@@ -34,6 +34,21 @@ describe("SqliteEventStore", () => {
 		return store;
 	}
 
+	it("append/appendBatch on a closed store drop writes instead of crashing", () => {
+		// Shutdown leniency: disposal closes the DB while a reactor can still
+		// have a final emit in flight (SIGTERM racing a long-running tool).
+		// The raw "database is not open" throw escaped as a process crash.
+		const store = createStore();
+		store.close();
+		const event = store.append({ actor_id: "coder_agent", type: "AGENT_TURN_END", payload: {} });
+		expect(event.type).toBe("AGENT_TURN_END");
+		const batch = store.appendBatch([{ actor_id: "coder_agent", type: "AGENT_TURN_END", payload: {} }]);
+		expect(batch).toHaveLength(1);
+		// nothing was persisted — a reopened store sees no trace
+		const reopened = createStore();
+		expect(reopened.get(event.event_id)).toBeUndefined();
+	});
+
 	it("should append and query events with EventStore-compatible metadata", () => {
 		const store = createStore();
 		const first = store.append({
