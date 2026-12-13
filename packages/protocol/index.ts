@@ -718,6 +718,11 @@ export interface RpcSessionState {
 	isCompacting: boolean;
 	sessionFile?: string;
 	sessionId: string;
+	/** Stable session title derived from the event log (explicit name → first
+	 * user message), same source as the history sidebar. The chat header must
+	 * use this instead of deriving from the first loaded chat item — items
+	 * shift with compaction/trim/cache state, the event-log title does not. */
+	sessionTitle?: string;
 	threadId?: string;
 	autoCompactionEnabled: boolean;
 	messageCount: number;

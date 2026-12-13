@@ -219,7 +219,7 @@ interface SessionStats {
  * explicit name → short title cut from the first user message → undefined
  * (callers fall back to a shortened session id).
  */
-function deriveTitle(session: SessionDescriptor, snippet?: string): string | undefined {
+export function deriveTitle(session: SessionDescriptor, snippet?: string): string | undefined {
 	const name = session.name?.trim();
 	if (name) return name;
 	return snippet ? titleFromText(snippet) : undefined;
@@ -245,7 +245,7 @@ const SNIPPET_MAX = 100;
  * Collect the labelling stats for one session in a single pass:
  * first user message (snippet), user-message count, last activity timestamp.
  */
-function summarizeSession(store: EventStore, session: SessionDescriptor): SessionStats {
+export function summarizeSession(store: EventStore, session: SessionDescriptor): SessionStats {
 	const { start_event_id, end_event_id } = session.event_range;
 	// No thread_id filter: legacy/runtime events may carry no thread_id and a
 	// strict filter would drop them. Mismatches are skipped per event instead.
