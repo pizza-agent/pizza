@@ -134,9 +134,13 @@ describe("CompactionEngine tool-result masking", () => {
 		expect(texts[0]).toContain('path="src/big.ts"');
 		expect(texts[1]).toBe("tiny");
 		expect(texts[2]).toBe("y".repeat(2_000));
-		// Nothing dropped, no summary message injected, raw event untouched
+		// No LLM summary is injected and the raw stored event is untouched,
+		// but the mask COMPACTION_END itself stays in the projection as a
+		// compactionSummary boundary card — it is the only persistent evidence
+		// the compaction happened (mask compaction is instantaneous, so the
+		// "Auto-compacting…" loader never becomes visible to the user).
 		const messages = projection.buildContext().messages;
-		expect(messages.some((m) => m.role === "compactionSummary")).toBe(false);
+		expect(messages.some((m) => m.role === "compactionSummary")).toBe(true);
 		expect(messages.filter((m) => m.role === "user")).toHaveLength(2);
 		expect((store.get(big.event_id)!.payload as { result: Array<{ text: string }> }).result[0]!.text).toHaveLength(40_000);
 		store.close();
@@ -429,7 +433,11 @@ describe("tool-result masking projection semantics", () => {
 
 		const projection = createProjection(store);
 		const messages = projection.buildContext().messages;
-		expect(messages.filter((m) => m.role === "compactionSummary")).toHaveLength(1);
+		// Two boundary cards: the mask compaction's own marker plus the
+		// summary compaction. The summary remains the context boundary —
+		// nothing before first_kept_event_id leaks through.
+		expect(messages.filter((m) => m.role === "compactionSummary")).toHaveLength(2);
+		expect(messages.filter((m) => m.role === "compactionSummary" && m.summary === "S")).toHaveLength(1);
 		expect(JSON.stringify(messages)).not.toContain('"old"');
 		expect(toolResultTexts(projection)[0]).toContain("Tool result cleared");
 		store.close();
