@@ -178,15 +178,18 @@ describe("readSessionForExport", () => {
 		expect(messageTexts(result)).toEqual(["child message"]);
 	});
 
-	it("returns an empty transcript for a session that does not exist", () => {
+	it("throws for a session that does not exist", () => {
 		const mgr = new SessionManager(store, store);
 		mgr.createSession("user_explicit", "Real Session");
 		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "someone else's message" } });
 		store.close();
 		// A bogus id used to degenerate the range query to "all events" and
-		// leak other sessions' entries into the export.
-		const result = readSessionForExport(`event-session:${workspaceId}:sess_does_not_exist`, agentDir);
-		expect(result.entries).toHaveLength(0);
+		// leak other sessions' entries into the export. Then it returned an
+		// empty transcript indistinguishable from a genuinely empty session —
+		// now it fails loudly so --export cannot silently "succeed".
+		expect(() => readSessionForExport(`event-session:${workspaceId}:sess_does_not_exist`, agentDir)).toThrow(
+			/Session not found/,
+		);
 	});
 
 	it("returns an empty transcript for an indexed session with no entries", () => {
@@ -198,5 +201,18 @@ describe("readSessionForExport", () => {
 
 		const result = readSessionForExport(`event-session:${workspaceId}:${empty.session_id}`, agentDir);
 		expect(result.entries).toHaveLength(0);
+	});
+
+	it("resolves an unambiguous session-id prefix", () => {
+		const mgr = new SessionManager(store, store);
+		const sess = mgr.createSession("user_explicit", "Prefixed");
+		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "prefix lookup" } });
+		store.close();
+		// The sessions table truncates ids for display — users copy prefixes.
+		// (test session ids share a time-based prefix, so trim only the tail)
+		const prefix = sess.session_id.slice(0, -2);
+		const result = readSessionForExport(`event-session:${workspaceId}:${prefix}`, agentDir);
+		expect(result.sessionId).toBe(sess.session_id);
+		expect(result.entries.length).toBeGreaterThan(0);
 	});
 });

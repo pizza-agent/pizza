@@ -1,3 +1,5 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parseArgs } from "../packages/cli/args.js";
 
@@ -318,6 +320,41 @@ describe("parseArgs", () => {
 			const result = parseArgs(["@file.txt", "explain this", "@image.png"]);
 			expect(result.fileArgs).toEqual(["file.txt", "image.png"]);
 			expect(result.messages).toEqual(["explain this"]);
+		});
+
+		test("splits trailing message text off a leading @file token", () => {
+			// `-p "@file.txt do something"` reaches the parser as ONE argv
+			// because of shell quoting. The file part must split off so the
+			// remainder is not swallowed into the file path.
+			const dir = join(process.cwd(), ".test-tmp-args");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "real.txt"), "x");
+			const cwd = process.cwd();
+			try {
+				process.chdir(dir);
+				const result = parseArgs(["@real.txt what is inside?"]);
+				expect(result.fileArgs).toEqual(["real.txt"]);
+				expect(result.messages).toEqual(["what is inside?"]);
+			} finally {
+				process.chdir(cwd);
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
+		test("keeps @filenames containing spaces when the file exists", () => {
+			const dir = join(process.cwd(), ".test-tmp-args");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "my file.txt"), "x");
+			const cwd = process.cwd();
+			try {
+				process.chdir(dir);
+				const result = parseArgs(["@my file.txt"]);
+				expect(result.fileArgs).toEqual(["my file.txt"]);
+				expect(result.messages).toEqual([]);
+			} finally {
+				process.chdir(cwd);
+				rmSync(dir, { recursive: true, force: true });
+			}
 		});
 
 		test("captures unknown long flags with string values", () => {

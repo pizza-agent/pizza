@@ -175,7 +175,17 @@ export function readSessionForExport(inputPath: string, agentDir: string = getAg
 
 	const store = new SqliteEventStore(workspaceId, dbPath, "export_reader");
 	try {
-		const sessionId = parsed.sessionId;
+		// Accept unambiguous session-id prefixes — the sessions table truncates
+		// ids for display, so users naturally copy a prefix. Exact match wins.
+		const indexForLookup = store.getSessionIndex();
+		const exactId = parsed.sessionId;
+		let sessionId = exactId;
+		if (exactId && !indexForLookup?.sessions.some((s) => s.session_id === exactId)) {
+			const prefixMatches = (indexForLookup?.sessions ?? []).filter((s) => s.session_id.startsWith(exactId));
+			if (prefixMatches.length === 1) {
+				sessionId = prefixMatches[0]!.session_id;
+			}
+		}
 		const cwd = readWorkspaceCwd(workspaceId, agentDir, process.cwd());
 
 		// Find the SESSION_CREATED event for this session
@@ -184,6 +194,23 @@ export function readSessionForExport(inputPath: string, agentDir: string = getAg
 			const payload = e.payload as SessionCreatedPayload;
 			return payload.session_id === sessionId;
 		});
+
+		// Unknown sessions used to "succeed" with an empty transcript
+		// (0 entries, null header, exit 0) — an export the user cannot
+		// distinguish from a genuinely empty session. Fail loudly instead.
+		if (!createdEvent) {
+			if (sessionId !== exactId) {
+				// resolved prefix but no creation event — corrupted/incomplete log
+				throw new Error(`Session "${exactId}" resolved to ${sessionId}, but its SESSION_CREATED event is missing.`);
+			}
+			const candidates = (indexForLookup?.sessions ?? []).filter((s) => s.session_id.startsWith(exactId ?? ""));
+			if (candidates.length > 1) {
+				throw new Error(
+					`Session prefix "${exactId}" is ambiguous (${candidates.length} matches). Use a longer prefix.`,
+				);
+			}
+			throw new Error(`Session not found: ${inputPath}`);
+		}
 
 		let header: SessionHeader | null = null;
 		if (createdEvent) {

@@ -2,6 +2,7 @@
  * CLI argument parsing and help display
  */
 
+import { existsSync } from "node:fs";
 import type { ThinkingLevel } from "../../src/core/agent/types.js";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR } from "../../src/config.js";
@@ -193,7 +194,24 @@ export function parseArgs(args: string[]): Args {
 		} else if (arg === "--memory-dir" && i + 1 < args.length) {
 			result.memoryDir = args[++i];
 		} else if (arg.startsWith("@")) {
-			result.fileArgs.push(arg.slice(1)); // Remove @ prefix
+			// `-p "@file.txt do something"` arrives as ONE argv because of the
+			// shell quotes — the naive slice would treat the trailing message as
+			// part of the file name. When the whole token does not name an
+			// existing file, split at the first whitespace and retry the head:
+			// if that exists the tail is message text. Filenames containing
+			// spaces keep working whenever the full token resolves to a file.
+			const raw = arg.slice(1); // Remove @ prefix
+			if (/\s/.test(raw) && !existsSync(raw)) {
+				const splitAt = raw.search(/\s/);
+				const head = raw.slice(0, splitAt);
+				const tail = raw.slice(splitAt).trim();
+				if (existsSync(head)) {
+					result.fileArgs.push(head);
+					if (tail) result.messages.push(tail);
+					continue;
+				}
+			}
+			result.fileArgs.push(raw);
 		} else if (arg.startsWith("--")) {
 			const eqIndex = arg.indexOf("=");
 			if (eqIndex !== -1) {
