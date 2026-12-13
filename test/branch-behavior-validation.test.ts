@@ -98,16 +98,19 @@ describe("branch channel and provider error validation", () => {
 					listener!({ type: "AGENT_MESSAGE_CHUNK", payload: { chunk: { kind: "text_delta", delta: "partial" } } }, ws);
 					listener!({ type: "TOOL_EXECUTION_UPDATE", payload: {} }, ws);
 				}
+				listener!({ type: "AGENT_MESSAGE_END", payload: { content: [{ type: "text", text: "authoritative final reply" }] } }, ws);
 				listener!({ type: "AGENT_TURN_COMPLETED" }, ws);
 				return { messageId: "m_validation" };
 			},
-			sendToWorkspace: vi.fn(async () => ({ success: true, data: { text: "authoritative final reply" } })),
+			// The reply is captured from the event stream — no post-hoc
+			// get_last_assistant_text rpc happens anymore.
+			sendToWorkspace: vi.fn(async () => ({ success: true, data: { text: "stale earlier reply" } })),
 		};
 		const runtime = new ChannelRuntime({ agentDir: dir(), bridge, onFatal: () => {}, tellTimeoutMs: 500 });
 		await runtime.start();
 		try {
 			expect(await runtime.deliver("/fixture", "hi", { kind: "webhook", id: "fixture" })).toBe("authoritative final reply");
-			expect(bridge.sendToWorkspace).toHaveBeenCalledTimes(1);
+			expect(bridge.sendToWorkspace).not.toHaveBeenCalled();
 		} finally { await runtime.stop(); }
 	});
 
