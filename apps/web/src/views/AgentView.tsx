@@ -1478,15 +1478,21 @@ export default function AgentView({
 
 	const isRunning = state?.isStreaming ?? false;
 
-	// Session title: first user message (like Codex/ChatGPT), else workspace name.
+	// Session title comes from the backend (get_state.sessionTitle): the same
+	// stable event-log derivation the history sidebar uses. Deriving it here
+	// from the first loaded chat item diverged in the wild — items shift with
+	// compaction, session trims and workspace-switch caching, so the header
+	// and sidebar ended up showing different titles for one session.
+	// Fall back to the first chat item only for older backends without the field.
+	const backendTitle = (state?.sessionTitle ?? "").trim();
 	const firstUser = items.find((it) => it.role === "user" && it.text.trim());
-	// Cross-workspace messages title the session with the message body, not the
-	// raw `<message from=...>` envelope markup.
 	const firstUserText = (firstUser?.agentMessage?.body ?? firstUser?.text ?? "").trim();
-	// No session yet → no title; the workspace dir name is not a session title.
-	const sessionTitle = firstUserText
+	const fallbackTitle = firstUserText
 		? (firstUserText.length > 60 ? firstUserText.slice(0, 60).trimEnd() + "…" : firstUserText)
 		: "";
+	const sessionTitle = backendTitle
+		? (backendTitle.length > 60 ? backendTitle.slice(0, 60).trimEnd() + "…" : backendTitle)
+		: fallbackTitle;
 	// Clicking the title copies it; the tooltip swaps to a "copied" hint briefly.
 	const [titleCopied, setTitleCopied] = useState(false);
 	const titleCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

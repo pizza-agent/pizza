@@ -1,4 +1,5 @@
 import { InteractionDelivery } from "../../src/core/interaction/delivery.js";
+import { deriveTitle, summarizeSession } from "../../src/core/projection/history-tree.js";
 import { initiativeState } from "../../src/core/interaction/initiative.js";
 /**
  * RPC mode: Headless operation with JSON stdin/stdout protocol.
@@ -599,6 +600,19 @@ function getFacadeSessionState(facade: SessionFacade, ptyPort?: number): RpcSess
 	}
 	const tokenUsage = { totalInput, totalOutput, totalCacheRead, totalCacheWrite, totalCost };
 
+	// Stable, event-log-derived session title — identical to what the history
+	// sidebar shows. The chat header must NOT derive its own title from the
+	// first loaded chat item: items shift with compaction, session trims and
+	// workspace-switch caching, so the two titles diverged in the wild.
+	let sessionTitle: string | undefined;
+	try {
+		const store = facade.runtime.store;
+		const stats = summarizeSession(store, descriptor);
+		sessionTitle = deriveTitle(descriptor, stats.snippet);
+	} catch {
+		// Title is cosmetic — never let a store hiccup break get_state.
+	}
+
 	return {
 		capabilities: {
 			mcpManagement: true,
@@ -612,6 +626,7 @@ function getFacadeSessionState(facade: SessionFacade, ptyPort?: number): RpcSess
 		isCompacting: false,
 		sessionFile: makeSessionRef(descriptor.workspace_id, descriptor.session_id),
 		sessionId: descriptor.session_id,
+		sessionTitle,
 		threadId: descriptor.thread_id,
 		autoCompactionEnabled: facade.settingsManager.getCompactionEnabled(),
 		messageCount: messages.length,
