@@ -22,7 +22,7 @@ import type { NetworkSettings, SchedulerPolicy, VoiceSettings } from "../../../p
 
 export interface CompactionSettings {
 	enabled?: boolean; // default: true
-	reserveTokens?: number; // default: 16384
+	reserveTokens?: number; // default: 20% of the context window when unset
 	keepRecentTokens?: number; // default: 10000
 }
 
@@ -831,15 +831,17 @@ export class SettingsManager {
 		this.save();
 	}
 
-	getCompactionReserveTokens(): number {
-		return this.settings.compaction?.reserveTokens ?? 16384;
+	getCompactionReserveTokens(): number | undefined {
+		// Undefined when unconfigured: the engine then reserves a
+		// proportion of the window instead of a fixed absolute amount.
+		return this.settings.compaction?.reserveTokens;
 	}
 
 	getCompactionKeepRecentTokens(): number {
 		return this.settings.compaction?.keepRecentTokens ?? 10000;
 	}
 
-	getCompactionSettings(): { enabled: boolean; reserveTokens: number; keepRecentTokens: number } {
+	getCompactionSettings(): { enabled: boolean; reserveTokens: number | undefined; keepRecentTokens: number } {
 		return {
 			enabled: this.getCompactionEnabled(),
 			reserveTokens: this.getCompactionReserveTokens(),

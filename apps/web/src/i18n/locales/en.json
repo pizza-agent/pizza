@@ -1112,7 +1112,8 @@
       "loginIdle": "Login flow finished.",
       "chooseCategory": "How would you like to sign in?",
       "accountSectionHint": "Subscription accounts via OAuth (Claude, ChatGPT, Copilot…)",
-      "apiKeySectionHint": "Enter a provider API key manually"
+      "apiKeySectionHint": "Enter a provider API key manually",
+      "editKeyPlaceholder": "Leave empty to keep the current key"
     },
     "setup": {
       "title": "First-time setup",

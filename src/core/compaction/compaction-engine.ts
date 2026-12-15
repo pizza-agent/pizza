@@ -30,11 +30,15 @@ export type CompactionStrategy = "mask" | "summary" | "hybrid";
 export interface CompactionEngineSettings {
 	/** Estimated active model context window. */
 	contextWindow?: number;
-	/** Reserve this many tokens for future turns. */
+	/**
+	 * Absolute token reserve for future turns. When unset, the reserve is
+	 * proportional to the window (DEFAULT_RESERVE_RATIO) so large-window
+	 * models don't compact at 95%+ and small windows keep enough headroom.
+	 */
 	reserveTokens?: number;
 	/** Keep roughly this many recent tokens verbatim after compaction. */
 	keepRecentTokens?: number;
-	/** Optional custom threshold. Defaults to (contextWindow - reserveTokens) / contextWindow. */
+	/** Optional custom threshold. Defaults to (contextWindow - reserve) / contextWindow. */
 	threshold?: number;
 	/** Compaction strategy. Default "hybrid". */
 	strategy?: CompactionStrategy;
@@ -65,7 +69,14 @@ type EventMessagePair = {
 };
 
 const DEFAULT_CONTEXT_WINDOW = 128000;
-const DEFAULT_RESERVE_TOKENS = 16384;
+/**
+ * Fraction of the context window reserved for future turns when no absolute
+ * reserveTokens is configured: compaction triggers at 80% of the window.
+ * The previous fixed 16k reserve pushed the trigger to 95%+ on large-window
+ * models (512k → compaction at ~508k), so contexts degraded long before
+ * compaction ever fired.
+ */
+const DEFAULT_RESERVE_RATIO = 0.2;
 const DEFAULT_KEEP_RECENT_TOKENS = 10000;
 const DEFAULT_MASK_TARGET_RATIO = 0.8;
 
@@ -167,7 +178,7 @@ export class CompactionEngine implements CompactionPolicy {
 		// abort with Nothing to compact. Cap the effective reserve at
 		// 80% of the window so a misconfigured or tiny window still
 		// yields a meaningful cutoff.
-		const configured = this.config.settings?.reserveTokens ?? DEFAULT_RESERVE_TOKENS;
+		const configured = this.config.settings?.reserveTokens ?? Math.floor(window * DEFAULT_RESERVE_RATIO);
 		const reserve = Math.min(configured, Math.floor(window * 0.8));
 		return Math.max(0, Math.min(1, (window - reserve) / window));
 	}

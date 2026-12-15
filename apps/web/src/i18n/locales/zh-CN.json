@@ -1112,7 +1112,8 @@
       "loginIdle": "登录流程已结束。",
       "chooseCategory": "选择登录方式",
       "accountSectionHint": "通过 OAuth 使用订阅账号(Claude、ChatGPT、Copilot…)",
-      "apiKeySectionHint": "手动输入服务商 API 密钥"
+      "apiKeySectionHint": "手动输入服务商 API 密钥",
+      "editKeyPlaceholder": "留空则保持当前密钥不变"
     },
     "setup": {
       "title": "首次设置",
