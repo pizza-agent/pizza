@@ -3732,6 +3732,11 @@ pub struct ProviderInfo {
 	is_custom: bool,
 	protocol: Option<String>,
 	model_count: usize,
+	/// Custom providers only: configured base URL, exposed so the settings
+	/// UI can edit the existing configuration instead of only the API key.
+	base_url: Option<String>,
+	/// Custom providers only: configured model ids, for the edit form.
+	models: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -3746,7 +3751,10 @@ pub struct CustomProviderInput {
 	name: Option<String>,
 	protocol: String,
 	base_url: String,
-	api_key: String,
+	/// Optional when editing an existing provider: an empty/absent key keeps
+	/// the credential already stored in auth.json. Required on creation.
+	#[serde(default)]
+	api_key: Option<String>,
 	models: Vec<CustomProviderModelInput>,
 }
 
@@ -3972,6 +3980,20 @@ fn custom_provider_info(
 		.filter(|v| !v.trim().is_empty())
 		.unwrap_or(id)
 		.to_string();
+	let base_url = obj
+		.get("baseUrl")
+		.and_then(|v| v.as_str())
+		.map(|s| s.to_string());
+	let model_ids: Vec<String> = obj
+		.get("models")
+		.and_then(|v| v.as_array())
+		.map(|arr| {
+			arr.iter()
+				.filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+				.map(|s| s.to_string())
+				.collect()
+		})
+		.unwrap_or_default();
 	let cred = auth_data.get(id);
 	let auth_type = cred
 		.and_then(|c| c.get("type"))
@@ -3985,6 +4007,8 @@ fn custom_provider_info(
 		is_custom: true,
 		protocol,
 		model_count: models,
+		base_url,
+		models: Some(model_ids),
 	})
 }
 
@@ -4064,6 +4088,8 @@ pub async fn list_providers(app: AppHandle) -> Result<Vec<ProviderInfo>, String>
 			is_custom: false,
 			protocol: None,
 			model_count: 0,
+			base_url: None,
+			models: None,
 		});
 	}
 
@@ -4095,6 +4121,8 @@ pub async fn list_providers(app: AppHandle) -> Result<Vec<ProviderInfo>, String>
 				is_custom: true,
 				protocol: None,
 				model_count: 0,
+				base_url: None,
+				models: None,
 			});
 		}
 	}
@@ -4175,17 +4203,60 @@ pub async fn save_custom_provider(
 	ensure_agent_dir()?;
 
 	let provider_id = normalize_provider_id(&input.id)?;
-	let api = api_for_protocol(&input.protocol)?;
+	let mut api = api_for_protocol(&input.protocol)?.to_string();
 	let base_url = normalize_base_url(&input.base_url)?;
-	let api_key = input.api_key.trim();
-	if api_key.is_empty() {
+	let api_key = input
+		.api_key
+		.as_deref()
+		.map(str::trim)
+		.filter(|value| !value.is_empty())
+		.map(|value| value.to_string());
+
+	let mut providers = read_models_providers();
+	// Editing an existing provider must not drop configuration the form does
+	// not manage (headers, per-model contextWindow/maxTokens overrides, …):
+	// start from the stored object and overwrite only the editable fields.
+	let existing = providers.get(&provider_id).cloned();
+	// api_for_protocol maps both openai-completions and openai-responses to
+	// "openai", so an unconditional overwrite would silently downgrade a
+	// responses-style provider on every edit. Keep the stored api when the
+	// selected protocol already matches its family.
+	if input.protocol.trim() == "openai" {
+		if let Some(stored) = existing
+			.as_ref()
+			.and_then(|cfg| cfg.get("api"))
+			.and_then(|v| v.as_str())
+		{
+			if protocol_for_api(stored).as_deref() == Some("openai") {
+				api = stored.to_string();
+			}
+		}
+	}
+	let auth_path = auth_path()?;
+	let mut auth_data = read_json_object(&auth_path);
+	if api_key.is_none() && !auth_data.contains_key(&provider_id) {
 		return Err("API key is required".to_string());
 	}
 
+	let existing_models: Vec<Value> = existing
+		.as_ref()
+		.and_then(|cfg| cfg.get("models"))
+		.and_then(|v| v.as_array())
+		.cloned()
+		.unwrap_or_default();
 	let mut models: Vec<Value> = Vec::new();
 	for model in input.models {
 		let id = model.id.trim();
 		if id.is_empty() {
+			continue;
+		}
+		// Preserve the stored entry for a model id that already exists so
+		// hand-tuned fields (contextWindow, reasoning, …) survive an edit.
+		if let Some(stored) = existing_models
+			.iter()
+			.find(|m| m.get("id").and_then(|v| v.as_str()) == Some(id))
+		{
+			models.push(stored.clone());
 			continue;
 		}
 		let model_name = model
@@ -4213,25 +4284,23 @@ pub async fn save_custom_provider(
 		.map(str::trim)
 		.filter(|value| !value.is_empty())
 		.unwrap_or(&provider_id);
-	let mut providers = read_models_providers();
-	providers.insert(
-		provider_id.clone(),
-		serde_json::json!({
-			"name": display_name,
-			"baseUrl": base_url,
-			"api": api,
-			"models": models
-		}),
-	);
+	let mut config = existing
+		.and_then(|v| v.as_object().cloned())
+		.unwrap_or_default();
+	config.insert("name".to_string(), serde_json::json!(display_name));
+	config.insert("baseUrl".to_string(), serde_json::json!(base_url));
+	config.insert("api".to_string(), serde_json::json!(api));
+	config.insert("models".to_string(), Value::Array(models));
+	providers.insert(provider_id.clone(), Value::Object(config));
 	write_models_providers(providers)?;
 
-	let auth_path = auth_path()?;
-	let mut auth_data = read_json_object(&auth_path);
-	auth_data.insert(
-		provider_id.clone(),
-		serde_json::json!({ "type": "api_key", "key": api_key }),
-	);
-	write_json_object(&auth_path, auth_data)?;
+	if let Some(key) = api_key {
+		auth_data.insert(
+			provider_id.clone(),
+			serde_json::json!({ "type": "api_key", "key": key }),
+		);
+		write_json_object(&auth_path, auth_data)?;
+	}
 
 	log_file(&format!("save_custom_provider: saved {}", provider_id));
 	broadcast_to_all_sidecars(&state, "reload_providers");
@@ -4247,10 +4316,24 @@ pub async fn test_custom_provider(
 	let protocol = input.protocol.trim().to_string();
 	let _api = api_for_protocol(&protocol)?;
 	let base_url = normalize_base_url(&input.base_url)?;
-	let api_key = input.api_key.trim().to_string();
-	if api_key.is_empty() {
+	// An empty key means "test with the credential already stored for this
+	// provider" — the edit form never forces re-entering the key.
+	let api_key = input
+		.api_key
+		.as_deref()
+		.map(str::trim)
+		.filter(|value| !value.is_empty())
+		.map(|value| value.to_string())
+		.or_else(|| {
+			let auth = read_json_object(&auth_path().ok()?);
+			auth.get(input.id.trim())?
+				.get("key")
+				.and_then(|v| v.as_str())
+				.map(|s| s.to_string())
+		});
+	let Some(api_key) = api_key else {
 		return Err("API key is required".to_string());
-	}
+	};
 	let model_id = first_custom_model_id(&input)?;
 	let started = std::time::Instant::now();
 	let client = reqwest::Client::builder()

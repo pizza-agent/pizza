@@ -1372,6 +1372,10 @@ export interface ProviderInfo {
 	is_custom?: boolean;
 	protocol?: "openai" | "anthropic" | null;
 	model_count?: number;
+	/** Custom providers only: current base URL / model ids, so the edit form
+	 *  can modify the existing configuration instead of only the API key. */
+	base_url?: string | null;
+	models?: string[] | null;
 }
 
 export interface CustomProviderInput {
@@ -1379,6 +1383,7 @@ export interface CustomProviderInput {
 	name?: string;
 	protocol: "openai" | "anthropic";
 	base_url: string;
+	/** Empty when editing an existing provider — the stored key is kept. */
 	api_key: string;
 	models: Array<{ id: string; name?: string }>;
 }

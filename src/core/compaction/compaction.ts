@@ -36,13 +36,17 @@ export interface CompactionResult<T = unknown> {
 
 export interface CompactionSettings {
 	enabled: boolean;
-	reserveTokens: number;
+	/**
+	 * Absolute token reserve. When omitted, the reserve defaults to 20% of
+	 * the context window so the trigger scales with the model instead of
+	 * firing at 95%+ on large windows.
+	 */
+	reserveTokens?: number;
 	keepRecentTokens: number;
 }
 
 export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 	enabled: true,
-	reserveTokens: 16384,
 	keepRecentTokens: 10000,
 };
 
@@ -218,7 +222,8 @@ export function shouldCompact(contextTokens: number, contextWindow: number, sett
 	// A reserve that swallows the whole window would make this always
 	// true — compaction then fires on every turn only to abort with
 	// Nothing to compact. Cap the effective reserve at 80% of the window.
-	const reserve = Math.min(settings.reserveTokens, Math.floor(contextWindow * 0.8));
+	const configured = settings.reserveTokens ?? Math.floor(contextWindow * 0.2);
+	const reserve = Math.min(configured, Math.floor(contextWindow * 0.8));
 	return contextTokens > contextWindow - reserve;
 }
 

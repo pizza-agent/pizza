@@ -829,7 +829,14 @@ function ProviderRow({
 					)}
 				</div>
 			)}
-			{editing && (
+			{editing && provider.is_custom && provider.base_url != null ? (
+				<CustomProviderForm
+					initial={provider}
+					existingIds={new Set()}
+					onSaved={() => { setEditing(false); onRefresh(provider.id); }}
+					onCancel={() => setEditing(false)}
+				/>
+			) : editing && (
 				<div className="mt-3 space-y-2">
 					<div className="flex items-center gap-2">
 						<input
@@ -863,37 +870,31 @@ function ProviderRow({
 	);
 }
 
-function AddProviderInline({
-	available,
+function CustomProviderForm({
+	initial,
 	existingIds,
 	onSaved,
 	onCancel,
 }: {
-	available: ProviderInfo[];
+	/** When set, the form edits this provider: fixed id, key optional. */
+	initial?: ProviderInfo;
 	existingIds: Set<string>;
 	onSaved: (providerId: string) => void;
 	onCancel: () => void;
 }) {
 	const { t } = useTranslation();
-	const [mode, setMode] = useState<"builtin" | "custom">("builtin");
-	const [selected, setSelected] = useState("");
+	const editing = initial !== undefined;
 	const [keyValue, setKeyValue] = useState("");
 	const [showKey, setShowKey] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState("");
-	const [customName, setCustomName] = useState("");
-	const [customProtocol, setCustomProtocol] = useState<"openai" | "anthropic">("openai");
-	const [customBaseUrl, setCustomBaseUrl] = useState("");
-	const [customModels, setCustomModels] = useState("");
+	const [customName, setCustomName] = useState(editing ? initial.name ?? "" : "");
+	const [customProtocol, setCustomProtocol] = useState<"openai" | "anthropic">(
+		editing && initial.protocol === "anthropic" ? "anthropic" : "openai",
+	);
+	const [customBaseUrl, setCustomBaseUrl] = useState(editing ? initial.base_url ?? "" : "");
+	const [customModels, setCustomModels] = useState(editing ? (initial.models ?? []).join("\n") : "");
 	const [testState, setTestState] = useState<CustomProviderTestState>({ status: "idle" });
-
-	const providerOptions = available.map((p) => ({
-		value: p.id,
-		label: providerLabel(p),
-	}));
-
-	const selectedProvider = available.find((p) => p.id === selected);
-	const label = selectedProvider ? providerLabel(selectedProvider) : "";
 
 	const protocolOptions = [
 		{ value: "openai", label: t("settings.provider.protocolOpenAI") },
@@ -915,7 +916,9 @@ function AddProviderInline({
 			setError(t("settings.provider.baseUrlEmpty"));
 			return null;
 		}
-		if (!keyValue.trim()) {
+		// Editing keeps the stored credential when the key field is left
+		// blank — the key is only mandatory for a brand-new provider.
+		if (!editing && !keyValue.trim()) {
 			setError(t("settings.provider.keyEmpty"));
 			return null;
 		}
@@ -925,14 +928,14 @@ function AddProviderInline({
 		}
 		setError("");
 		return {
-			id: generateCustomProviderId(name, existingIds),
+			id: editing ? initial.id : generateCustomProviderId(name, existingIds),
 			name,
 			protocol: customProtocol,
 			base_url: customBaseUrl.trim(),
 			api_key: keyValue.trim(),
 			models,
 		};
-	}, [customName, customModels, customBaseUrl, keyValue, t, existingIds, customProtocol]);
+	}, [customName, customModels, customBaseUrl, keyValue, t, existingIds, customProtocol, editing, initial]);
 
 	const handleTest = useCallback(async () => {
 		const input = buildCustomProviderInput();
@@ -947,22 +950,153 @@ function AddProviderInline({
 	}, [buildCustomProviderInput]);
 
 	const handleSave = useCallback(async () => {
-		if (mode === "custom") {
-			const input = buildCustomProviderInput();
-			if (!input) return;
-			setSaving(true);
-			setError("");
-			try {
-				await saveCustomProvider(input);
-				onSaved(input.id);
-			} catch (e) {
-				setError(e instanceof Error ? e.message : String(e));
-			} finally {
-				setSaving(false);
-			}
-			return;
+		const input = buildCustomProviderInput();
+		if (!input) return;
+		setSaving(true);
+		setError("");
+		try {
+			await saveCustomProvider(input);
+			onSaved(input.id);
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setSaving(false);
 		}
+	}, [buildCustomProviderInput, onSaved]);
 
+	return (
+		<div className="mt-3 space-y-2">
+			<input
+				value={customName}
+				onChange={(e) => { setCustomName(e.target.value); setTestState({ status: "idle" }); }}
+				placeholder={t("settings.provider.customNamePlaceholder")}
+				autoFocus={!editing}
+				className="w-full rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+			/>
+			<div className="grid gap-2 md:grid-cols-[180px_1fr]">
+				<PixelSelect
+					value={customProtocol}
+					options={protocolOptions}
+					onChange={(v) => { setCustomProtocol(v as "openai" | "anthropic"); setTestState({ status: "idle" }); }}
+					size="sm"
+					tone="cyan"
+				/>
+				<input
+					value={customBaseUrl}
+					onChange={(e) => { setCustomBaseUrl(e.target.value); setTestState({ status: "idle" }); }}
+					placeholder={customProtocol === "anthropic" ? t("settings.provider.anthropicBaseUrlPlaceholder") : t("settings.provider.openAIBaseUrlPlaceholder")}
+					className="rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+				/>
+			</div>
+			<div className="flex items-center gap-2">
+				<input
+					type={showKey ? "text" : "password"}
+					value={keyValue}
+					onChange={(e) => { setKeyValue(e.target.value); setTestState({ status: "idle" }); }}
+					placeholder={
+						editing
+							? t("settings.provider.editKeyPlaceholder")
+							: t("settings.provider.enterKey", { label: customName || t("settings.provider.customProvider") })
+					}
+					className="flex-1 rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+					onKeyDown={(e) => e.key === "Enter" && handleSave()}
+				/>
+				<button
+					onClick={() => setShowKey(!showKey)}
+					className="text-muted hover:text-fg transition-colors"
+					title={showKey ? t("settings.provider.hide") : t("settings.provider.show")}
+				>
+					{showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+				</button>
+			</div>
+			<textarea
+				value={customModels}
+				onChange={(e) => { setCustomModels(e.target.value); setTestState({ status: "idle" }); }}
+				placeholder={t("settings.provider.modelsPlaceholder")}
+				rows={3}
+				className="w-full resize-y rounded-md border border-border bg-surface px-3 py-2 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+			/>
+			{error && <p className="text-xs text-danger">{error}</p>}
+			{testState.status !== "idle" && (
+				<div className="select-text rounded-md border border-border bg-[#0f1725] px-3 py-2 font-mono text-xs leading-6">
+					<div className="text-sky-300">{t("settings.provider.testStart", { name: customName.trim() || t("settings.provider.customProvider") })}</div>
+					<div className="text-slate-300">{t("settings.provider.testAuthType")}</div>
+					<div className={testState.status === "error" ? "text-danger" : "text-success"}>
+						{testState.status === "running"
+							? t("settings.provider.testConnecting")
+							: testState.status === "success"
+								? t("settings.provider.testConnected")
+								: t("settings.provider.testFailed")}
+					</div>
+					<div className="text-cyan-300">
+						{t("settings.provider.testModel", {
+							model: testState.status === "running" ? testState.model : testState.result?.model ?? "",
+						})}
+					</div>
+					<div className="text-slate-400">{t("settings.provider.testMessage")}</div>
+					{testState.status !== "running" && testState.result?.response && (
+						<>
+							<div className="text-yellow-300">{t("settings.provider.testResponse")}</div>
+							<div className="whitespace-pre-wrap text-green-200">{testState.result.response}</div>
+						</>
+					)}
+					<div className="mt-2 border-t border-slate-600 pt-2">
+						<span className={testState.status === "success" ? "text-success" : testState.status === "running" ? "text-slate-300" : "text-danger"}>
+							{testState.status === "running"
+								? t("settings.provider.testRunning")
+								: testState.status === "success"
+									? t("settings.provider.testDone")
+									: testState.result?.message ?? testState.error ?? t("settings.provider.testFailed")}
+						</span>
+						{testState.status !== "running" && testState.result?.duration_ms !== undefined && (
+							<span className="ml-2 text-slate-400">
+								{t("settings.provider.testDuration", { ms: testState.result.duration_ms })}
+							</span>
+						)}
+					</div>
+				</div>
+			)}
+			<div className="flex items-center gap-2">
+				<Button size="sm" tone="neutral" onClick={handleTest} disabled={testState.status === "running" || saving}>
+					{testState.status === "running" ? t("settings.provider.testing") : t("settings.provider.testConnection")}
+				</Button>
+				<Button size="sm" onClick={handleSave} disabled={saving}>
+					{saving ? t("settings.provider.saving") : t("settings.provider.save")}
+				</Button>
+				<Button size="sm" tone="neutral" onClick={onCancel}>{t("settings.provider.cancel")}</Button>
+			</div>
+		</div>
+	);
+}
+
+function AddProviderInline({
+	available,
+	existingIds,
+	onSaved,
+	onCancel,
+}: {
+	available: ProviderInfo[];
+	existingIds: Set<string>;
+	onSaved: (providerId: string) => void;
+	onCancel: () => void;
+}) {
+	const { t } = useTranslation();
+	const [mode, setMode] = useState<"builtin" | "custom">("builtin");
+	const [selected, setSelected] = useState("");
+	const [keyValue, setKeyValue] = useState("");
+	const [showKey, setShowKey] = useState(false);
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState("");
+
+	const providerOptions = available.map((p) => ({
+		value: p.id,
+		label: providerLabel(p),
+	}));
+
+	const selectedProvider = available.find((p) => p.id === selected);
+	const label = selectedProvider ? providerLabel(selectedProvider) : "";
+
+	const handleSave = useCallback(async () => {
 		if (!selected) {
 			setError(t("settings.provider.selectProvider"));
 			return;
@@ -981,7 +1115,7 @@ function AddProviderInline({
 		} finally {
 			setSaving(false);
 		}
-	}, [mode, selected, keyValue, onSaved, t, buildCustomProviderInput]);
+	}, [selected, keyValue, onSaved, t]);
 
 	return (
 		<div className="border-b border-border/60 py-3">
@@ -1045,103 +1179,7 @@ function AddProviderInline({
 					)}
 				</>
 			) : (
-				<div className="mt-3 space-y-2">
-					<input
-						value={customName}
-						onChange={(e) => { setCustomName(e.target.value); setTestState({ status: "idle" }); }}
-						placeholder={t("settings.provider.customNamePlaceholder")}
-						autoFocus
-						className="w-full rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-					/>
-					<div className="grid gap-2 md:grid-cols-[180px_1fr]">
-						<PixelSelect
-							value={customProtocol}
-							options={protocolOptions}
-							onChange={(v) => { setCustomProtocol(v as "openai" | "anthropic"); setTestState({ status: "idle" }); }}
-							size="sm"
-							tone="cyan"
-						/>
-						<input
-							value={customBaseUrl}
-							onChange={(e) => { setCustomBaseUrl(e.target.value); setTestState({ status: "idle" }); }}
-							placeholder={customProtocol === "anthropic" ? t("settings.provider.anthropicBaseUrlPlaceholder") : t("settings.provider.openAIBaseUrlPlaceholder")}
-							className="rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-						/>
-					</div>
-					<div className="flex items-center gap-2">
-						<input
-							type={showKey ? "text" : "password"}
-							value={keyValue}
-							onChange={(e) => { setKeyValue(e.target.value); setTestState({ status: "idle" }); }}
-							placeholder={t("settings.provider.enterKey", { label: customName || t("settings.provider.customProvider") })}
-							className="flex-1 rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-							onKeyDown={(e) => e.key === "Enter" && handleSave()}
-						/>
-						<button
-							onClick={() => setShowKey(!showKey)}
-							className="text-muted hover:text-fg transition-colors"
-							title={showKey ? t("settings.provider.hide") : t("settings.provider.show")}
-						>
-							{showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-						</button>
-					</div>
-					<textarea
-						value={customModels}
-						onChange={(e) => { setCustomModels(e.target.value); setTestState({ status: "idle" }); }}
-						placeholder={t("settings.provider.modelsPlaceholder")}
-						rows={3}
-						className="w-full resize-y rounded-md border border-border bg-surface px-3 py-2 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-					/>
-					{error && <p className="text-xs text-danger">{error}</p>}
-					{testState.status !== "idle" && (
-						<div className="select-text rounded-md border border-border bg-[#0f1725] px-3 py-2 font-mono text-xs leading-6">
-							<div className="text-sky-300">{t("settings.provider.testStart", { name: customName.trim() || t("settings.provider.customProvider") })}</div>
-							<div className="text-slate-300">{t("settings.provider.testAuthType")}</div>
-							<div className={testState.status === "error" ? "text-danger" : "text-success"}>
-								{testState.status === "running"
-									? t("settings.provider.testConnecting")
-									: testState.status === "success"
-										? t("settings.provider.testConnected")
-										: t("settings.provider.testFailed")}
-							</div>
-							<div className="text-cyan-300">
-								{t("settings.provider.testModel", {
-									model: testState.status === "running" ? testState.model : testState.result?.model ?? "",
-								})}
-							</div>
-							<div className="text-slate-400">{t("settings.provider.testMessage")}</div>
-							{testState.status !== "running" && testState.result?.response && (
-								<>
-									<div className="text-yellow-300">{t("settings.provider.testResponse")}</div>
-									<div className="whitespace-pre-wrap text-green-200">{testState.result.response}</div>
-								</>
-							)}
-							<div className="mt-2 border-t border-slate-600 pt-2">
-								<span className={testState.status === "success" ? "text-success" : testState.status === "running" ? "text-slate-300" : "text-danger"}>
-									{testState.status === "running"
-										? t("settings.provider.testRunning")
-										: testState.status === "success"
-											? t("settings.provider.testDone")
-											: testState.result?.message ?? testState.error ?? t("settings.provider.testFailed")}
-								</span>
-								{testState.status !== "running" && testState.result?.duration_ms !== undefined && (
-									<span className="ml-2 text-slate-400">
-										{t("settings.provider.testDuration", { ms: testState.result.duration_ms })}
-									</span>
-								)}
-							</div>
-						</div>
-					)}
-					<div className="flex items-center gap-2">
-						<Button size="sm" tone="neutral" onClick={handleTest} disabled={testState.status === "running" || saving}>
-							{testState.status === "running" ? t("settings.provider.testing") : t("settings.provider.testConnection")}
-						</Button>
-						<Button size="sm" onClick={handleSave} disabled={saving}>
-							{saving ? t("settings.provider.saving") : t("settings.provider.save")}
-						</Button>
-						<Button size="sm" tone="neutral" onClick={onCancel}>{t("settings.provider.cancel")}</Button>
-					</div>
-				</div>
+				<CustomProviderForm existingIds={existingIds} onSaved={onSaved} onCancel={onCancel} />
 			)}
 		</div>
 	);

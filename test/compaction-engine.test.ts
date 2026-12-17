@@ -474,6 +474,41 @@ describe("degenerate window/reserve edge cases", () => {
 		expect(t).toBeLessThanOrEqual(1);
 	});
 
+	it("uses a proportional reserve when reserveTokens is not configured", async () => {
+		const { CompactionEngine } = await import("../src/core/compaction/compaction-engine.js");
+		const engine = new CompactionEngine({
+			projection: { buildContext: () => ({ messages: [], events: [], contextPrefixEventCount: 0 }) } as any,
+			llmClient: {} as any,
+			model: { provider: "t", model_id: "m" } as any,
+			getContextWindow: () => 524288,
+			settings: {},
+		});
+		// Default reserve is 20% of the window → trigger at 80%, not at
+		// window − 16k (~97%) which used to delay compaction until the
+		// context was effectively full on large-window models.
+		expect(engine.threshold()).toBeCloseTo(0.8, 5);
+	});
+
+	it("explicit reserveTokens still wins over the proportional default", async () => {
+		const { CompactionEngine } = await import("../src/core/compaction/compaction-engine.js");
+		const engine = new CompactionEngine({
+			projection: { buildContext: () => ({ messages: [], events: [], contextPrefixEventCount: 0 }) } as any,
+			llmClient: {} as any,
+			model: { provider: "t", model_id: "m" } as any,
+			getContextWindow: () => 100000,
+			settings: { reserveTokens: 10000 },
+		});
+		expect(engine.threshold()).toBeCloseTo(0.9, 5);
+	});
+
+	it("shouldCompact reserves 20% of the window by default", async () => {
+		const { shouldCompact } = await import("../src/core/compaction/compaction.js");
+		const settings = { enabled: true, keepRecentTokens: 10000 };
+		// window 100000 → trigger above 80000 tokens.
+		expect(shouldCompact(79000, 100000, settings)).toBe(false);
+		expect(shouldCompact(81000, 100000, settings)).toBe(true);
+	});
+
 	it("shouldCompact stays false-ish until real usage under a tiny window", async () => {
 		const { shouldCompact } = await import("../src/core/compaction/compaction.js");
 		const settings = { enabled: true, reserveTokens: 16384 };
