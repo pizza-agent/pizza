@@ -96,10 +96,11 @@ export async function runChannel(
 	bridge: ChannelBridge,
 	onFatal: (error: unknown) => void,
 	adapterOverride?: ChannelAdapter,
+	onTransport?: (connected: boolean, detail?: string) => void,
 ): Promise<() => Promise<void>> {
 	const release = claimAdapterSlot(config, agentDir, adapterOverride);
 	const adapter = adapterOverride ?? channelAdapter(config.type)!;
-	const runtime = new ChannelRuntime({ agentDir, bridge, onFatal });
+	const runtime = new ChannelRuntime({ agentDir, bridge, onFatal, onTransport });
 	try {
 		await runtime.start();
 		const stopAdapter = await adapter.start(config, runtime);

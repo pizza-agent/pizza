@@ -917,7 +917,9 @@
 			"connected": "已连接",
 			"disconnected": "未连接",
 			"error": "错误",
-			"configuring": "连接中"
+			"configuring": "连接中",
+			"degraded": "已降级",
+			"degradedHint": "连接不稳定，正在重试"
 		},
 		"bind": "→ {{workspace}}",
 		"bindNone": "未绑定",

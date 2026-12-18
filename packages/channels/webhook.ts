@@ -153,6 +153,7 @@ export default {
 			server.listen(port, host, resolve);
 		});
 		console.log(`[webhook] listening on http://${host}:${port} → workspace "${config.workspace}"`);
+		runtime.reportTransport(true);
 		return async () => await new Promise<void>((resolve) => server.close(() => resolve()));
 	},
 } satisfies ChannelAdapter;

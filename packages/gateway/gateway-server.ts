@@ -25,7 +25,7 @@ import { homedir } from "node:os";
 import { RpcClient } from "../rpc/rpc-client.js";
 import { resolveCliSpawn } from "../rpc/cli-spawn.js";
 import { adapterProxyEnv, ChannelSupervisor } from "./channel-supervisor.js";
-import { listKnownWorkspaces } from "../../src/core/event-store/workspace.js";
+import { listKnownWorkspaces, pruneEmptyWorkspaceDirs } from "../../src/core/event-store/workspace.js";
 import { prefetchLoginShellPath } from "../../src/utils/login-shell-path.js";
 import { normalizeCwd, scheduledCwdsOnDisk } from "./scheduler-guard.js";
 import { acquireGatewayLock, readGatewayOwner, type GatewayLockInfo } from "./gateway-lock.js";
@@ -284,6 +284,16 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 	/** Owns the UI-managed message channels (Discord/Lark/…): persists their
 	 *  configs and hosts one adapter per channel inside this process. */
 	const channelSupervisor = new ChannelSupervisor(agentDir, { host: () => channelHost });
+	// One-shot startup hygiene: drop workspace dirs left behind as pure debris
+	// (no meta.json, zero files — e.g. probes that derived a workspace id
+	// without ever opening the store). Deletion is non-recursive rmdir on
+	// scan-verified-empty dirs only, so history can never be touched.
+	try {
+		const pruned = pruneEmptyWorkspaceDirs(agentDir);
+		if (pruned > 0) console.error(`[gateway] pruned ${pruned} empty workspace dir(s)`);
+	} catch {
+		/* hygiene must never block startup */
+	}
 	/** Active client sockets — destroyed on shutdown so connected clients
 	 * get EOF immediately instead of waiting for the process to exit. */
 	const activeSockets = new Set<Socket>();

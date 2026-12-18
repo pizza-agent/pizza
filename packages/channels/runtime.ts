@@ -52,6 +52,14 @@ export interface ChannelRuntimeOptions {
 	 * process.exit inside the daemon.
 	 */
 	onFatal: (error: unknown) => void;
+	/**
+	 * Optional transport-health callback. Adapters call
+	 * `runtime.reportTransport(connected, detail?)` when the platform
+	 * connection changes state (websocket drops, reconnect starts, …) so the
+	 * supervisor can show "degraded" instead of the misleading process-alive
+	 * "connected". Adapters that never report simply stay process-level.
+	 */
+	onTransport?: (connected: boolean, detail?: string) => void;
 }
 
 /**
@@ -128,6 +136,7 @@ function truncateForReply(error: string, max = 300): string {
 export class ChannelRuntime {
 	private readonly bridge: ChannelBridge;
 	private readonly onFatal: (error: unknown) => void;
+	private readonly onTransportCb?: (connected: boolean, detail?: string) => void;
 	private readonly agentDir: string;
 	private readonly tellTimeoutMs: number;
 	private connected = false;
@@ -144,6 +153,7 @@ export class ChannelRuntime {
 		this.tellTimeoutMs = options.tellTimeoutMs ?? 0;
 		this.bridge = options.bridge;
 		this.onFatal = options.onFatal;
+		this.onTransportCb = options.onTransport;
 	}
 
 	/**
@@ -153,6 +163,15 @@ export class ChannelRuntime {
 	 */
 	reportFatal(error: unknown): void {
 		this.onFatal(error);
+	}
+
+	/**
+	 * Report platform transport health — connected true/false plus a short
+	 * detail ("reconnecting", "websocket closed", …). Non-fatal by design:
+	 * the adapter process stays up while the platform socket flaps.
+	 */
+	reportTransport(connected: boolean, detail?: string): void {
+		this.onTransportCb?.(connected, detail);
 	}
 
 	/** Pizza agent dir — adapters read settings.json (voice config etc.) from here. */
