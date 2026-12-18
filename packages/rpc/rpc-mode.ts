@@ -1072,6 +1072,17 @@ export async function runRpcModeWithFacade(
 		if (main && initializeMainAgent(main.mainDir, main.memoryDir)) reloadMainPrompt();
 	};
 
+	/**
+	 * history_tree list cache. The event store is append-only, so a tree built
+	 * at a given head_sequence stays valid until ANY new event lands (session
+	 * creation, renames, titles, activity — every mutation is an event). The
+	 * uncached build scans every session's event range (700ms+ on large
+	 * workspaces) while the desktop history panel re-requests the same tree
+	 * over and over when nothing has changed.
+	 */
+	let historyTreeCacheSeq = -1;
+	const historyTreeCache = new Map<string, ReturnType<typeof buildHistoryTreeNodes>>();
+
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
 		const id = command.id;
 
@@ -1404,6 +1415,15 @@ export async function runRpcModeWithFacade(
 				const store = facade.runtime.store;
 				switch (command.action) {
 					case "list": {
+						if (store.head_sequence !== historyTreeCacheSeq) {
+							historyTreeCache.clear();
+							historyTreeCacheSeq = store.head_sequence;
+						}
+						const cacheKey = `${sessionManager.getActiveSessionId() ?? ""}:${command.query ?? ""}`;
+						const cached = historyTreeCache.get(cacheKey);
+						if (cached) {
+							return success(id, "history_tree", { action: "list", nodes: cached });
+						}
 						let nodes = buildHistoryTreeNodes(
 							sessionManager.listSessions(),
 							sessionManager.getActiveSessionId(),
@@ -1419,6 +1439,7 @@ export async function runRpcModeWithFacade(
 									n.session_id.toLowerCase().includes(q),
 							);
 						}
+						historyTreeCache.set(cacheKey, nodes);
 						return success(id, "history_tree", { action: "list", nodes });
 					}
 					case "view": {
