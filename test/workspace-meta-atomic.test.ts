@@ -9,7 +9,7 @@
  * readers see either the old contents or the new, never a partial file.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -70,5 +70,27 @@ describe("atomicWriteJson", () => {
 		// The temp file lives beside the target, so nothing to clean up here —
 		// assert we did not create the directory as a side effect.
 		expect(existsSync(join(testDir, "nope"))).toBe(false);
+	});
+});
+describe("pruneEmptyWorkspaceDirs", () => {
+	it("removes file-less debris dirs but never anything containing a single file", async () => {
+		const { pruneEmptyWorkspaceDirs } = await import("../src/core/event-store/workspace.js");
+		const testDir = mkdtempSync(join(tmpdir(), "pizza-prune-"));
+		const root = join(testDir, "workspaces");
+		mkdirSync(join(root, "ws_empty1"), { recursive: true });
+		mkdirSync(join(root, "ws_empty2", "nested", "deeper"), { recursive: true });
+		// A dir with one stray byte must survive.
+		mkdirSync(join(root, "ws_hasfile"), { recursive: true });
+		writeFileSync(join(root, "ws_hasfile", "events.sqlite"), "x");
+		// A registered workspace (meta.json) must survive even if otherwise empty.
+		mkdirSync(join(root, "ws_registered"), { recursive: true });
+		atomicWriteJson(join(root, "ws_registered", "meta.json"), { workspace_id: "ws_registered", cwd: "/x" });
+
+		const pruned = pruneEmptyWorkspaceDirs(testDir);
+		expect(pruned).toBe(2);
+		expect(existsSync(join(root, "ws_empty1"))).toBe(false);
+		expect(existsSync(join(root, "ws_empty2"))).toBe(false);
+		expect(existsSync(join(root, "ws_hasfile", "events.sqlite"))).toBe(true);
+		expect(existsSync(join(root, "ws_registered"))).toBe(true);
 	});
 });

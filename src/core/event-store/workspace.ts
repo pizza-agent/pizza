@@ -11,7 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getAgentDir as getDefaultAgentDir } from "../../config.js";
 
@@ -188,4 +188,87 @@ export function ensureWorkspaceMeta(workspaceId: string, cwd: string, agentDir?:
 	};
 	atomicWriteJson(path, meta);
 	return meta;
+}
+
+/**
+ * Remove workspace directories that contain no files at all — debris left
+ * behind by probes/tests that derived a workspace id (mkdir side effect)
+ * without ever opening the event store or writing meta.json.
+ *
+ * Safety invariant: a directory is only removed when a recursive scan finds
+ * ZERO files in it (empty subdirectories are fine) — and the deletion uses
+ * non-recursive rmdirSync, which the kernel refuses on non-empty dirs, so
+ * even a race between scan and delete cannot destroy data. Anything
+ * containing a single file — an event database, meta.json, a lock, even a
+ * stray byte — is left untouched. Returns the number of top-level workspace
+ * directories removed.
+ */
+export function pruneEmptyWorkspaceDirs(agentDir: string = getDefaultAgentDir()): number {
+	const workspacesRoot = join(agentDir, "workspaces");
+	if (!existsSync(workspacesRoot)) return 0;
+	let entries: string[];
+	try {
+		entries = readdirSync(workspacesRoot);
+	} catch {
+		return 0;
+	}
+
+	const hasAnyFile = (dir: string): boolean => {
+		let children: string[];
+		try {
+			children = readdirSync(dir);
+		} catch {
+			return true; // unreadable — never delete what we can't inspect
+		}
+		for (const child of children) {
+			const childPath = join(dir, child);
+			try {
+				const stat = statSync(childPath);
+				if (!stat.isDirectory()) return true; // file, symlink, anything concrete
+				if (hasAnyFile(childPath)) return true;
+			} catch {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	/** Remove empty subdirectories bottom-up, then the dir itself. Every
+	 *  removal is non-recursive rmdir — it only succeeds on empty dirs. */
+	const removeIfEmpty = (dir: string): boolean => {
+		let children: string[];
+		try {
+			children = readdirSync(dir);
+		} catch {
+			return false;
+		}
+		for (const child of children) {
+			const childPath = join(dir, child);
+			try {
+				if (statSync(childPath).isDirectory()) removeIfEmpty(childPath);
+			} catch {
+				/* ignore */
+			}
+		}
+		try {
+			rmdirSync(dir);
+			return true;
+		} catch {
+			return false; // not empty or already gone — both fine
+		}
+	};
+
+	let pruned = 0;
+	for (const entry of entries) {
+		const dir = join(workspacesRoot, entry);
+		try {
+			if (!statSync(dir).isDirectory()) continue;
+			if (existsSync(join(dir, "meta.json"))) continue; // registered workspace — keep
+			if (hasAnyFile(dir)) continue;
+			if (removeIfEmpty(dir)) pruned += 1;
+		} catch {
+			/* skip */
+		}
+	}
+	return pruned;
 }
