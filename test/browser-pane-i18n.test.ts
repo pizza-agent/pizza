@@ -7,23 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const REQUIRED_KEYS = [
-	"title",
-	"noTabs",
-	"closeTab",
-	"agentActive",
-	"stop",
-	"addressPlaceholder",
-	"go",
-	"connecting",
-	"emptyHint",
-	"connectionError",
-	"panelHidden",
-	"statusIdle",
-	"engineRunning",
-	"engineIdle",
-	"navigationFailed",
-] as const;
+const REQUIRED_KEYS = ["title","localOnly","loading","error","connected","disconnected","waiting","connect","waitingAction","stop","setupHint","scope","permTitle","permHint","permOpen"] as const;
 
 for (const locale of ["en", "zh-CN"]) {
 	describe(`browser pane i18n (${locale})`, () => {

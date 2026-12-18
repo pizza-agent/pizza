@@ -17,10 +17,7 @@ import { BUILTIN_EXTENSION_SOURCE, type ExtensionRegistry } from "../core/extens
 import type { ExtensionFactory } from "../core/extensions/types.js";
 import {
 	AGENT_BROWSER_EXTENSION_ID,
-	checkBrowserAvailable,
 	createAgentBrowserExtension,
-	runAgentBrowserInstall,
-	runAgentBrowserUninstall,
 } from "./agent-browser/index.js";
 import { createContextRouterExtension, CONTEXT_ROUTER_EXTENSION_ID } from "./context-router/index.js";
 import { createMcpExtension, MCP_EXTENSION_ID } from "./mcp/index.js";
@@ -115,13 +112,9 @@ export const BUILTIN_EXTENSIONS: readonly BuiltinExtension[] = [
 	},
 	{
 		id: AGENT_BROWSER_EXTENSION_ID,
-		name: "agent-browser",
-		description: "Browser automation CLI for AI agents (Chrome/Chromium via CDP).",
+		name: "Chrome browser control",
+		description: "Control the user's Chrome via native remote debugging (CDP).",
 		factory: createAgentBrowserExtension,
-		installable: true,
-		checkInstalled: (cwd) => checkBrowserAvailable(cwd),
-		install: (cwd) => runAgentBrowserInstall(cwd),
-		uninstall: (cwd) => runAgentBrowserUninstall(cwd),
 	},
 	{
 		id: AGENT_DESKTOP_EXTENSION_ID,

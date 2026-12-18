@@ -56,7 +56,7 @@ fi
 NESTED=()
 while IFS= read -r -d '' f; do
 	NESTED+=("$f")
-done < <(find "$APP/Contents" -type f \( -perm +111 -o -name '*.dylib' \) \
+done < <(find "$APP/Contents" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.node' \) \
 	! -path '*/MacOS/*' -print0 2>/dev/null)
 
 for f in "${NESTED[@]}"; do
