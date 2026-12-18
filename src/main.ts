@@ -539,15 +539,11 @@ export async function main(args: string[], options?: MainOptions) {
 		// logfile so adapter/console diagnostics (inline channels log here) are
 		// reachable. Errors writing to the log must never break the daemon.
 		{
-			const { appendFileSync } = await import("node:fs");
 			const { join } = await import("node:path");
 			const { inspect } = await import("node:util");
-			const logPath = join(agentDir, "gateway.log");
-			const append = (line: string): void => {
-				try {
-					appendFileSync(logPath, line.endsWith("\n") ? line : line + "\n");
-				} catch { /* log sink must never throw */ }
-			};
+			const { FileLogSink } = await import("./utils/file-log.js");
+			const sink = new FileLogSink(join(agentDir, "gateway.log"));
+			const append = (line: string): void => sink.append(line);
 			// stderr.write — crash handlers and direct writes go through this.
 			const realStderrWrite = process.stderr.write.bind(process.stderr);
 			process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {

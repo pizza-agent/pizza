@@ -11,7 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getAgentDir as getDefaultAgentDir } from "../../config.js";
 
@@ -36,9 +36,14 @@ export function getWorkspaceDir(workspaceId: string, agentDir: string = getDefau
 	return dir;
 }
 
-/** Returns the primary SQLite event database path for a workspace. */
-export function getEventDatabasePath(workspaceId: string, agentDir?: string): string {
-	return join(getWorkspaceDir(workspaceId, agentDir), "events.sqlite");
+/** Returns the primary SQLite event database path for a workspace.
+ *  Pure path computation — deliberately does NOT go through getWorkspaceDir,
+ *  whose mkdir side effect would fabricate empty workspace dirs for read-only
+ *  existence checks (session listing/reading of deleted or never-created
+ *  workspaces). Writers are safe: SqliteEventStore mkdirs the parent itself
+ *  when opening the database. */
+export function getEventDatabasePath(workspaceId: string, agentDir: string = getDefaultAgentDir()): string {
+	return join(agentDir, "workspaces", workspaceId, "events.sqlite");
 }
 
 /** Returns the meta.json path for a workspace. */
@@ -101,6 +106,10 @@ export interface KnownWorkspace {
 	last_accessed_at: number;
 	/** Whether the workspace's event database file exists on disk. */
 	has_event_db: boolean;
+	/** Whether the project directory (cwd) still exists on disk. Workspaces
+	 *  whose checkout was deleted or whose /tmp dir was cleaned are stale —
+	 *  telling them will fail at spawn time. */
+	dir_exists: boolean;
 }
 
 /**
@@ -139,6 +148,13 @@ export function listKnownWorkspaces(agentDir: string = getDefaultAgentDir(), exc
 				created_at: meta.created_at ?? 0,
 				last_accessed_at: meta.last_accessed_at ?? 0,
 				has_event_db: existsSync(join(workspacesRoot, entry, "events.sqlite")),
+				dir_exists: (() => {
+					try {
+						return statSync(meta.cwd).isDirectory();
+					} catch {
+						return false;
+					}
+				})(),
 			});
 		} catch {
 			// skip unreadable / malformed meta

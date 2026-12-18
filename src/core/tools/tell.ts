@@ -5,11 +5,13 @@
  * history_tree/skill), wired up whenever the runtime has an
  * agent dir (see session-facade-factory.ts).
  *
- * `_tell` sends a message to another agent's workspace through the gateway
- * daemon and returns the target agent's reply. The gateway maintains a pool of
- * long-lived agent processes — repeated tells to the same workspace reuse the
- * agent and its accumulated context. This makes `_tell` conversational: you
- * can have a back-and-forth with another workspace's agent.
+ * `_tell` delivers a message to another agent's workspace through the gateway
+ * daemon. Delivery is asynchronous: send returns a delivery ack immediately
+ * and the target agent's final reply is relayed back automatically by the
+ * gateway as an incoming `<message from="agent:<cwd>">` turn. The gateway
+ * maintains a pool of long-lived agent processes — repeated tells to the same
+ * workspace reuse the agent and its accumulated context. This makes `_tell`
+ * conversational: you can have a back-and-forth with another workspace's agent.
  *
  * The gateway is auto-started on demand (like ssh-agent) — the caller never
  * needs to manage it manually.
@@ -88,9 +90,12 @@ function textResult(text: string): { content: Array<{ type: "text"; text: string
 	return { content: [{ type: "text", text }], details: undefined };
 }
 
-/** Format the known-workspace list as a readable text block. */
+/** Format the known-workspace list as a compact, health-annotated text block.
+ *  One line per workspace keeps large lists cheap in the model's context;
+ *  stale entries (project directory gone) are flagged so the agent doesn't
+ *  waste a turn delegating to a workspace that cannot spawn. */
 function formatWorkspaceList(
-	workspaces: Array<{ cwd: string; workspace_id: string; last_accessed_at: number; has_event_db: boolean }>,
+	workspaces: Array<{ cwd: string; workspace_id: string; last_accessed_at: number; has_event_db: boolean; dir_exists: boolean }>,
 ): string {
 	if (workspaces.length === 0) {
 		return (
@@ -99,19 +104,24 @@ function formatWorkspaceList(
 		);
 	}
 	const lines = workspaces.map((ws, index) => {
-		const last = ws.last_accessed_at > 0 ? new Date(ws.last_accessed_at).toISOString() : "unknown";
+		const last = ws.last_accessed_at > 0 ? new Date(ws.last_accessed_at).toISOString().slice(0, 16).replace("T", " ") : "unknown";
 		const name = ws.cwd.replace(/\/+$/, "").split("/").pop() ?? ws.cwd;
-		return `${index + 1}. name: ${name}\n   cwd: ${ws.cwd}\n   workspace_id: ${ws.workspace_id}\n   last_accessed: ${last}`;
+		const stale = ws.dir_exists ? "" : "  [STALE: directory missing — do not tell]";
+		const empty = ws.dir_exists && !ws.has_event_db ? "  [no history]" : "";
+		return `${index + 1}. ${name}  ${ws.cwd}${stale}${empty}  (last active ${last})`;
 	});
-	return `Known workspace agents (${workspaces.length}):\n\n${lines.join("\n\n")}\n\nUse the name or cwd as the to argument for _tell send.`;
+	return (
+		`Known workspace agents (${workspaces.length}) — use the name or cwd as the \`to\` argument for _tell send:\n` +
+		lines.join("\n")
+	);
 }
 
 /**
  * Create the `tell` command's tool definition.
  *
  * Two actions:
- *  - **send**: deliver a message to another workspace's agent via the gateway,
- *    wait for the reply, and return it.
+ *  - **send**: deliver a message to another workspace's agent via the gateway
+ *    (async — returns a delivery ack; the reply arrives as a relayed turn).
  *  - **list**: return the known workspaces.
  */
 export function createTellToolDefinition(
