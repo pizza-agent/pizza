@@ -99,6 +99,8 @@ Release flow:
   inside `apps/web` must pass (CI wipes and reinstalls its node_modules).
 - Commits: conventional commits (`feat:`, `fix:`, …). Do not add
   Co-Authored-By trailers manually — the runtime appends them.
+- Pull requests are merged with **squash merge** (`gh pr merge --squash`),
+  never a merge commit — main stays linear, one commit per PR.
 - The CLI is the product's only tool surface: prefer adding/adjusting CLI
   commands over new bespoke tool schemas.
 - EventStore is append-only; never mutate or rewrite historical events.
