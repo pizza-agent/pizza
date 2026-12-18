@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUpRight, Copy, GithubLogo, Moon, Sun, Play, X, List, AppleLogo, WindowsLogo, LinuxLogo } from '@phosphor-icons/react';
 import { siNotion, siGithub, siGmail, siGoogledrive, siSlack, siLinear, siTelegram, siDiscord } from 'simple-icons';
 import { copy } from './content';
-import release from './release.json';
+import bakedRelease from './release.json';
 import demo from './demo.json';
 import { WorkspaceStory, Capabilities, FreedomNotes } from './ProductFeatures';
 import DesignPrinciples from './DesignPrinciples';
@@ -10,6 +10,30 @@ import { featureCopy } from './feature-content';
 const REPO = 'https://github.com/pizza-agent/pizza';
 const appLogos = [siNotion, siGithub, siGmail, siGoogledrive, siSlack, siLinear, siTelegram, siDiscord];
 const iconProps = { size: 20, weight: 'regular', 'aria-hidden': true };
+
+// Download links track the latest GitHub release at runtime so the site never
+// goes stale between deploys; the baked release.json (refreshed at build time)
+// is the instant-render fallback and covers API rate limits / offline builds.
+function releaseFromApi(json) {
+ const find = pattern => {
+  const asset = (json.assets || []).find(a => pattern.test(a.name));
+  return asset && asset.browser_download_url.startsWith(REPO + '/releases/download/') ? asset.browser_download_url : null;
+ };
+ const macos = find(/macos_arm64\.dmg$/), windows = find(/windows_x64-setup\.exe$/), linux = find(/linux_x64\.AppImage$/);
+ return macos && windows && linux ? { version: json.tag_name, page: json.html_url, macos, windows, linux } : null;
+}
+function useLatestRelease() {
+ const [release, setRelease] = useState(bakedRelease);
+ useEffect(() => {
+  let cancelled = false;
+  fetch('https://api.github.com/repos/pizza-agent/pizza/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+   .then(r => (r.ok ? r.json() : null))
+   .then(json => { const live = json && releaseFromApi(json); if (live && !cancelled) setRelease(live); })
+   .catch(() => {});
+  return () => { cancelled = true; };
+ }, []);
+ return release;
+}
 export default function App({ lang = 'en' }) {
  const c = copy[lang];
  const nav = [[featureCopy[lang].designNav, '#design'], [c.nav[0], '#meet'], [featureCopy[lang].capabilitiesNav, '#possibilities'], [c.nav[1], '#apps'], [c.nav[2], '#questions']];
@@ -17,6 +41,7 @@ export default function App({ lang = 'en' }) {
  const [theme, setTheme] = useState(null);
  const [copied, setCopied] = useState(false);
  const [copyError, setCopyError] = useState(false);
+ const release = useLatestRelease();
  const dialog = useRef(null);
  const demoOpener = useRef(null);
  const copyTimer = useRef(null);

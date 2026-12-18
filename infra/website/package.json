@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4175",
-    "build": "node scripts/prepare-assets.mjs && vite build && vite build --ssr src/entry-server.jsx --outDir .ssr && node scripts/prerender.mjs",
+    "build": "node scripts/refresh-release.mjs && node scripts/prepare-assets.mjs && vite build && vite build --ssr src/entry-server.jsx --outDir .ssr && node scripts/prerender.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 4175",
     "deploy": "npm --prefix ../mcp-oauth run deploy",
     "refresh:release": "node scripts/refresh-release.mjs"
