@@ -463,7 +463,9 @@
 		"tell": {
 			"send": "发给",
 			"list": "tell list（查看工作区）"
-		}
+		},
+		"loadEarlier": "加载更早的消息",
+		"loadingEarlier": "加载中…"
 	},
 	"markdown": {
 		"code": "代码",

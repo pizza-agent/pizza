@@ -459,10 +459,12 @@ export class RpcClient {
 
 
 	/**
-	 * Get all messages in the session.
+	 * Get messages in the session. Without options this is the full array
+	 * (legacy behavior); pass `limit`/`before`/`structureToken` to page —
+	 * see the protocol docs on the get_messages request type.
 	 */
-	async getMessages(): Promise<AgentMessage[]> {
-		const response = await this.send({ type: "get_messages" });
+	async getMessages(options?: { before?: number; limit?: number; structureToken?: string }): Promise<AgentMessage[]> {
+		const response = await this.send({ type: "get_messages", ...(options ?? {}) });
 		return this.getData<{ messages: AgentMessage[] }>(response).messages;
 	}
 

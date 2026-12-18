@@ -1362,4 +1362,55 @@ describe("runRpcModeWithFacade", () => {
 
 		facade.dispose();
 	});
+
+	it("paginates get_messages windows and detects structural drift", async () => {
+		const facade = createFacade();
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const threadId = facade.runtime.getProjection().getDescriptor().thread_id;
+		const store = facade.runtime.store;
+		for (let i = 0; i < 10; i++) {
+			store.append({ type: "USER_MESSAGE", actor_id: "user", thread_id: threadId, payload: { content: `message-${i}` } });
+		}
+
+		const send = async (id: string, extra: Record<string, unknown> = {}) => {
+			rpcIo.lineHandler!(JSON.stringify({ id, type: "get_messages", ...extra }));
+			await vi.waitFor(() => expect(parseOutputLines().some((line) => line.id === id)).toBe(true));
+			return parseOutputLines().find((line) => line.id === id)!;
+		};
+		const textsOf = (line: Record<string, unknown>) =>
+			((line.data as { messages: Array<Record<string, unknown>> }).messages)
+				.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+				.filter((s) => s.includes("message-"));
+
+		// Legacy shape: no params returns everything, plus the new metadata.
+		const full = await send("full");
+		expect(full.success).toBe(true);
+		const fullData = full.data as { messages: unknown[]; total: number; start: number; structureToken: string };
+		expect(fullData.total).toBe(fullData.messages.length);
+		expect(fullData.start).toBe(0);
+		expect(fullData.structureToken.length).toBeGreaterThan(0);
+		expect(fullData).not.toHaveProperty("reset");
+		expect(textsOf(full)).toHaveLength(10);
+
+		// Tail window: limit slices from the end.
+		const tail = await send("tail", { limit: 4 });
+		const tailData = tail.data as { messages: unknown[]; total: number; start: number; structureToken: string };
+		expect(tailData.messages.length).toBe(4);
+		expect(tailData.total).toBe(fullData.total);
+		expect(tailData.start).toBe(fullData.total - 4);
+		expect(textsOf(tail)).toEqual(["message-6", "message-7", "message-8", "message-9"]);
+
+		// Paging backwards with a pinned token returns the previous window.
+		const prev = await send("prev", { before: tailData.start, limit: 4, structureToken: tailData.structureToken });
+		expect(textsOf(prev)).toEqual(["message-2", "message-3", "message-4", "message-5"]);
+		expect((prev.data as { start: number }).start).toBe(tailData.start - 4);
+		expect(prev.data).not.toHaveProperty("reset");
+
+		// A stale token (compaction/rewind drift) resets to the latest window.
+		const drift = await send("drift", { before: tailData.start, limit: 4, structureToken: "stale|token|value" });
+		const driftData = drift.data as { messages: unknown[]; start: number; reset?: boolean };
+		expect(driftData.reset).toBe(true);
+		expect(textsOf(drift)).toEqual(["message-6", "message-7", "message-8", "message-9"]);
+	});
 });
