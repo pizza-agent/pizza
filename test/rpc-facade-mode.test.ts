@@ -1,8 +1,8 @@
 import { createInteraction } from "../src/core/interaction/store.js";
 import { initializeMainAgent } from "../src/core/agent/main-agent.js";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
 import type { ContentBlock, EventBase } from "../src/core/event-store/types.js";
@@ -44,41 +44,6 @@ vi.mock("../packages/rpc/jsonl.js", () => ({
 		return () => {};
 	}),
 	serializeJsonLine: (value: unknown) => `${JSON.stringify(value)}\n`,
-}));
-
-const execMock = vi.hoisted(() => ({
-	// Isolated PATH dir: the agent-browser install check looks for an
-	// executable there (it never spawns the CLI). Install creates it, uninstall removes it.
-	binDir: "",
-	async setInstalled(installed: boolean) {
-		const { chmodSync, rmSync, writeFileSync } = await import("node:fs");
-		const bin = `${this.binDir}/agent-browser`;
-		if (installed) {
-			writeFileSync(bin, "#!/bin/sh\n");
-			chmodSync(bin, 0o755);
-			if (process.platform === "win32") writeFileSync(`${bin}.cmd`, "@echo off\r\n");
-		} else {
-			rmSync(bin, { force: true });
-			rmSync(`${bin}.cmd`, { force: true });
-		}
-	},
-}));
-
-vi.mock("../src/core/exec/exec.js", () => ({
-	execCommand: vi.fn(async (command: string, args: string[]) => {
-		const key = `${command}:${args[0]}`;
-		// installing the CLI succeeds and puts it on PATH
-		if (key === "npm:install" || key === "agent-browser:install") {
-			await execMock.setInstalled(true);
-			return { stdout: "", stderr: "", code: 0 };
-		}
-		// uninstalling removes it from PATH
-		if (key === "npm:uninstall") {
-			await execMock.setInstalled(false);
-			return { stdout: "", stderr: "", code: 0 };
-		}
-		return { stdout: "", stderr: `mock: ${key} not handled`, code: 127 };
-	}),
 }));
 
 const tempDirs: string[] = [];
@@ -145,7 +110,7 @@ function parseOutputLines(): Array<Record<string, unknown>> {
 }
 
 describe("runRpcModeWithFacade", () => {
-	const pathEnvKeys = ["PIZZA_HOME", "PATH", "PIZZA_LOGIN_SHELL_PATH", "PIZZA_LOGIN_SHELL_PATH_AT"] as const;
+	const pathEnvKeys = ["HOME", "PIZZA_HOME", "PATH", "PIZZA_LOGIN_SHELL_PATH", "PIZZA_LOGIN_SHELL_PATH_AT"] as const;
 	let originalEnv: Partial<Record<(typeof pathEnvKeys)[number], string>> = {};
 
 	beforeEach(() => {
@@ -154,10 +119,8 @@ describe("runRpcModeWithFacade", () => {
 		// Without this, scheduled-task tests pollute the real user home with
 		// rpc-facade-* workspace dirs containing live-looking tasks.
 		process.env.PIZZA_HOME = makeTempDir();
-		// PATH holds only a temp dir, and the login-shell PATH is pre-seeded as
-		// empty, so a real agent-browser on the dev machine can't leak in.
-		execMock.binDir = makeTempDir();
-		process.env.PATH = execMock.binDir;
+		process.env.HOME = process.env.PIZZA_HOME;
+		process.env.PATH = makeTempDir();
 		process.env.PIZZA_LOGIN_SHELL_PATH = "";
 		process.env.PIZZA_LOGIN_SHELL_PATH_AT = String(Date.now());
 	});
@@ -486,53 +449,24 @@ describe("runRpcModeWithFacade", () => {
 		facade.dispose();
 	});
 
-	it("serves the managed-browser control commands and keeps frame tokens out of events", async () => {
+	it("reports session-scoped Chrome state and rejects stale pairing requests", async () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
 		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
-
 		rpcIo.lineHandler!(JSON.stringify({ id: "b1", type: "browser_get_state" }));
-		let frameToken: string | undefined;
+		rpcIo.lineHandler!(JSON.stringify({ id: "b2", type: "browser_connect", session: "stale" }));
 		await vi.waitFor(() => {
-			const response = parseOutputLines().find(
-				(record) => (record as { id?: string }).id === "b1",
-			) as unknown as {
-				command: string;
-				success: boolean;
-				data?: { tabs?: unknown[]; frame?: { wsPort: number; token: string } };
-			};
-			expect(response?.command).toBe("browser_get_state");
-			expect(response?.success).toBe(true);
-			expect(Array.isArray(response.data?.tabs)).toBe(true);
-			expect(typeof response.data?.frame?.wsPort).toBe("number");
-			expect(typeof response.data?.frame?.token).toBe("string");
-			frameToken = response.data?.frame?.token;
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "b1", success: true,
+				data: expect.objectContaining({ state: "disconnected", session: facade.getProjection().getDescriptor().session_id }),
+			}));
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "b2", success: false }));
 		});
-		expect(frameToken).toBeDefined();
-
-		rpcIo.outputLines = [];
-		rpcIo.lineHandler!(JSON.stringify({ id: "b2", type: "browser_set_panel_visible", visible: true }));
-		await vi.waitFor(() => {
-			expect(parseOutputLines()).toContainEqual(
-				expect.objectContaining({ id: "b2", command: "browser_set_panel_visible", success: true }),
-			);
-		});
-
 		rpcIo.lineHandler!(JSON.stringify({ id: "b3", type: "browser_emergency_stop" }));
 		await vi.waitFor(() => {
 			expect(parseOutputLines()).toContainEqual(
 				expect.objectContaining({ id: "b3", command: "browser_emergency_stop", success: true }),
 			);
 		});
-
-		// The frame token travels only in the RPC response; it must never
-		// appear in any event line on the stdout stream.
-		for (const line of rpcIo.outputLines) {
-			if (line.includes('"event_id"')) {
-				expect(line).not.toContain(frameToken!);
-				expect(line).not.toMatch(/"token"/);
-			}
-		}
 
 		facade.dispose();
 	});
@@ -1324,44 +1258,6 @@ describe("runRpcModeWithFacade", () => {
 		facade.dispose();
 	});
 
-	it.skipIf(process.platform === "win32")(
-		"get_extensions detects agent-browser on PATH and reads its version from package.json without spawning it",
-		async () => {
-			const { execCommand } = await import("../src/core/exec/exec.js");
-			// Mirror an npm global install: <prefix>/bin/agent-browser -> lib/node_modules/agent-browser/bin/<native>
-			const prefix = makeTempDir();
-			const pkgDir = join(prefix, "lib", "node_modules", "agent-browser");
-			mkdirSync(join(pkgDir, "bin"), { recursive: true });
-			mkdirSync(join(prefix, "bin"));
-			writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "agent-browser", version: "9.8.7" }));
-			const native = join(pkgDir, "bin", "agent-browser-native");
-			writeFileSync(native, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-			symlinkSync(native, join(prefix, "bin", "agent-browser"));
-			process.env.PATH = `${execMock.binDir}${delimiter}${join(prefix, "bin")}`;
-			vi.mocked(execCommand).mockClear();
-
-			const { checkBrowserAvailable } = await import("../src/builtin-extensions/agent-browser/index.js");
-			expect(await checkBrowserAvailable(prefix)).toEqual({ installed: true, version: "9.8.7" });
-
-			const facade = createFacade();
-			void runRpcModeWithFacade(facade);
-			await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
-			rpcIo.lineHandler!(JSON.stringify({ id: "ext-path", type: "get_extensions" }));
-			await vi.waitFor(() => {
-				const data = parseOutputLines().find((r) => r.id === "ext-path")?.data as
-					| { extensions: Array<{ id: string; installed: boolean }> }
-					| undefined;
-				expect(data?.extensions.find((e) => e.id === "agent-browser")?.installed).toBe(true);
-			});
-			expect(execCommand).not.toHaveBeenCalled();
-
-			// Not executable → not installed.
-			chmodSync(native, 0o644);
-			expect(await checkBrowserAvailable(prefix)).toEqual({ installed: false });
-			facade.dispose();
-		},
-	);
-
 	it("set_extension_enabled toggles a built-in extension and reports reload", async () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
@@ -1437,52 +1333,6 @@ describe("runRpcModeWithFacade", () => {
 					type: "response",
 					command: "set_extension_enabled",
 					success: false,
-				}),
-			);
-		});
-
-		facade.dispose();
-	});
-
-	it("install_extension installs agent-browser and reports installed=true", async () => {
-		const facade = createFacade();
-		void runRpcModeWithFacade(facade);
-		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
-
-		rpcIo.lineHandler!(
-			JSON.stringify({ id: "inst-1", type: "install_extension", extensionId: "agent-browser" }),
-		);
-		await vi.waitFor(() => {
-			expect(parseOutputLines()).toContainEqual(
-				expect.objectContaining({
-					id: "inst-1",
-					type: "response",
-					command: "install_extension",
-					success: true,
-					data: expect.objectContaining({ extensionId: "agent-browser", ok: true, installed: true }),
-				}),
-			);
-		});
-
-		facade.dispose();
-	});
-
-	it("uninstall_extension reports installed=false", async () => {
-		const facade = createFacade();
-		void runRpcModeWithFacade(facade);
-		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
-
-		rpcIo.lineHandler!(
-			JSON.stringify({ id: "uninst-1", type: "uninstall_extension", extensionId: "agent-browser" }),
-		);
-		await vi.waitFor(() => {
-			expect(parseOutputLines()).toContainEqual(
-				expect.objectContaining({
-					id: "uninst-1",
-					type: "response",
-					command: "uninstall_extension",
-					success: true,
-					data: expect.objectContaining({ extensionId: "agent-browser", installed: false }),
 				}),
 			);
 		});
