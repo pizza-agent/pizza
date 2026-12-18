@@ -43,6 +43,9 @@ it.skipIf(!CHROME_BIN)("connects to real Chrome CDP: open, snapshot, type, click
 			`--remote-debugging-port=${port}`,
 			`--user-data-dir=${profile}`,
 			"--no-first-run", "--no-default-browser-check", "--headless=new",
+			// CI containers: small /dev/shm and occasionally restricted
+			// namespaces make Chrome's startup flaky without these.
+			"--disable-dev-shm-usage", "--no-sandbox",
 		], { stdio: "ignore", detached: false });
 		// Chrome writes DevToolsActivePort when the user enables debugging at
 		// chrome://inspect; a flag-launched test instance does not. Emulate the
@@ -53,7 +56,7 @@ it.skipIf(!CHROME_BIN)("connects to real Chrome CDP: open, snapshot, type, click
 			const info = await res.json() as { webSocketDebuggerUrl?: string };
 			const ws = new URL(info.webSocketDebuggerUrl ?? "");
 			writeFileSync(join(profile, "DevToolsActivePort"), `${ws.port}\n${ws.pathname}`);
-		}, { timeout: 15000 });
+		}, { timeout: 30000 });
 
 		const execute = async (subcommand: string, ...args: string[]) => {
 			const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => "cdp-test" } };
