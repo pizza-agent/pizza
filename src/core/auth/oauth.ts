@@ -11,6 +11,7 @@
 import type { ApiKeyAuth, ModelAuth, OAuthAuth } from "@earendil-works/pi-ai/compat";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { devinOAuth } from "../devin/oauth.js";
+import { wrapCodexOAuthWithCliReuse } from "../openai-codex/oauth.js";
 
 /** A login-able OAuth flow: pi-ai `OAuthAuth` plus pizza display metadata. */
 export interface OAuthFlow {
@@ -43,8 +44,13 @@ let builtinFlowsCache: OAuthFlow[] | undefined;
 function getBuiltinFlows(): OAuthFlow[] {
 	if (!builtinFlowsCache) {
 		builtinFlowsCache = getBuiltinProvidersCached().flatMap((provider) => {
-			const oauth = provider.auth.oauth;
+			let oauth = provider.auth.oauth;
 			if (!oauth) return [];
+			// openai-codex: prefer reusing the Codex CLI's own login
+			// (~/.codex/auth.json) over an interactive browser/device flow.
+			if (provider.id === "openai-codex") {
+				oauth = wrapCodexOAuthWithCliReuse(oauth);
+			}
 			const name =
 				oauth.isSubscription && oauth.loginLabel ? oauth.loginLabel : oauth.name || provider.name;
 			return [
