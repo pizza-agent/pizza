@@ -65,8 +65,8 @@
 		"build:desktop-local": "npm run build:desktop && bash scripts/sign-desktop-local.sh"
 	},
 	"dependencies": {
-		"@earendil-works/pi-ai": "1.5.2",
-		"@earendil-works/pi-tui": "1.5.2",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-tui": "1.10.0",
 		"@larksuiteoapi/node-sdk": "^1.74.0",
 		"@mariozechner/jiti": "^2.6.2",
 		"@silvia-odwyer/photon-node": "^0.3.4",
