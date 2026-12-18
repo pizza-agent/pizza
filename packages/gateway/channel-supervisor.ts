@@ -29,13 +29,20 @@ import {
 } from "../channels/index.js";
 import { routeFetchThroughProxy } from "../channels/runtime.js";
 
-export type ManagedChannelStatus = "connected" | "disconnected" | "error" | "configuring";
+export type ManagedChannelStatus = "connected" | "disconnected" | "error" | "configuring" | "degraded";
 
 /** What `list` returns — config + live process state. */
 export interface ManagedChannelInfo extends ChannelConfig {
 	status: ManagedChannelStatus;
 	lastError?: string;
 	lastMessageAt?: number;
+	/** Platform transport health as reported by the adapter (websocket up/down).
+	 *  undefined means the adapter never reports — status is process-level only. */
+	transportConnected?: boolean;
+	/** Short adapter-supplied detail ("reconnecting", …) for the degraded state. */
+	transportDetail?: string;
+	/** Epoch ms of the last transport state change. */
+	transportSince?: number;
 }
 
 interface RuntimeEntry {
@@ -46,6 +53,12 @@ interface RuntimeEntry {
 	running?: boolean;
 	/** Set when the adapter failed to start or crashed. */
 	lastError?: string;
+	/** Adapter-reported platform transport state. Undefined until the first
+	 *  reportTransport call — adapters without hooks never set it. */
+	transport?: { connected: boolean; detail?: string; since: number };
+	/** Incremented per spawn — stale adapter generations must not overwrite
+	 *  the transport state of their replacement. */
+	generation?: number;
 	/** Crash-respawn bookkeeping. */
 	restarts: number;
 	startedAt: number;
@@ -280,14 +293,31 @@ export class ChannelSupervisor {
 
 	private toInfo(entry: RuntimeEntry): ManagedChannelInfo {
 		const alive = entry.running === true;
+		// "connected" must mean more than "the adapter process is up": when the
+		// adapter reports its platform transport is down (a flapping websocket
+		// reconnect loop never crashes the process), the honest state is
+		// "degraded" — running, but not actually receiving messages.
 		const status: ManagedChannelStatus = !entry.config.enabled
 			? "disconnected"
 			: alive
-				? "connected"
+				? entry.transport?.connected === false
+					? "degraded"
+					: "connected"
 				: entry.lastError
 					? "error"
 					: "configuring";
-		return { ...entry.config, status, lastError: entry.lastError };
+		return {
+			...entry.config,
+			status,
+			lastError: entry.lastError,
+			...(entry.transport
+				? {
+						transportConnected: entry.transport.connected,
+						...(entry.transport.detail ? { transportDetail: entry.transport.detail } : {}),
+						transportSince: entry.transport.since,
+					}
+				: {}),
+		};
 	}
 
 	list(): ManagedChannelInfo[] {
@@ -330,6 +360,13 @@ export class ChannelSupervisor {
 			if (typeof proxy === "string") routeFetchThroughProxy(proxy);
 		}
 		entry.running = false;
+		entry.transport = undefined;
+		const generation = (entry.generation ?? 0) + 1;
+		entry.generation = generation;
+		const onTransport = (connected: boolean, detail?: string): void => {
+			if (entry.generation !== generation) return; // stale adapter generation
+			entry.transport = { connected, since: Date.now(), ...(detail ? { detail } : {}) };
+		};
 		const onFatal = (error: unknown): void => {
 			if (entry.stopAdapter === undefined) return; // already stopped/replaced
 			entry.running = false;
@@ -337,7 +374,7 @@ export class ChannelSupervisor {
 			entry.lastError = `adapter failed: ${describeError(error)}`;
 			this.scheduleRespawn(entry);
 		};
-		void runChannel(entry.config, this.agentDir, this.options.host(), onFatal, this.options.adapterFor?.(entry.config.type))
+		void runChannel(entry.config, this.agentDir, this.options.host(), onFatal, this.options.adapterFor?.(entry.config.type), onTransport)
 			.then((stopAdapter) => {
 				if (this.shuttingDown || !entry.config.enabled) {
 					void stopAdapter().catch(() => {});
@@ -373,6 +410,7 @@ export class ChannelSupervisor {
 		const stopAdapter = entry.stopAdapter;
 		entry.stopAdapter = undefined;
 		entry.running = false;
+		entry.transport = undefined;
 		if (stopAdapter) void stopAdapter().catch(() => {});
 	}
 

@@ -917,7 +917,9 @@
 			"connected": "Connected",
 			"disconnected": "Disconnected",
 			"error": "Error",
-			"configuring": "Connecting"
+			"configuring": "Connecting",
+			"degraded": "Degraded",
+			"degradedHint": "Connection unstable — retrying"
 		},
 		"bind": "→ {{workspace}}",
 		"bindNone": "Not bound",

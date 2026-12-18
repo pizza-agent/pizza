@@ -74,7 +74,13 @@ export default {
 			],
 		});
 
-		discord.once("ready", () => console.log(`[discord] logged in as ${discord.user?.tag}`));
+		discord.once("ready", () => {
+			console.log(`[discord] logged in as ${discord.user?.tag}`);
+			runtime.reportTransport(true);
+		});
+		discord.on("shardDisconnect", (_event: unknown, shardId: number) => runtime.reportTransport(false, `shard ${shardId} disconnected`));
+		discord.on("shardReconnecting", (shardId: number) => runtime.reportTransport(false, `shard ${shardId} reconnecting`));
+		discord.on("shardReady", (shardId: number) => runtime.reportTransport(true));
 		// The adapter runs inside the gateway daemon: an 'error' event with no
 		// listener becomes an uncaughtException and takes the whole process —
 		// and every pooled agent — down. Log and let the shard manager retry.

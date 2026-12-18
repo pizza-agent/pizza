@@ -24,7 +24,7 @@ import { isMainChatCwd, isTauri, MAIN_CHAT_CWD, pathBasename } from "./platform"
 export type ChannelType = "discord" | "lark" | "slack" | "telegram" | "webhook";
 
 /** Connection state surfaced in the card's status badge + dot. */
-export type ChannelStatus = "connected" | "disconnected" | "error" | "configuring";
+export type ChannelStatus = "connected" | "disconnected" | "error" | "configuring" | "degraded";
 
 /** A persisted channel configuration (no live state). */
 export interface ChannelConfig {
@@ -57,6 +57,12 @@ export interface ChannelInfo extends ChannelConfig {
 	lastMessageAt?: number;
 	/** Populated when status === "error". */
 	lastError?: string;
+	/** Adapter-reported platform transport health — false means the process is
+	 *  up but the platform socket is down (status "degraded"). undefined when
+	 *  the adapter never reports transport state. */
+	transportConnected?: boolean;
+	transportDetail?: string;
+	transportSince?: number;
 }
 
 export const CHANNEL_TYPES: ChannelType[] = ["discord", "lark", "slack", "telegram", "webhook"];

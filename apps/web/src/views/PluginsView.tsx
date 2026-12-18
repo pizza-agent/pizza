@@ -1188,7 +1188,13 @@ function ChannelCard({
 	const Icon = channelIcon(channel.type);
 	const busy = busyId === channel.id;
 	const statusTone =
-		channel.status === "connected" ? "success" : channel.status === "error" ? "danger" : "neutral";
+		channel.status === "connected"
+			? "success"
+			: channel.status === "error"
+				? "danger"
+				: channel.status === "degraded"
+					? "warning"
+					: "neutral";
 	const statusKey = channel.enabled ? channel.status : "disconnected";
 	// A channel delivering to the persistent main assistant shows the same name
 	// the sidebar uses for it — not the raw directory basename.
@@ -1217,6 +1223,11 @@ function ChannelCard({
 						</span>
 						{channel.lastError && channel.status === "error" && (
 							<span className="text-[10px] text-danger">{channel.lastError}</span>
+						)}
+						{channel.status === "degraded" && (
+							<span className="text-[10px] text-warning">
+								{channel.transportDetail ?? t("channels.status.degradedHint")}
+							</span>
 						)}
 					</div>
 				</div>

@@ -189,3 +189,63 @@ describe("inline channel hosting", () => {
 		expect(sup.list()[0].lastError).toContain("boom");
 	});
 });
+
+describe("channel transport health", () => {
+	it("shows degraded when the adapter reports its transport down despite the process being alive", async () => {
+		const dir = agentDir();
+		const bridge = fakeBridge();
+		let captured: ChannelRuntime | undefined;
+		const adapter: ChannelAdapter = {
+			validate: () => null,
+			probe: async () => ({ ok: true, message: "ok" }),
+			start: async (_config, runtime: ChannelRuntime) => {
+				captured = runtime;
+				return async () => {};
+			},
+		};
+		const sup = makeSupervisor(dir, adapter, bridge);
+		sup.save({ ...config, token: "t" });
+
+		await waitFor(() => sup.list()[0]?.status === "connected");
+		// Process alive + transport up → connected.
+		captured?.reportTransport(true);
+		expect(sup.list()[0].status).toBe("connected");
+		expect(sup.list()[0].transportConnected).toBe(true);
+
+		// Process alive + transport flapping → degraded, never "connected".
+		captured?.reportTransport(false, "reconnecting");
+		const info = sup.list()[0];
+		expect(info.status).toBe("degraded");
+		expect(info.transportConnected).toBe(false);
+		expect(info.transportDetail).toBe("reconnecting");
+		expect(info.transportSince).toBeGreaterThan(0);
+
+		// Recovery is reflected too.
+		captured?.reportTransport(true);
+		expect(sup.list()[0].status).toBe("connected");
+	});
+
+	it("resets transport state when the adapter is disabled", async () => {
+		const dir = agentDir();
+		const bridge = fakeBridge();
+		let captured: ChannelRuntime | undefined;
+		const adapter: ChannelAdapter = {
+			validate: () => null,
+			probe: async () => ({ ok: true, message: "ok" }),
+			start: async (_config, runtime: ChannelRuntime) => {
+				captured = runtime;
+				return async () => {};
+			},
+		};
+		const sup = makeSupervisor(dir, adapter, bridge);
+		const saved = sup.save({ ...config, token: "t" });
+		await waitFor(() => sup.list()[0]?.status === "connected");
+		captured?.reportTransport(false, "reconnecting");
+		expect(sup.list()[0].status).toBe("degraded");
+
+		sup.setEnabled(saved.id, false);
+		const info = sup.list()[0];
+		expect(info.status).toBe("disconnected");
+		expect(info.transportConnected).toBeUndefined();
+	});
+});

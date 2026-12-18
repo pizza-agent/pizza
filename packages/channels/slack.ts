@@ -116,6 +116,18 @@ export default {
 			}
 		}
 
+		// Transport health — the socket-mode client's finity machine emits its
+		// top-level state as an event ('connected'/'reconnecting'/'disconnected').
+		// Without this, a websocket stuck in a reconnect loop still shows
+		// "connected" in the UI because the adapter PROCESS never crashes.
+		{
+			type Emitter = { on?: (event: string, listener: (...args: unknown[]) => void) => void };
+			const client = (app as unknown as { receiver?: { client?: Emitter } }).receiver?.client;
+			client?.on?.("connected", () => runtime.reportTransport(true));
+			client?.on?.("reconnecting", () => runtime.reportTransport(false, "reconnecting"));
+			client?.on?.("disconnected", () => runtime.reportTransport(false, "disconnected"));
+		}
+
 		// Voice pipeline — no-op unless settings.json has a `voice` section.
 		const voice = createVoicePipeline(runtime.dir);
 
