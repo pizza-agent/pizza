@@ -30,7 +30,7 @@ import { GatewayClient, ensureGateway, gatewaySocketPath, type MessageSource } f
 import { VERSION } from "../../config.js";
 
 /** Supported `tell` subcommands. */
-export const TELL_ACTIONS = ["send", "list"] as const;
+export const TELL_ACTIONS = ["send", "list", "status"] as const;
 export type TellAction = (typeof TELL_ACTIONS)[number];
 
 /**
@@ -42,10 +42,11 @@ export type TellAction = (typeof TELL_ACTIONS)[number];
  *   tell list
  */
 const tellSchema = Type.Object({
-	action: Type.Union([Type.Literal("send"), Type.Literal("list")], {
+	action: Type.Union([Type.Literal("send"), Type.Literal("list"), Type.Literal("status")], {
 		description:
 			"send: deliver a message to another agent's workspace (async — returns a delivery ack; the reply arrives later as an incoming <message> turn). " +
-			"list: show known workspaces you can tell to.",
+			"list: show known workspaces you can tell to. " +
+			"status: show the gateway's delegation ledger — which of your tells are still in flight, replied, failed or timed out.",
 	}),
 	to: Type.Optional(
 		Type.String({
@@ -143,6 +144,7 @@ export function createTellToolDefinition(
 		promptSnippet: "_tell: send a message to another workspace's agent via the gateway and get its reply (conversational, reuses the agent)",
 		promptGuidelines: [
 			"Use _tell to send a message to another agent's workspace. The target agent stays alive in the gateway pool, so repeated tells are conversational — it remembers prior messages.",
+			"Use `_tell status` to check the delegation ledger: which of your tells are still in flight (delivering/delivered/queued) versus finished (replied/failed/reply_timeout). Prefer it over resending when you are unsure whether a delegation landed.",
 			"Before telling an unfamiliar workspace, call `_tell list` to see which workspaces are known. The `to` argument is either a workspace name (last path component) or a project path (cwd).",
 			"_tell send is asynchronous: it returns a delivery ack (messageId) immediately and does NOT wait for the reply. Do not resend because no reply came back within the same turn — the target's answer arrives later as an incoming <message from=\"agent:<id>\"> turn. End your turn (or continue other work) and watch for it.",
 			"Prefer _tell over reading another project inline: the target agent runs in its own workspace and only its reply enters this context, keeping other projects' details out.",
@@ -157,6 +159,39 @@ export function createTellToolDefinition(
 				const { listKnownWorkspaces } = await import("../event-store/workspace.js");
 				const workspaces = listKnownWorkspaces(agentDir, mainDir);
 				return textResult(formatWorkspaceList(workspaces));
+			}
+
+			if (params.action === "status") {
+				let socketPath: string;
+				try {
+					socketPath = await ensureGateway(agentDir, undefined, VERSION);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					throw new Error(`Failed to start gateway: ${message}`);
+				}
+				const client = new GatewayClient({ socketPath });
+				try {
+					await client.connect();
+					const status = await client.status();
+					const tells = status.tells ?? [];
+					if (tells.length === 0) {
+						return textResult("No delegations in the gateway ledger yet.");
+					}
+					const mine = mainDir ? `agent:${mainDir}` : undefined;
+					const lines = tells.map((t) => {
+						const age = Math.max(0, Math.round((Date.now() - t.updatedAt) / 1000));
+						const own = mine && t.from === mine ? " (yours)" : "";
+						const name = t.to.replace(/\/+$/, "").split("/").pop() ?? t.to;
+						const err = t.error ? ` — ${t.error}` : "";
+						return `${t.state.padEnd(13)} ${t.messageId}  → ${name}${own}  ${age}s ago  ${t.preview.replace(/\s+/g, " ").slice(0, 60)}${err}`;
+					});
+					return textResult(
+						`Delegation ledger (${tells.length}, newest first). States: delivering/delivered = in flight, queued = behind another turn, replied = answer relayed back, failed/reply_timeout = no answer came.\n` +
+							lines.join("\n"),
+					);
+				} finally {
+					await client.disconnect().catch(() => {});
+				}
 			}
 
 			// action === "send"
@@ -208,6 +243,9 @@ export function createTellToolDefinition(
 		renderCall(args, _theme) {
 			if (args?.action === "list") {
 				return new Text("tell (list workspaces)", 0, 0);
+			}
+			if (args?.action === "status") {
+				return new Text("tell (delegation status)", 0, 0);
 			}
 			const to = args?.to ?? "?";
 			const message = args?.message

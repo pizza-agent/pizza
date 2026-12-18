@@ -74,13 +74,15 @@ export class GatewayClient {
 			return; // ignore malformed lines
 		}
 		const response = data as GatewayResponse;
-		// tell_result carries an id we can correlate; pong/error are not correlated.
-		if (response.type === "tell_result") {
-			const id = response.id;
-			const pending = this.pending.get(id);
-			if (pending) {
-				this.pending.delete(id);
-				pending.resolve(response);
+		// tell_result and status_result carry an id we can correlate.
+		if (response.type === "tell_result" || response.type === "status_result") {
+			const id = (response as { id?: string }).id;
+			if (id !== undefined) {
+				const pending = this.pending.get(id);
+				if (pending) {
+					this.pending.delete(id);
+					pending.resolve(response);
+				}
 			}
 		}
 		// pong and error are not expected for the tell-only client.
@@ -148,6 +150,22 @@ export class GatewayClient {
 		}
 		// Legacy gateway that still answers synchronously with the reply text.
 		return { reply: result.reply };
+	}
+
+	/** Ask the gateway for pool status, including the delegation ledger
+	 *  (inflight tells with their states). */
+	async status(): Promise<import("./protocol.js").GatewayStatusResult> {
+		if (!this.socket) {
+			throw new Error("GatewayClient is not connected — call connect() first");
+		}
+		const id = `s_${++this.requestId}`;
+		const result = await this.sendTell(
+			{ type: "status", id },
+			id,
+			10_000,
+			"gateway status request timed out",
+		);
+		return result as unknown as import("./protocol.js").GatewayStatusResult;
 	}
 
 	/**
