@@ -17,6 +17,7 @@ import type { RpcSessionState, WorkspaceMeta } from "@/lib/types";
 import { isTauri, isMainChatCwd, isRemoteWorkspaceKey, MAIN_CHAT_CWD, samePath } from "@/lib/utils";
 import { setWorkspacePaths } from "@/lib/workspace-paths";
 import { chatSessionTransition } from "@/lib/session-events";
+import { WORKSPACE_SELECT_EVENT } from "@/lib/workspace-select";
 
 function isMainAgentConflictError(message: string): boolean {
 	return message.includes("Another main agent instance is already running");
@@ -321,6 +322,23 @@ function AppInner() {
 		// so get_messages goes to the correct sidecar.
 		await startWithWorkspace(cwd);
 	}, [workspace, sidecarReady, startWithWorkspace, navigate]);
+
+	// Cross-component workspace switch requests (e.g. delegation entries in
+	// the main agent panel). Only switch to workspaces already known to the
+	// sidebar — a stale ledger entry must not spawn agents in arbitrary dirs.
+	const workspacesRef = useRef<WorkspaceMeta[]>([]);
+	useEffect(() => { workspacesRef.current = workspaces; }, [workspaces]);
+	useEffect(() => {
+		const onSelect = (event: Event) => {
+			const cwd = (event as CustomEvent<string>).detail;
+			if (typeof cwd !== "string" || !cwd) return;
+			const known = workspacesRef.current.some((ws) => samePath(ws.cwd, cwd));
+			if (!known) return;
+			void handleSelectWorkspace(cwd);
+		};
+		window.addEventListener(WORKSPACE_SELECT_EVENT, onSelect);
+		return () => window.removeEventListener(WORKSPACE_SELECT_EVENT, onSelect);
+	}, [handleSelectWorkspace]);
 
 	useEffect(() => {
 		if (!isTauri()) return;

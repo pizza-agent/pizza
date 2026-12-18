@@ -906,6 +906,17 @@ pub fn main_agent_status() -> Result<MainAgentStatus, String> {
 	Ok(current_main_agent_status())
 }
 
+/// Delegation ledger entries reported by the running gateway (newest first).
+/// Returns an empty list when no gateway is reachable — the UI renders that
+/// as "no delegations", same as a fresh gateway.
+#[tauri::command]
+pub fn list_gateway_tells() -> Vec<serde_json::Value> {
+	let Some(socket) = gateway_channel::current_gateway_socket() else {
+		return Vec::new();
+	};
+	gateway_channel::query_gateway_tells(&socket)
+}
+
 /// Wait up to ~3s for `pid` to exit, then drop its lock if it left one.
 async fn wait_for_main_agent_exit(lock_path: &Path, pid: u32) -> bool {
 	for _ in 0..30 {

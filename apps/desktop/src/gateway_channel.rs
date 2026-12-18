@@ -893,15 +893,14 @@ struct GatewayStatus {
 	agents: Vec<bool>, // busy flags
 }
 
-/// Send `{"type":"status"}` to the gateway and parse the response. Returns
-/// None if the gateway is unreachable or the response is malformed. Runs on a
-/// background thread with a 3s deadline so a hung gateway can't stall the
-/// caller (same pattern as `ping_gateway`).
-fn query_gateway_status(socket_path: &PathBuf) -> Option<GatewayStatus> {
+/// Send `{"type":"status"}` to the gateway and return the raw parsed
+/// `status_result` payload. Runs on a background thread with a 3s deadline so
+/// a hung gateway can't stall the caller (same pattern as `ping_gateway`).
+fn query_gateway_status_raw(socket_path: &PathBuf) -> Option<Value> {
 	let path = socket_path.clone();
 	let (tx, rx) = std::sync::mpsc::channel();
 	thread::spawn(move || {
-		let result = (|| -> Result<GatewayStatus, String> {
+		let result = (|| -> Result<Value, String> {
 			let mut stream = open_gateway_stream(&path)?;
 			let payload =
 				serde_json::to_string(&json!({ "type": "status" })).map_err(|e| e.to_string())?;
@@ -917,29 +916,7 @@ fn query_gateway_status(socket_path: &PathBuf) -> Option<GatewayStatus> {
 			if parsed.get("type").and_then(|t| t.as_str()) != Some("status_result") {
 				return Err("not a status_result".into());
 			}
-			let version = parsed
-				.get("version")
-				.and_then(|v| v.as_str())
-				.unwrap_or("")
-				.to_string();
-			let agents = parsed
-				.get("agents")
-				.and_then(|a| a.as_array())
-				.map(|arr| {
-					arr.iter()
-						.map(|a| a.get("busy").and_then(|b| b.as_bool()).unwrap_or(false))
-						.collect()
-				})
-				.unwrap_or_default();
-			let pid = parsed
-				.get("pid")
-				.and_then(|p| p.as_u64())
-				.and_then(|p| u32::try_from(p).ok());
-			Ok(GatewayStatus {
-				pid,
-				version,
-				agents,
-			})
+			Ok(parsed)
 		})();
 		let _ = tx.send(result);
 	});
@@ -947,6 +924,49 @@ fn query_gateway_status(socket_path: &PathBuf) -> Option<GatewayStatus> {
 		Ok(Ok(status)) => Some(status),
 		_ => None,
 	}
+}
+
+/// Send `{"type":"status"}` to the gateway and parse the response. Returns
+/// None if the gateway is unreachable or the response is malformed.
+fn query_gateway_status(socket_path: &PathBuf) -> Option<GatewayStatus> {
+	let parsed = query_gateway_status_raw(socket_path)?;
+	let version = parsed
+		.get("version")
+		.and_then(|v| v.as_str())
+		.unwrap_or("")
+		.to_string();
+	let agents = parsed
+		.get("agents")
+		.and_then(|a| a.as_array())
+		.map(|arr| {
+			arr.iter()
+				.map(|a| a.get("busy").and_then(|b| b.as_bool()).unwrap_or(false))
+				.collect()
+		})
+		.unwrap_or_default();
+	let pid = parsed
+		.get("pid")
+		.and_then(|p| p.as_u64())
+		.and_then(|p| u32::try_from(p).ok());
+	Some(GatewayStatus {
+		pid,
+		version,
+		agents,
+	})
+}
+
+/// Recent delegation ledger entries from the gateway of the given socket
+/// (newest first, as the gateway reports them). Empty when the gateway is
+/// unreachable, running an older version without the ledger, or has no tells.
+pub fn query_gateway_tells(socket_path: &PathBuf) -> Vec<Value> {
+	let Some(parsed) = query_gateway_status_raw(socket_path) else {
+		return Vec::new();
+	};
+	parsed
+		.get("tells")
+		.and_then(|t| t.as_array())
+		.cloned()
+		.unwrap_or_default()
 }
 
 /// True if any agent in the status is currently busy (mid-turn).

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, ArrowRight, ChevronRight, FileText, PenLine, RefreshCw, Search, UserRound } from "lucide-react";
 import { MainDocumentEditor } from "@/components/MainDocumentEditor";
+import { MainAgentDelegations } from "@/components/MainAgentDelegations";
 import { Markdown } from "@/components/Markdown";
 import { PET_SETTINGS_PATH } from "@/lib/pet";
 import { PetFigure } from "@/components/PetFigure";
@@ -123,6 +124,7 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 					{journalError && <p role="alert" className="my-2 text-xs text-danger">{journalError}</p>}{journal.nextBefore && <button className={cn(action, "mt-4")} disabled={journalLoading} onClick={() => { void moreJournal(); }}>{t(journalLoading ? "mainAgent.loading" : "mainAgent.loadMore")}</button>}
 				</div> : <>
 					<section className="flex items-center gap-3 pb-5 pt-1">{avatar}<div className="min-w-0"><h3 className="truncate text-lg font-semibold">{name}</h3><p className="mt-1 flex items-center gap-1.5 text-[10px] text-muted"><span className={cn("h-1.5 w-1.5 rounded-full", connected ? "bg-success" : "bg-muted")} />{t(!connected ? "mainAgent.disconnected" : running ? "mainAgent.working" : "mainAgent.idle")}<span className="text-border">·</span>{t("layout.agentSubtitle")}</p></div></section>
+					<MainAgentDelegations />
 					<section className="border-t border-border py-5">
 						{sectionTitle(t("mainAgent.identity"), undefined, profile.soul.sourceId)}
 						{editingId === profile.soul.sourceId ? editor(profile.soul.sourceId, t("mainAgent.identity")) : profile.soul.initialized ? <p className="whitespace-pre-line text-xs leading-relaxed text-fg/80">{profile.soul.summary}</p> : empty(t("mainAgent.noSoul"), t("mainAgent.soulPrompt"))}

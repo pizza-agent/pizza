@@ -441,6 +441,25 @@ export async function stopMainAgent(): Promise<MainAgentStatus | null> {
 	return await core.invoke<MainAgentStatus>("stop_main_agent");
 }
 
+export type GatewayTellStateName = "delivering" | "delivered" | "queued" | "failed" | "replied" | "reply_timeout";
+
+export interface GatewayTell {
+	messageId: string;
+	from?: string;
+	to: string;
+	preview: string;
+	state: GatewayTellStateName;
+	error?: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export async function listGatewayTells(): Promise<GatewayTell[]> {
+	if (!isTauri()) return [];
+	const core = await import("@tauri-apps/api/core");
+	return (await core.invoke<GatewayTell[]>("list_gateway_tells")) ?? [];
+}
+
 export async function getSessionState(timeoutMs = 5000): Promise<RpcSessionState | null> {
 	const r = await sendCommandAwait<RpcSessionState>({ type: "get_state" }, timeoutMs);
 	return r.data ?? null;
