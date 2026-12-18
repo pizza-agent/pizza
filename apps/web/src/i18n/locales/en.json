@@ -73,7 +73,16 @@
 		"copyDraft": "Copy draft",
 		"reloadSource": "Reload source",
 		"reloadHint": "Replace this draft with the latest source.",
-		"editAppearance": "Change appearance"
+		"editAppearance": "Change appearance",
+		"delegations": "Delegations",
+		"delegationState": {
+			"delivering": "sending…",
+			"delivered": "in progress",
+			"queued": "queued",
+			"replied": "replied",
+			"failed": "failed",
+			"reply_timeout": "no reply"
+		}
 	},
 	"layout": {
 		"brandTagline": "Create together.",

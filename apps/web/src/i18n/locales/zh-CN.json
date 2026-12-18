@@ -73,7 +73,16 @@
 		"copyDraft": "复制草稿",
 		"reloadSource": "重新读取原文",
 		"reloadHint": "将当前草稿替换为最新原文。",
-		"editAppearance": "更换形象"
+		"editAppearance": "更换形象",
+		"delegations": "委派任务",
+		"delegationState": {
+			"delivering": "发送中…",
+			"delivered": "进行中",
+			"queued": "排队中",
+			"replied": "已回复",
+			"failed": "失败",
+			"reply_timeout": "未回复"
+		}
 	},
 	"layout": {
 		"brandTagline": "一起创造。",

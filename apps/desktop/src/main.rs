@@ -21,6 +21,7 @@ fn main() {
 		.invoke_handler(tauri::generate_handler![
 			bridge::init_sidecar,
 			bridge::main_agent_status,
+			bridge::list_gateway_tells,
 			bridge::stop_main_agent,
 			bridge::stop_sidecar,
 			bridge::rpc_command,
