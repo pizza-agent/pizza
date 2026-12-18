@@ -491,9 +491,13 @@ function AccountLoginDialog({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [provider]);
 
-	const submitAnswer = useCallback(async () => {
+	const submitAnswer = useCallback(async (override?: string) => {
 		if (!prompt || prompt.type !== "prompt") return;
-		const value = answer.trim();
+		// Select-option clicks pass the value explicitly — reading `answer`
+		// state here would race with setState and submit the previous (often
+		// empty) value, instantly killing flows whose first prompt is a
+		// select (e.g. openai-codex "Browser vs device code").
+		const value = (override ?? answer).trim();
 		if (!value) return;
 		setBusy(true);
 		setPrompt(null);
@@ -527,10 +531,7 @@ function AccountLoginDialog({
 								{prompt.prompt.options.map((o) => (
 									<button
 										key={o.id}
-										onClick={() => {
-											setAnswer(o.id);
-											setTimeout(() => void submitAnswer(), 0);
-										}}
+										onClick={() => void submitAnswer(o.id)}
 										className="block w-full rounded-md border border-border bg-surface px-3 py-1.5 text-left text-xs text-fg hover:border-accent"
 									>
 										{o.label}
