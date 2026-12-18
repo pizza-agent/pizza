@@ -1301,8 +1301,38 @@ export async function runRpcModeWithFacade(
 				});
 			}
 
-			case "get_messages":
-				return success(id, "get_messages", { messages: facade.getProjection().buildContext().messages });
+			case "get_messages": {
+				// Pagination over the projection's (cached) message array. The
+				// array is append-stable within a fixed session structure, so
+				// absolute indexes are valid cursors — until a compaction or
+				// rewind reshapes it, which the structureToken detects.
+				const projection = facade.getProjection();
+				const descriptor = projection.getDescriptor();
+				const built = projection.buildContext();
+				const all = built.messages;
+				const structureToken = [
+					descriptor.session_id,
+					descriptor.thread_id ?? "",
+					descriptor.summary_event_id ?? "",
+				].join("|");
+				const drifted = command.structureToken !== undefined && command.structureToken !== structureToken;
+				const total = all.length;
+				let end = total;
+				if (!drifted && typeof command.before === "number" && Number.isFinite(command.before)) {
+					end = Math.max(0, Math.min(total, Math.floor(command.before)));
+				}
+				let start = 0;
+				if (typeof command.limit === "number" && Number.isFinite(command.limit) && command.limit > 0) {
+					start = Math.max(0, end - Math.floor(command.limit));
+				}
+				return success(id, "get_messages", {
+					messages: all.slice(start, end),
+					total,
+					start,
+					structureToken,
+					...(drifted ? { reset: true } : {}),
+				});
+			}
 
 			case "get_last_assistant_text":
 				return success(id, "get_last_assistant_text", {

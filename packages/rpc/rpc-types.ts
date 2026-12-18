@@ -127,7 +127,13 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "get_last_assistant_text"; success: true; data: { text: string | null } }
 
 	// Messages
-	| { id?: string; type: "response"; command: "get_messages"; success: true; data: { messages: AgentMessage[] } }
+	| { id?: string; type: "response"; command: "get_messages"; success: true; data: {
+		messages: AgentMessage[];
+		total: number;
+		start: number;
+		structureToken: string;
+		reset?: boolean;
+	} }
 
 	// Commands
 	| { id?: string; type: "response"; command: "get_commands"; success: true; data: { commands: RpcSlashCommand[] } }

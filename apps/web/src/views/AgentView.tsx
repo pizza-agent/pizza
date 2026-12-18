@@ -27,6 +27,7 @@ import { cn, isRemoteWorkspaceKey, samePath } from "@/lib/utils";
 import { StreamDeltaBuffer } from "@/lib/stream-deltas";
 import { chatEventMatchesSession, chatSessionTransition, type ChatSessionIdentity } from "@/lib/session-events";
 import { parseAgentMessage } from "@/lib/agent-messages";
+import { mergeWindowBoundary } from "@/lib/timeline-windows";
 import type { LayoutOutletContext } from "@/components/Layout";
 
 function blockToDataUrl(block: Record<string, unknown>): string | null {
@@ -215,15 +216,25 @@ function agentMessageFields(text: string): Pick<TimelineItem, "agentMessage"> {
 	return { agentMessage: parsed };
 }
 
+/** Messages per history page. Large enough that scrolling up feels continuous,
+ *  small enough that opening a long session transfers KBs instead of MBs. */
+const HISTORY_PAGE_SIZE = 150;
+
 /** Build a TimelineItem[] from a get_messages response, matching tool cards to results. */
 function buildTimelineFromMessages(
 	messages: Array<Record<string, unknown>>,
 	t: (key: string, options?: Record<string, unknown>) => string,
+	indexOffset = 0,
 ): TimelineItem[] {
 	const history: TimelineItem[] = [];
 	// Track tool cards by tool_call_id so toolResult messages can fill them.
 	const toolCardById = new Map<string, TimelineItem>();
-	for (const msg of messages) {
+	for (let mi = 0; mi < messages.length; mi++) {
+		const msg = messages[mi];
+		// Absolute position of this message in the projection array — stable
+		// across pagination windows (append-only), so React keys survive
+		// prepends and remounts keep collapse/streaming state.
+		const abs = indexOffset + mi;
 		const role = msg.role as string;
 		const ts = typeof msg.timestamp === "number" ? msg.timestamp : undefined;
 		if (role === "user") {
@@ -231,18 +242,18 @@ function buildTimelineFromMessages(
 			if (isMainGreetingText(text)) continue;
 			const images = messageImages(msg);
 			const files = messageFiles(msg);
-			history.push({ id: `hist-${history.length}`, role: "user", title: t("common.you"), text, status: "", images: images.length > 0 ? images : undefined, files: files.length > 0 ? files : undefined, timestamp: ts, ...agentMessageFields(text) });
+			history.push({ id: `hist-${abs}`, role: "user", title: t("common.you"), text, status: "", images: images.length > 0 ? images : undefined, files: files.length > 0 ? files : undefined, timestamp: ts, ...agentMessageFields(text) });
 		} else if (role === "assistant") {
 			const text = messageText(msg);
 			const thinking = messageThinking(msg);
 			const images = messageImages(msg);
 			if (text || thinking || images.length > 0) {
-				history.push({ id: `hist-${history.length}`, role: "assistant", title: t("common.pizza"), text, status: "DONE", streaming: false, thinking: thinking || undefined, images: images.length > 0 ? images : undefined, timestamp: ts });
+				history.push({ id: `hist-${abs}`, role: "assistant", title: t("common.pizza"), text, status: "DONE", streaming: false, thinking: thinking || undefined, images: images.length > 0 ? images : undefined, timestamp: ts });
 			}
 			// Emit a tool card for each tool call in the assistant message.
 			for (const call of messageToolCalls(msg)) {
 				const card: TimelineItem = {
-					id: call.id || `hist-tool-${history.length}`,
+					id: call.id || `hist-tool-${abs}-${history.length}`,
 					role: "tool",
 					title: call.name,
 					text: "",
@@ -266,7 +277,7 @@ function buildTimelineFromMessages(
 			const before = typeof msg.tokensBefore === "number" ? msg.tokensBefore : typeof msg.tokens_before === "number" ? msg.tokens_before : undefined;
 			const fmt = (n?: number): string => (n === undefined ? "?" : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
 			history.push({
-				id: `hist-${history.length}`,
+				id: `hist-${abs}`,
 				role: "system",
 				title: t("slash.compactBoundary", { before: fmt(before) }),
 				text: typeof msg.summary === "string" ? msg.summary : "",
@@ -289,7 +300,7 @@ function buildTimelineFromMessages(
 				existing.status = isError ? "ERROR" : "DONE";
 			} else {
 				// Orphan result (no matching call) — still show it.
-				history.push({ id: `hist-${history.length}`, role: "tool", title: String(msg.toolName ?? msg.name ?? "tool"), text: "", status: isError ? "ERROR" : "DONE", streaming: false, toolName: String(msg.toolName ?? msg.name ?? "tool"), toolResult: resultText, ...(resultImages.length > 0 ? { toolImages: resultImages } : {}), isError, timestamp: ts });
+				history.push({ id: toolCallId ? `orphan-${toolCallId}` : `hist-orphan-${abs}`, role: "tool", title: String(msg.toolName ?? msg.name ?? "tool"), text: "", status: isError ? "ERROR" : "DONE", streaming: false, toolName: String(msg.toolName ?? msg.name ?? "tool"), toolResult: resultText, ...(resultImages.length > 0 ? { toolImages: resultImages } : {}), isError, timestamp: ts });
 				// (title intentionally uses raw tool name, not translated)
 			}
 		}
@@ -302,7 +313,7 @@ function buildTimelineFromMessages(
  * `TOOL_EXECUTION_END.file_mutations` can both describe the same edit, so the
  * merge is deduped by tool call + path + diff.
  */
-function attachFileChanges(items: TimelineItem[], changes: FileChange[]): TimelineItem[] {
+function attachFileChanges(items: TimelineItem[], changes: FileChange[], options?: { deferUnmatched?: boolean; skipWithoutToolCall?: boolean }): TimelineItem[] {
 	if (changes.length === 0) return items;
 	const byToolCall = new Map<string, FileChange[]>();
 	const withoutToolCall: FileChange[] = [];
@@ -319,6 +330,12 @@ function attachFileChanges(items: TimelineItem[], changes: FileChange[]): Timeli
 	let next = items;
 	for (const [toolCallId, group] of byToolCall) {
 		const index = next.findIndex((item) => item.id === toolCallId && item.role === "tool");
+		// Pagination: with only a window of history loaded, an unmatched
+		// toolCallId usually means its card lives in an earlier, not-yet-loaded
+		// page. Synthesizing an orphan card here would duplicate it when that
+		// page loads — defer instead. Once everything is loaded (start=0) the
+		// caller drops the flag and genuinely orphaned changes render as before.
+		if (index < 0 && options?.deferUnmatched) continue;
 		if (index >= 0) {
 			const current = next[index];
 			next = next.map((item, i) =>
@@ -343,7 +360,11 @@ function attachFileChanges(items: TimelineItem[], changes: FileChange[]): Timeli
 		}
 	}
 
-	if (withoutToolCall.length > 0) {
+	// Prepend windows pass skipWithoutToolCall: these changes have no owning
+	// card anywhere, so they live at the tail end of the timeline — attached
+	// once, when the latest window is built. Rendering them in an earlier
+	// window would strand them mid-conversation.
+	if (withoutToolCall.length > 0 && !options?.skipWithoutToolCall) {
 		const existing = next.find((item) => item.id === "__file_changes");
 		if (existing) {
 			next = next.map((item) =>
@@ -440,6 +461,102 @@ export default function AgentView({
 	const activeAssistantRef = useRef<string | null>(null);
 	const seenIdsRef = useRef<Set<string>>(new Set());
 	const scrollRef = useRef<HTMLDivElement>(null);
+	// History pagination state for the currently displayed conversation:
+	// `start` is the absolute projection-array index of the oldest loaded
+	// message (0 = everything loaded), `token` pins the session structure
+	// (compaction/rewind reshape detection). Cached per workspace alongside
+	// the items themselves.
+	const pageStateRef = useRef<{ start: number; token: string }>({ start: 0, token: "" });
+	const pageStateByWs = useRef<Map<string, { start: number; token: string }>>(new Map());
+	const [hasMoreHistory, setHasMoreHistory] = useState(false);
+	const [loadingEarlier, setLoadingEarlier] = useState(false);
+	const pendingScrollAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
+
+	// Build the timeline from a get_messages response window and adopt the
+	// pagination metadata it carries. Shared by both history-load paths and
+	// the structural-reset branch of loadEarlierHistory.
+	const adoptHistoryWindow = useCallback(async (data: Record<string, unknown> | undefined, inflightKey: string): Promise<TimelineItem[]> => {
+		const messages = (data?.messages as Array<Record<string, unknown>> | undefined) ?? [];
+		const start = typeof data?.start === "number" ? data.start : 0;
+		const token = typeof data?.structureToken === "string" ? data.structureToken : "";
+		let history = buildTimelineFromMessages(messages, tRef.current, start);
+		const historicalChanges = await loadHistoricalFileChanges(stateRef.current?.threadId);
+		if (historicalChanges.length > 0) history = attachFileChanges(history, historicalChanges, { deferUnmatched: start > 0 });
+		// Mid-turn load: persisted history has no trace of an in-flight
+		// message, so append a streaming placeholder when the agent is still
+		// running — chunks adopt it, turn-end finalizes it.
+		if (stateRef.current?.isStreaming && !history.some((it) => it.streaming)) {
+			history = [...history, { id: inflightKey, role: "assistant" as const, title: tRef.current("common.pizza"), text: "", status: "STREAMING", streaming: true, timestamp: Date.now() }];
+			activeAssistantRef.current = inflightKey;
+		}
+		pageStateRef.current = { start, token };
+		setHasMoreHistory(start > 0);
+		return history;
+	}, []);
+
+	// Load the next earlier page of history and prepend it, keeping the
+	// scroll position anchored on the message the user was reading.
+	const loadEarlierHistory = useCallback(async () => {
+		const ws = workspace ?? "";
+		const { start, token } = pageStateRef.current;
+		if (start <= 0 || loadingEarlier) return;
+		const generation = historyGenerationRef.current;
+		setLoadingEarlier(true);
+		const el = scrollRef.current;
+		if (el) pendingScrollAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+		const cancelAnchor = () => { pendingScrollAnchorRef.current = null; };
+		try {
+			const r = await sendCommandAwait({ type: "get_messages", before: start, limit: HISTORY_PAGE_SIZE, structureToken: token }, 30000);
+			if (generation !== historyGenerationRef.current) { cancelAnchor(); return; }
+			const data = (r as unknown as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
+			if (data?.reset === true) {
+				// Compaction/rewind reshaped the projection since the first page
+				// was loaded — absolute indexes no longer line up. Replace the
+				// whole timeline with the fresh tail window instead of stitching
+				// misaligned pages together.
+				const history = await adoptHistoryWindow(data, `inflight-${ws}`);
+				if (generation !== historyGenerationRef.current) return;
+				cancelAnchor();
+				pinnedToBottomRef.current = true;
+				setItems(history);
+				return;
+			}
+			const messages = (data?.messages as Array<Record<string, unknown>> | undefined) ?? [];
+			const newStart = typeof data?.start === "number" ? data.start : 0;
+			if (messages.length === 0) {
+				pageStateRef.current = { start: 0, token };
+				setHasMoreHistory(false);
+				cancelAnchor();
+				return;
+			}
+			let window_ = buildTimelineFromMessages(messages, tRef.current, newStart);
+			const historicalChanges = await loadHistoricalFileChanges(stateRef.current?.threadId);
+			if (generation !== historyGenerationRef.current) { cancelAnchor(); return; }
+			// Always defer unmatched in prepend windows: a change whose card
+			// lives in the already-loaded tail must not synthesize a duplicate
+			// orphan card up here. (Genuinely orphaned changes only render when
+			// the full history fits in the tail window — acceptable trade-off.)
+			if (historicalChanges.length > 0) window_ = attachFileChanges(window_, historicalChanges, { deferUnmatched: true, skipWithoutToolCall: true });
+			setItems((current) => mergeWindowBoundary(window_, current));
+			pageStateRef.current = { start: newStart, token };
+			setHasMoreHistory(newStart > 0);
+		} catch {
+			cancelAnchor();
+		} finally {
+			setLoadingEarlier(false);
+		}
+	}, [workspace, loadingEarlier, adoptHistoryWindow]);
+
+	// Restore the scroll anchor after a prepended page renders: the user
+	// should see the same message in the same spot, not get jumped around.
+	useLayoutEffect(() => {
+		const anchor = pendingScrollAnchorRef.current;
+		if (!anchor) return;
+		pendingScrollAnchorRef.current = null;
+		const el = scrollRef.current;
+		if (el) el.scrollTop = el.scrollHeight - anchor.prevHeight + anchor.prevTop;
+	}, [items]);
+
 	// Track whether the user is pinned to the bottom of the scroll area.
 	// Auto-scroll (on new items / streaming) only fires when the user is
 	// already at the bottom — if they've scrolled up to read earlier content,
@@ -515,6 +632,7 @@ export default function AgentView({
 		// Clear the per-workspace cache so a later workspace switch doesn't
 		// restore the stale (pre-switch) conversation.
 		itemsByWs.current.delete(ws);
+		pageStateByWs.current.delete(ws);
 		seenIdsByWs.current.delete(ws);
 		activeAssistantByWs.current.delete(ws);
 		queuedMsgsByWs.current.delete(ws);
@@ -531,23 +649,11 @@ export default function AgentView({
 		const isCurrent = () => generation === historyGenerationRef.current;
 		(async () => {
 			try {
-				const r = await sendCommandAwait({ type: "get_messages" }, 30000);
+				const r = await sendCommandAwait({ type: "get_messages", limit: HISTORY_PAGE_SIZE }, 30000);
 				if (!isCurrent()) return;
 				const data = (r as unknown as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
-				const messages = (data?.messages as Array<Record<string, unknown>> | undefined) ?? [];
-				let history = buildTimelineFromMessages(messages, tRef.current);
-				const historicalChanges = await loadHistoricalFileChanges(stateRef.current?.threadId);
+				const history = await adoptHistoryWindow(data, `inflight-${ws}`);
 				if (!isCurrent()) return;
-				if (historicalChanges.length > 0) history = attachFileChanges(history, historicalChanges);
-				// Mid-turn reload (session jump/fork/scheduled completion):
-				// persisted history has no trace of an in-flight message, so
-				// append a streaming placeholder when the agent is still
-				// running — chunks adopt it, turn-end finalizes it.
-				if (stateRef.current?.isStreaming && !history.some((it) => it.streaming)) {
-					const id = `inflight-${ws}`;
-					history = [...history, { id, role: "assistant", title: tRef.current("common.pizza"), text: "", status: "STREAMING", streaming: true, timestamp: Date.now() }];
-					activeAssistantRef.current = id;
-				}
 				setItems(history);
 				void refreshQueued();
 				onRefreshState?.();
@@ -557,7 +663,7 @@ export default function AgentView({
 				if (isCurrent()) setLoadingHistory(false);
 			}
 		})();
-	}, [workspace, onRefreshState, refreshQueued]);
+	}, [workspace, onRefreshState, refreshQueued, adoptHistoryWindow]);
 
 	// Save/restore conversation on workspace switch.
 	useEffect(() => {
@@ -570,11 +676,14 @@ export default function AgentView({
 			// Save current conversation under the old workspace.
 			if (prevWs) {
 				itemsByWs.current.set(prevWs, itemsRef.current);
+				pageStateByWs.current.set(prevWs, pageStateRef.current);
 				seenIdsByWs.current.set(prevWs, seenIdsRef.current);
 				activeAssistantByWs.current.set(prevWs, activeAssistantRef.current);
 				queuedMsgsByWs.current.set(prevWs, queuedMsgsRef.current);
 			}
 			// Restore conversation for the new workspace.
+			pageStateRef.current = pageStateByWs.current.get(newWs) ?? { start: 0, token: "" };
+			setHasMoreHistory(pageStateRef.current.start > 0);
 			setItems(itemsByWs.current.get(newWs) ?? []);
 			seenIdsRef.current = seenIdsByWs.current.get(newWs) ?? new Set();
 			activeAssistantRef.current = activeAssistantByWs.current.get(newWs) ?? null;
@@ -605,24 +714,11 @@ export default function AgentView({
 		let cancelled = false;
 		(async () => {
 			try {
-				const r = await sendCommandAwait({ type: "get_messages" }, 30000);
+				const r = await sendCommandAwait({ type: "get_messages", limit: HISTORY_PAGE_SIZE }, 30000);
 				if (cancelled || generation !== historyGenerationRef.current) return;
 				const data = (r as unknown as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
-				const messages = (data?.messages as Array<Record<string, unknown>> | undefined) ?? [];
-				let history = buildTimelineFromMessages(messages, tRef.current);
-				const historicalChanges = await loadHistoricalFileChanges(stateRef.current?.threadId);
+				const history = await adoptHistoryWindow(data, `inflight-${workspace}`);
 				if (cancelled || generation !== historyGenerationRef.current) return;
-				if (historicalChanges.length > 0) history = attachFileChanges(history, historicalChanges);
-				// The agent may be mid-turn while we load history (first visit
-				// to a running workspace, or webview reload). Persisted history
-				// has no trace of the in-flight message — append a streaming
-				// placeholder so the spinner shows up right away; incoming
-				// chunks adopt it and turn-end finalizes it (see handleEvent).
-				if (stateRef.current?.isStreaming && !history.some((it) => it.streaming)) {
-					const id = `inflight-${workspace}`;
-					history = [...history, { id, role: "assistant", title: tRef.current("common.pizza"), text: "", status: "STREAMING", streaming: true, timestamp: Date.now() }];
-					activeAssistantRef.current = id;
-				}
 				if (!cancelled && history.length > 0) {
 					setItems(history);
 				}
@@ -1664,6 +1760,23 @@ export default function AgentView({
 						)}
 					</div>
 				) : (
+				<>
+				{hasMoreHistory && (
+					<div className="chat-column flex justify-center pb-1 pt-2">
+						<button
+							type="button"
+							disabled={loadingEarlier}
+							onClick={() => { void loadEarlierHistory(); }}
+							className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							{loadingEarlier ? (
+								<><Spinner />{t("conversation.loadingEarlier")}</>
+							) : (
+								<><ArrowUp className="h-3 w-3" />{t("conversation.loadEarlier")}</>
+							)}
+						</button>
+					</div>
+				)}
 				<Conversation
 					items={items}
 					interactions={interactions.records}
@@ -1675,6 +1788,7 @@ export default function AgentView({
 					activeMatchId={activeMatchId}
 					workspace={workspace}
 				/>
+				</>
 				)}
 			</div>
 			{error && (

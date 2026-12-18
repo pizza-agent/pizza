@@ -359,8 +359,13 @@ export type RpcCommand =
 	| { id?: string; type: "get_fork_messages" }
 	| { id?: string; type: "get_last_assistant_text" }
 
-	// Messages
-	| { id?: string; type: "get_messages" }
+	// Messages. Pagination: `limit` returns only the tail window of the
+	// projection's message array; `before` (an absolute index from a prior
+	// response's `start`) pages backwards. `structureToken` pins the window
+	// to the array structure the client originally loaded — when a
+	// compaction/rewind has reshaped the projection since, the response
+	// carries `reset: true` and the latest window instead of a misaligned page.
+	| { id?: string; type: "get_messages"; before?: number; limit?: number; structureToken?: string }
 
 	// Commands (available for invocation via prompt)
 	| { id?: string; type: "get_commands" }
@@ -827,7 +832,17 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "get_last_assistant_text"; success: true; data: { text: string | null } }
 
 	// Messages
-	| { id?: string; type: "response"; command: "get_messages"; success: true; data: { messages: unknown[] } }
+	| { id?: string; type: "response"; command: "get_messages"; success: true; data: {
+		messages: unknown[];
+		/** Total messages in the projection array (window-independent). */
+		total: number;
+		/** Absolute index of messages[0] within the projection array. */
+		start: number;
+		/** Structure fingerprint — pin it in follow-up requests to detect compaction/rewind drift. */
+		structureToken: string;
+		/** True when the structure drifted since the client's pinned token: messages are the latest window, not the requested page. */
+		reset?: boolean;
+	} }
 
 	// Commands
 	| { id?: string; type: "response"; command: "get_commands"; success: true; data: { commands: RpcSlashCommand[] } }
