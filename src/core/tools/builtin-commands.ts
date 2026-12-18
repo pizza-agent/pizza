@@ -966,6 +966,7 @@ export function getBuiltinCommandHelp(command: string): string | undefined {
 				"                       a delivery ack immediately; the target agent's reply arrives later as an",
 				"                       incoming <message from=\"agent:<id>\" relay=\"auto\"> turn. Do not resend.",
 				"  list                 Show known workspaces you can tell to (name, cwd, health, last active).",
+				"  status               Show the delegation ledger — your inflight/replied/failed tells.",
 				"",
 				"Parameters:",
 				"  to                 Destination workspace: a project path (cwd) or workspace name (last path component).",

@@ -778,6 +778,27 @@ function nextMessageId(): string {
 		return { type: "tell_result", id: request.id, ok: true, delivered: true, messageId };
 	}
 
+	// ── delegation ledger ────────────────────────────────────────────────
+	// The gateway is the only component that sees BOTH halves of the tell
+	// protocol (delivery + auto-relay), so it alone can answer "which
+	// delegations are in flight". Bounded FIFO — this is a status view, not
+	// an audit log.
+	type TellState = import("./protocol.js").GatewayTellState;
+	const tellLedger = new Map<string, TellState>();
+	const TELL_LEDGER_MAX = 200;
+	function ledgerPut(rec: TellState): void {
+		if (!tellLedger.has(rec.messageId) && tellLedger.size >= TELL_LEDGER_MAX) {
+			const oldest = tellLedger.keys().next().value;
+			if (oldest !== undefined) tellLedger.delete(oldest);
+		}
+		tellLedger.set(rec.messageId, rec);
+	}
+	function ledgerUpdate(messageId: string, state: TellState["state"], error?: string): void {
+		const rec = tellLedger.get(messageId);
+		if (!rec) return;
+		ledgerPut({ ...rec, state, updatedAt: Date.now(), ...(error ? { error } : {}) });
+	}
+
 	/**
 	 * Deliver one tell to `entry`: wait out a busy agent, prompt (or queue as a
 	 * follow-up), then release the turn slot when the turn settles. Returns an
@@ -794,7 +815,23 @@ function nextMessageId(): string {
 		messageId: string,
 		startedAt: number,
 	): Promise<string | null> {
+		// Synthesized relay tells (relay: true) are the SECOND half of someone
+		// else's delegation — tracking them would double-count; the original
+		// tell's own record transitions to "replied" when this one is sent.
+		const track = !request.relay;
+		if (track) {
+			ledgerPut({
+				messageId,
+				...(request.from ? { from: `${request.from.kind}:${request.from.id}` } : {}),
+				to: cwd,
+				preview: request.message.slice(0, 120),
+				state: "delivering",
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+			});
+		}
 		const fail = (error: string): string => {
+			ledgerUpdate(messageId, "failed", error);
 			broadcastEvent(cwd, {
 				type: "TELL_DELIVERY_FAILED",
 				payload: { messageId, error },
@@ -854,6 +891,7 @@ function nextMessageId(): string {
 			releaseTurnSlot(entry);
 			try {
 				await entry.client.followUp(delivered);
+				ledgerUpdate(messageId, "queued");
 				emitter.emit("tell", cwd, true, Date.now() - startedAt);
 				return null;
 			} catch (followUpError) {
@@ -861,6 +899,8 @@ function nextMessageId(): string {
 				return fail(`tell to ${cwd} was not accepted: ${m}; follow-up queue also refused: ${fm}`);
 			}
 		}
+
+		ledgerUpdate(messageId, "delivered");
 
 		// Relay the reply: once the told turn settles, capture the final
 		// assistant text and deliver it back to the sender as an inbound message.
@@ -902,13 +942,16 @@ function nextMessageId(): string {
 				message: reply,
 				from: { kind: "agent", id: entry.cwd },
 				relay: true,
-			}).catch(() => {});
+			})
+				.then(() => ledgerUpdate(messageId, "replied"))
+				.catch(() => {});
 		}).catch(() => {
 			stopWatching();
 			// The settle watcher timed out (or errored) — the told agent never
 			// produced a settle signal within the relay window. Tell the sender
 			// instead of black-holing; the agent may still finish later, but the
 			// sender must not wait forever in silence.
+			ledgerUpdate(messageId, "reply_timeout");
 			void handleTell({
 				type: "tell",
 				id: `relay_timeout_${request.id}_${messageId}`,
@@ -1254,6 +1297,7 @@ function nextMessageId(): string {
 				const now = Date.now();
 				write({
 					type: "status_result",
+					...((parsed as { id?: unknown }).id !== undefined ? { id: (parsed as { id?: string }).id } : {}),
 					pid: process.pid,
 					uptime: now - startTime,
 					channels: subscribers.size,
@@ -1264,6 +1308,9 @@ function nextMessageId(): string {
 						queueLength: e.queue.length,
 						lastActivityMs: now - e.lastActivity,
 					})),
+					tells: Array.from(tellLedger.values())
+						.sort((a, b) => b.updatedAt - a.updatedAt)
+						.slice(0, 50),
 				});
 				return;
 			}

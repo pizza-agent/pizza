@@ -430,3 +430,127 @@ describe("gateway server", () => {
 
 	});
 });
+
+describe("gateway delegation ledger", () => {
+	let server: GatewayServer | undefined;
+	const sockets: string[] = [];
+
+	afterEach(async () => {
+		if (server) {
+			await server.stop().catch(() => {});
+			server = undefined;
+		}
+		for (const sock of sockets) {
+			rmSync(sock, { recursive: true, force: true });
+		}
+		sockets.length = 0;
+	});
+
+	it("tracks a tell through delivered → replied in the status response", async () => {
+		const socketPath = uniqueSocketPath();
+		sockets.push(socketPath);
+		const projectDir = mkdtempSync(join(tmpdir(), "pizza-ledger-target-"));
+		const senderDir = mkdtempSync(join(tmpdir(), "pizza-ledger-sender-"));
+
+		const fakeAgent = (): AgentConnection => ({
+			async start() {},
+			async stop() {},
+			onEvent: () => () => {},
+			onExit: () => () => {},
+			async sendCommand(command: RpcCommand): Promise<RpcResponse> {
+				return { id: (command as { id: string }).id, type: "response", command: (command as { type: string }).type, success: true } as unknown as RpcResponse;
+			},
+			async prompt() {},
+			async followUp() {},
+			async waitForIdle() {},
+			async getLastAssistantText() { return "the answer"; },
+		});
+
+		server = createGatewayServer({
+			socketPath,
+			agentDir: "/tmp/nonexistent-agent",
+			agentIdleTimeout: 0,
+			agentHealthCheckInterval: 0,
+			schedulerGuardInterval: 0,
+			createAgent: () => fakeAgent(),
+		});
+		await server.start();
+
+		const ack = JSON.parse(await sendAndWait(socketPath, {
+			type: "tell",
+			id: "ledger-t1",
+			to: projectDir,
+			message: "summarize the repo for me",
+			from: { kind: "agent", id: senderDir },
+		}));
+		expect(ack.type).toBe("tell_result");
+		expect(ack.delivered).toBe(true);
+		const messageId = ack.messageId as string;
+		expect(messageId).toMatch(/^m_/);
+
+		// The relay runs in the background — poll status until the record flips.
+		let record: Record<string, unknown> | undefined;
+		const deadline = Date.now() + 5000;
+		while (Date.now() < deadline) {
+			const status = JSON.parse(await sendAndWait(socketPath, { type: "status", id: "s" }));
+			record = (status.tells ?? []).find((t: { messageId?: string }) => t.messageId === messageId);
+			if (record?.state === "replied") break;
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		expect(record).toBeDefined();
+		expect(record!.state).toBe("replied");
+		expect(String(record!.to)).toContain("pizza-ledger-target");
+		expect(record!.from).toBe(`agent:${senderDir}`);
+		expect(record!.preview).toBe("summarize the repo for me");
+		expect(typeof record!.createdAt).toBe("number");
+	});
+
+	it("does not double-count synthesized relay tells", async () => {
+		const socketPath = uniqueSocketPath();
+		sockets.push(socketPath);
+		const projectDir = mkdtempSync(join(tmpdir(), "pizza-ledger-target-"));
+		const senderDir = mkdtempSync(join(tmpdir(), "pizza-ledger-sender-"));
+
+		const fakeAgent = (): AgentConnection => ({
+			async start() {},
+			async stop() {},
+			onEvent: () => () => {},
+			onExit: () => () => {},
+			async sendCommand(command: RpcCommand): Promise<RpcResponse> {
+				return { id: (command as { id: string }).id, type: "response", command: (command as { type: string }).type, success: true } as unknown as RpcResponse;
+			},
+			async prompt() {},
+			async followUp() {},
+			async waitForIdle() {},
+			async getLastAssistantText() { return "ok"; },
+		});
+
+		server = createGatewayServer({
+			socketPath,
+			agentDir: "/tmp/nonexistent-agent",
+			agentIdleTimeout: 0,
+			agentHealthCheckInterval: 0,
+			schedulerGuardInterval: 0,
+			createAgent: () => fakeAgent(),
+		});
+		await server.start();
+
+		const ack = JSON.parse(await sendAndWait(socketPath, {
+			type: "tell",
+			id: "ledger-t2",
+			to: projectDir,
+			message: "hello",
+			from: { kind: "agent", id: senderDir },
+		}));
+		const messageId = ack.messageId as string;
+
+		// Wait for the relay to round-trip, then count records: exactly ONE per
+		// user tell — the synthesized relay tell must not appear in the ledger.
+		await new Promise((r) => setTimeout(r, 1000));
+		const status = JSON.parse(await sendAndWait(socketPath, { type: "status", id: "s" }));
+		const mine = (status.tells ?? []).filter((t: { messageId?: string }) => t.messageId === messageId);
+		expect(mine).toHaveLength(1);
+		const relayRecords = (status.tells ?? []).filter((t: { to?: string }) => t.to === senderDir);
+		expect(relayRecords).toHaveLength(0);
+	});
+});

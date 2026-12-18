@@ -119,6 +119,8 @@ export interface GatewayPingRequest extends GatewayMessageBase {
 /** `status` — ask the gateway for pool info (workspaces, busy state, uptime). */
 export interface GatewayStatusRequest extends GatewayMessageBase {
 	type: "status";
+	/** Correlation id echoed back in the matching {@link GatewayStatusResult}. */
+	id?: string;
 }
 
 /** `shutdown` — ask the gateway to gracefully stop all agents and exit. */
@@ -167,9 +169,36 @@ export interface GatewayPong extends GatewayMessageBase {
 	type: "pong";
 }
 
+/** One tracked delegation in the gateway's tell ledger. The gateway sees
+ *  both halves of the protocol (delivery + auto-relay), so it is the only
+ *  component that can answer "which delegations are still in flight". */
+export interface GatewayTellState {
+	/** Correlation id from the delivery ack. */
+	messageId: string;
+	/** Serialized sender provenance (e.g. "agent:/a/b/web"), when known. */
+	from?: string;
+	/** Destination workspace cwd. */
+	to: string;
+	/** First ~120 chars of the delegated message, for list rendering. */
+	preview: string;
+	/**
+	 * delivered  — the target agent accepted the prompt (in flight)
+	 * queued     — handed to the target's follow-up queue behind a foreign turn
+	 * failed     — never accepted (spawn/serialization failure)
+	 * replied    — the auto-relayed reply was delivered back to the sender
+	 * reply_timeout — the target never settled within the relay window
+	 */
+	state: "delivering" | "delivered" | "queued" | "failed" | "replied" | "reply_timeout";
+	error?: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
 /** Reply to {@link GatewayStatusRequest}: pool info. */
 export interface GatewayStatusResult extends GatewayMessageBase {
 	type: "status_result";
+	/** Echoed correlation id when the request carried one. */
+	id?: string;
 	/** Owning process, used by desktop supervision to detect displacement. */
 	pid?: number;
 	/** Gateway process uptime in ms. */
@@ -185,6 +214,8 @@ export interface GatewayStatusResult extends GatewayMessageBase {
 		queueLength: number;
 		lastActivityMs: number;
 	}>;
+	/** Recent delegations (newest first, bounded) — the inflight ledger. */
+	tells?: GatewayTellState[];
 }
 
 /** Reply to {@link GatewayShutdownRequest}: confirms shutdown initiated. */
