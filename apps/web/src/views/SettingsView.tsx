@@ -38,13 +38,15 @@ import {
 	type ProviderInfo,
 	getAvailableModels,
 	testModel,
+	scanDoctor,
+	cleanDoctor,
 } from "@/lib/transport";
 import type { ModelInfo, ModelTestResult } from "@/lib/types";
 import type { RpcSessionState } from "@/lib/types";
 import { appUpdateProgressLabel, startAppUpdate, useAppUpdate } from "@/lib/app-update";
 import { PluginsContent } from "@/views/PluginsView";
 import { PetSettingsPage } from "@/components/PetSettingsPage";
-import { Key, Trash2, Eye, EyeOff, Plus, ArrowLeft, ArrowRight, ChevronRight, ChevronDown, Download, Github, Globe, Info, SlidersHorizontal, Clock, Puzzle, Search, PawPrint } from "lucide-react";
+import { Key, Trash2, Eye, EyeOff, Plus, ArrowLeft, ArrowRight, ChevronRight, ChevronDown, Download, Github, Globe, Info, SlidersHorizontal, Clock, Puzzle, Search, PawPrint, HardDrive } from "lucide-react";
 import { setTheme, useThemeId, refreshCustomThemes, type CustomTheme } from "@/lib/theme";
 import {
 	SUPPORTED_LANGUAGES,
@@ -350,6 +352,144 @@ function SchedulerPage() {
 					className="h-8 w-24 rounded-lg border border-border bg-bg px-2 text-sm text-fg outline-none focus:border-muted"
 				/>
 			</SettingsRow>
+		</SettingsSection>
+	);
+}
+
+
+function storageBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes}B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+	if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+	return `${(bytes / 1024 / 1024 / 1024).toFixed(2)}GB`;
+}
+
+function StoragePage() {
+	const { t } = useTranslation();
+	const [scan, setScan] = useState<import("@/lib/transport").DoctorScanResult | null>(null);
+	const [loading, setLoading] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const [cleaning, setCleaning] = useState(false);
+	const [armClean, setArmClean] = useState(false);
+	const [cleanedCount, setCleanedCount] = useState<number | null>(null);
+
+	const refresh = useCallback(async () => {
+		setLoading(true);
+		setError(null);
+		try {
+			setScan(await scanDoctor());
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setLoading(false);
+		}
+	}, []);
+
+	useEffect(() => {
+		void refresh();
+	}, [refresh]);
+
+	const handleClean = async () => {
+		if (!armClean) {
+			setArmClean(true);
+			return;
+		}
+		setArmClean(false);
+		setCleaning(true);
+		setError(null);
+		try {
+			const removed = await cleanDoctor();
+			setCleanedCount(removed);
+			await refresh();
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setCleaning(false);
+		}
+	};
+
+	return (
+		<SettingsSection title={t("settings.storage.title")} description={t("settings.storage.subtitle")}>
+			{error && (
+				<div className="mb-3 rounded-md border border-danger/30 bg-danger/5 px-2 py-1.5 text-[11px] text-danger">
+					{error}
+				</div>
+			)}
+			<SettingsRow title={t("settings.storage.scan")} description={scan ? scan.pizzaHome : undefined}>
+				<div className="flex items-center gap-2">
+					<button
+						type="button"
+						onClick={() => void refresh()}
+						disabled={loading}
+						className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-bg px-3 text-xs text-fg transition-colors hover:bg-surface-2 disabled:opacity-40"
+					>
+						{loading ? t("settings.storage.scanning") : t("settings.storage.rescan")}
+					</button>
+					{scan && scan.cleanableBytes > 0 && (
+						<button
+							type="button"
+							onClick={() => void handleClean()}
+							disabled={cleaning || loading}
+							className={armClean
+								? "flex h-8 items-center gap-1.5 rounded-lg border border-danger/40 bg-danger/15 px-3 text-xs text-danger transition-colors disabled:opacity-40"
+								: "flex h-8 items-center gap-1.5 rounded-lg border border-border bg-bg px-3 text-xs text-fg transition-colors hover:bg-surface-2 disabled:opacity-40"}
+						>
+							{cleaning
+								? t("settings.storage.cleaning")
+								: armClean
+									? t("settings.storage.cleanConfirm")
+									: t("settings.storage.clean", { size: storageBytes(scan.cleanableBytes) })}
+						</button>
+					)}
+				</div>
+			</SettingsRow>
+
+			{cleanedCount !== null && (
+				<div className="mb-3 rounded-md border border-success/30 bg-success/5 px-2 py-1.5 text-[11px] text-success">
+					{t("settings.storage.cleaned", { count: cleanedCount })}
+				</div>
+			)}
+
+			{loading && !scan ? (
+				<div className="px-2 py-3 text-xs text-muted">{t("settings.storage.scanning")}</div>
+			) : scan && scan.categories.length === 0 ? (
+				<div className="px-2 py-3 text-xs text-muted">{t("settings.storage.empty")}</div>
+			) : scan ? (
+				<div className="mt-2 space-y-1">
+					{scan.categories.map((cat) => (
+						<div key={cat.category} className="rounded-lg border border-border bg-surface-2/50 px-3 py-2">
+							<div className="flex items-center gap-2">
+								<span className="text-xs font-medium text-fg">
+									{t(`settings.storage.categories.${cat.category}`, { defaultValue: cat.category })}
+								</span>
+								<span className="text-[10px] text-muted">
+									{t("settings.storage.itemCount", { count: cat.count })}
+								</span>
+								<span className={cat.cleanable
+									? "rounded-full bg-success/15 px-1.5 py-0.5 text-[10px] text-success"
+									: "rounded-full bg-surface px-1.5 py-0.5 text-[10px] text-muted"}>
+									{cat.cleanable ? t("settings.storage.cleanable") : t("settings.storage.reportOnly")}
+								</span>
+								<span className="ml-auto font-mono text-xs text-fg">{storageBytes(cat.bytes)}</span>
+							</div>
+							<div className="mt-1 text-[10px] text-muted">{cat.note}</div>
+							{cat.samples.length > 0 && (
+								<details className="mt-1">
+									<summary className="cursor-pointer text-[10px] text-muted/80 hover:text-fg">
+										{t("settings.storage.examples")}
+									</summary>
+									<ul className="mt-0.5 space-y-0.5 pl-3 font-mono text-[10px] text-muted">
+										{cat.samples.map((p) => <li key={p} className="truncate">{p}</li>)}
+									</ul>
+								</details>
+							)}
+						</div>
+					))}
+					<div className="pt-1 text-right text-[11px] text-muted">
+						{t("settings.storage.total", { size: storageBytes(scan.totalBytes) })}
+					</div>
+				</div>
+			) : null}
 		</SettingsSection>
 	);
 }
@@ -1465,10 +1605,10 @@ function ExtensionMenuPage({ menu, onAction }: { menu: ExtensionMenuWire; onActi
 	);
 }
 
-type SettingsPageId = "general" | "pet" | "scheduler" | "about" | "provider" | "plugins";
+type SettingsPageId = "general" | "pet" | "scheduler" | "about" | "provider" | "plugins" | "storage";
 /** Static pages plus extension-contributed pages addressed as `ext:<menuId>`. */
 type SettingsPage = SettingsPageId | `ext:${string}`;
-const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["general", "pet", "scheduler", "about", "provider", "plugins"];
+const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["general", "pet", "scheduler", "about", "provider", "plugins", "storage"];
 const EXT_PAGE_PREFIX = "ext:";
 
 export default function SettingsView({
@@ -1556,6 +1696,7 @@ export default function SettingsView({
 				{ id: "general", icon: SlidersHorizontal, label: t("settings.nav.general") },
 				{ id: "pet", icon: PawPrint, label: t("settings.nav.pet") },
 				{ id: "scheduler", icon: Clock, label: t("settings.nav.scheduler") },
+				{ id: "storage", icon: HardDrive, label: t("settings.nav.storage") },
 				{ id: "about", icon: Info, label: t("settings.about.title") },
 			],
 		},
@@ -1591,6 +1732,7 @@ export default function SettingsView({
 		page === "general" ? t("settings.nav.general")
 		: page === "pet" ? t("settings.nav.pet")
 		: page === "scheduler" ? t("settings.nav.scheduler")
+		: page === "storage" ? t("settings.nav.storage")
 		: page === "about" ? t("settings.about.title")
 		: page === "plugins" ? t("layout.plugins")
 		: page === "provider" ? t("settings.tabs.provider")
@@ -1710,6 +1852,7 @@ export default function SettingsView({
 
 						{page === "general" && <GeneralPage />}
 						{page === "scheduler" && <SchedulerPage />}
+						{page === "storage" && <StoragePage />}
 						{page === "about" && <AboutPage />}
 						{page === "provider" && isRemoteWorkspace ? (
 							<Card>

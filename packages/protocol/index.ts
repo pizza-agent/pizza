@@ -229,6 +229,24 @@ export interface ScheduledTaskSummary extends ScheduledTask {
 	nextRunAt: number | null;
 }
 
+/** Category-aggregated doctor scan result for the settings storage panel. */
+export interface DoctorScanCategory {
+	category: string;
+	count: number;
+	bytes: number;
+	cleanable: boolean;
+	note: string;
+	/** Up to 5 example paths. */
+	samples: string[];
+}
+
+export interface DoctorScanResult {
+	pizzaHome: string;
+	categories: DoctorScanCategory[];
+	totalBytes: number;
+	cleanableBytes: number;
+}
+
 /** One record in runs.jsonl — appended on every fire. */
 export interface ScheduledTaskRun {
 	taskId: string;
@@ -421,6 +439,8 @@ export type RpcCommand =
 	| { id?: string; type: "schedule_delete"; taskId: string; scope: "main" | "workspace"; workspaceId?: string }
 	| { id?: string; type: "schedule_run_now"; taskId: string; scope: "main" | "workspace"; workspaceId?: string }
 	| { id?: string; type: "schedule_reload"; scope?: "main" | "workspace"; workspaceId?: string }
+	| { id?: string; type: "doctor_scan" }
+	| { id?: string; type: "doctor_clean" }
 	| { id?: string; type: "schedule_history"; taskId: string; scope: "main" | "workspace"; workspaceId?: string; limit?: number }
 
 	| { id?: string; type: "browser_get_state" }
@@ -897,6 +917,8 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "schedule_delete"; success: true; data: { ok: true; taskId: string } }
 	| { id?: string; type: "response"; command: "schedule_run_now"; success: true; data: { fired: true; taskId: string; at: number } }
 	| { id?: string; type: "response"; command: "schedule_reload"; success: true; data: { reloaded: number } }
+	| { id?: string; type: "response"; command: "doctor_scan"; success: true; data: DoctorScanResult }
+	| { id?: string; type: "response"; command: "doctor_clean"; success: true; data: { removed: number } }
 	| { id?: string; type: "response"; command: "schedule_history"; success: true; data: { runs: ScheduledTaskRun[] } }
 
 	// Error response (any command can fail)
