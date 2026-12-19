@@ -412,7 +412,11 @@
 		"policy_preempt": "Preempt",
 		"sessionTargetShort": "Session",
 		"concurrencyShort": "Concurrency",
-		"timeoutShort": "Timeout (m)"
+		"timeoutShort": "Timeout (m)",
+		"failedBadge": "failed",
+		"lastRunFailedAt": "Last run failed {{time}}",
+		"failureDotHint": "A scheduled task's last run failed — open to inspect",
+		"lastRunFailedHint": "failed"
 	},
 	"search": {
 		"placeholder": "Find in conversation…",

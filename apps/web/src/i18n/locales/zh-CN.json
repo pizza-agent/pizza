@@ -413,7 +413,11 @@
 		"policy_preempt": "抢占 (Preempt)",
 		"sessionTargetShort": "运行",
 		"concurrencyShort": "并发",
-		"timeoutShort": "超时 (m)"
+		"timeoutShort": "超时 (m)",
+		"failedBadge": "失败",
+		"lastRunFailedAt": "上次执行失败 {{time}}",
+		"failureDotHint": "有定时任务上次执行失败——点开查看",
+		"lastRunFailedHint": "失败"
 	},
 	"search": {
 		"placeholder": "在对话中查找…",
