@@ -468,7 +468,6 @@ export default function AgentView({
 	// the items themselves.
 	const pageStateRef = useRef<{ start: number; token: string }>({ start: 0, token: "" });
 	const pageStateByWs = useRef<Map<string, { start: number; token: string }>>(new Map());
-	const [hasMoreHistory, setHasMoreHistory] = useState(false);
 	const [loadingEarlier, setLoadingEarlier] = useState(false);
 	const pendingScrollAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
 
@@ -490,7 +489,6 @@ export default function AgentView({
 			activeAssistantRef.current = inflightKey;
 		}
 		pageStateRef.current = { start, token };
-		setHasMoreHistory(start > 0);
 		return history;
 	}, []);
 
@@ -525,7 +523,6 @@ export default function AgentView({
 			const newStart = typeof data?.start === "number" ? data.start : 0;
 			if (messages.length === 0) {
 				pageStateRef.current = { start: 0, token };
-				setHasMoreHistory(false);
 				cancelAnchor();
 				return;
 			}
@@ -539,7 +536,6 @@ export default function AgentView({
 			if (historicalChanges.length > 0) window_ = attachFileChanges(window_, historicalChanges, { deferUnmatched: true, skipWithoutToolCall: true });
 			setItems((current) => mergeWindowBoundary(window_, current));
 			pageStateRef.current = { start: newStart, token };
-			setHasMoreHistory(newStart > 0);
 		} catch {
 			cancelAnchor();
 		} finally {
@@ -556,6 +552,13 @@ export default function AgentView({
 		const el = scrollRef.current;
 		if (el) el.scrollTop = el.scrollHeight - anchor.prevHeight + anchor.prevTop;
 	}, [items]);
+
+	// Mirror the loader into a ref so the scroll listener (registered once,
+	// empty deps) always invokes the current closure, and throttle auto-loads
+	// so a fast upward fling doesn't fire overlapping page requests.
+	const loadEarlierRef = useRef(() => {});
+	loadEarlierRef.current = () => { void loadEarlierHistory(); };
+	const lastAutoLoadAtRef = useRef(0);
 
 	// Track whether the user is pinned to the bottom of the scroll area.
 	// Auto-scroll (on new items / streaming) only fires when the user is
@@ -683,7 +686,6 @@ export default function AgentView({
 			}
 			// Restore conversation for the new workspace.
 			pageStateRef.current = pageStateByWs.current.get(newWs) ?? { start: 0, token: "" };
-			setHasMoreHistory(pageStateRef.current.start > 0);
 			setItems(itemsByWs.current.get(newWs) ?? []);
 			seenIdsRef.current = seenIdsByWs.current.get(newWs) ?? new Set();
 			activeAssistantRef.current = activeAssistantByWs.current.get(newWs) ?? null;
@@ -758,6 +760,18 @@ export default function AgentView({
 				// close to bottom (within 10px).
 				const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
 				pinnedToBottomRef.current = distanceFromBottom < 10;
+			}
+			// Infinite-scroll history: scrolling up near the top with earlier
+			// pages still unloaded fetches the previous window automatically.
+			// The scroll anchor then shifts scrollTop down by the prepended
+			// height, so this naturally re-arms instead of chain-firing.
+			const scrollingUp = el.scrollTop < lastScrollTopRef.current - 2;
+			if (scrollingUp && el.scrollTop < 200 && pageStateRef.current.start > 0) {
+				const now = Date.now();
+				if (now - lastAutoLoadAtRef.current > 300) {
+					lastAutoLoadAtRef.current = now;
+					loadEarlierRef.current();
+				}
 			}
 			lastScrollTopRef.current = el.scrollTop;
 		};
@@ -1761,20 +1775,11 @@ export default function AgentView({
 					</div>
 				) : (
 				<>
-				{hasMoreHistory && (
-					<div className="chat-column flex justify-center pb-1 pt-2">
-						<button
-							type="button"
-							disabled={loadingEarlier}
-							onClick={() => { void loadEarlierHistory(); }}
-							className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-accent"
-						>
-							{loadingEarlier ? (
-								<><Spinner />{t("conversation.loadingEarlier")}</>
-							) : (
-								<><ArrowUp className="h-3 w-3" />{t("conversation.loadEarlier")}</>
-							)}
-						</button>
+				{loadingEarlier && (
+					<div className="chat-column flex justify-center pb-1 pt-2" role="status">
+						<span className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] text-muted">
+							<Spinner />{t("conversation.loadingEarlier")}
+						</span>
 					</div>
 				)}
 				<Conversation
