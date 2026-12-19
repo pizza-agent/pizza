@@ -16,7 +16,8 @@ export type Mode =
 	| "gateway"
 	| "fs-rpc"
 	| "desktop-worker"
-	| "provider-provision-rpc";
+	| "provider-provision-rpc"
+	| "doctor";
 
 export interface Args {
 	provider?: string;
@@ -41,6 +42,8 @@ export interface Args {
 	/** Disable built-in skills (ignores settings.enabledBuiltinSkills / disabledBuiltinSkills). */
 	noBuiltinSkills?: boolean;
 	print?: boolean;
+	/** doctor mode: remove cleanable findings instead of just reporting. */
+	clean?: boolean;
 	export?: string;
 	noSkills?: boolean;
 	skills?: string[];
@@ -99,7 +102,8 @@ export function parseArgs(args: string[]): Args {
 				mode === "gateway" ||
 				mode === "fs-rpc" ||
 				mode === "desktop-worker" ||
-				mode === "provider-provision-rpc"
+				mode === "provider-provision-rpc" ||
+				mode === "doctor"
 			) {
 				result.mode = mode;
 			}
@@ -123,6 +127,8 @@ export function parseArgs(args: string[]): Args {
 			result.appendSystemPrompt.push(args[++i]);
 		} else if (arg === "--no-session") {
 			result.noSession = true;
+		} else if (arg === "--clean") {
+			result.clean = true;
 		} else if (arg === "--session-dir" && i + 1 < args.length) {
 			result.sessionDir = args[++i];
 		} else if (arg === "--models" && i + 1 < args.length) {
