@@ -131,7 +131,8 @@ type AppMode =
 	| "gateway"
 	| "fs-rpc"
 	| "desktop-worker"
-	| "provider-provision-rpc";
+	| "provider-provision-rpc"
+	| "doctor";
 
 function resolveAppMode(parsed: Args, stdinIsTTY: boolean): AppMode {
 	if (parsed.mode === "gui") {
@@ -152,6 +153,9 @@ function resolveAppMode(parsed: Args, stdinIsTTY: boolean): AppMode {
 	if (parsed.mode === "provider-provision-rpc") {
 		return "provider-provision-rpc";
 	}
+	if (parsed.mode === "doctor") {
+		return "doctor";
+	}
 	if (parsed.mode === "json") {
 		return "json";
 	}
@@ -163,7 +167,7 @@ function resolveAppMode(parsed: Args, stdinIsTTY: boolean): AppMode {
 
 function toPrintOutputMode(
 	appMode: AppMode,
-): Exclude<Mode, "rpc" | "gui" | "gateway" | "fs-rpc" | "desktop-worker" | "provider-provision-rpc"> {
+): Exclude<Mode, "rpc" | "gui" | "gateway" | "fs-rpc" | "desktop-worker" | "provider-provision-rpc" | "doctor"> {
 	return appMode === "json" ? "json" : "text";
 }
 
@@ -517,6 +521,26 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 
 	// ── Desktop worker mode ────────────────────────────────────────────────
+	// `pizza --mode doctor` scans the local data dir for storage rot and
+	// prints a report; --clean removes the categories that are safe by
+	// construction (rotated logs, zero-file debris, test pollution) — never
+	// backups or event data.
+	if (appMode === "doctor") {
+		const { scanPizzaHome, cleanFindings, formatReport, formatBytes } = await import("./core/doctor.js");
+		const report = scanPizzaHome();
+		console.log(formatReport(report));
+		if (parsed.clean && report.cleanableBytes >= 0) {
+			const { removed, skipped } = cleanFindings(report);
+			console.log("");
+			console.log(`--clean: removed ${removed.length} item(s)`);
+			for (const r of removed) console.log(`  removed ${r}`);
+			const skippedCleanable = skipped.filter((sk) => report.findings.some((f) => f.path === sk && f.cleanable));
+			for (const sk of skippedCleanable) console.log(`  skipped (failed re-validation) ${sk}`);
+			void formatBytes;
+		}
+		return;
+	}
+
 	// `pizza --mode desktop-worker` hosts the agent-desktop FFI in a pizza-owned
 	// process so `_desktop` commands run in-process instead of spawning the CLI.
 	// Spawned on demand by runDesktopViaWorker(); isolates vendor native code
