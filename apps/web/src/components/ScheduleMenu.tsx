@@ -75,14 +75,14 @@ export function ScheduleMenu({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [scope, workspaceId]);
 
+	// Fetch on mount, not just when the popover opens: the clock button shows
+	// a failure dot for tasks whose last run failed, which must be visible
+	// without the user ever opening the menu — silent failure is the bug.
 	useEffect(() => {
-		if (!open) return;
 		void refresh();
-	}, [open, refresh]);
+	}, [refresh]);
 
-	// While the popover is open, keep nextRunAt / run counts honest.
 	useEffect(() => {
-		if (!open) return;
 		let cancelled = false;
 		let unsubscribe: (() => void) | null = null;
 		(async () => {
@@ -193,6 +193,12 @@ export function ScheduleMenu({
 				title={t("composer.scheduledTask")}
 			>
 				<Clock className="h-4 w-4" />
+				{tasks.some((x) => x.enabled && x.lastRunStatus === "failed") && (
+					<span
+						className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+						title={t("schedule.failureDotHint")}
+					/>
+				)}
 			</button>
 
 			{open && (
@@ -376,6 +382,14 @@ function TaskRow({
 						{needsMigration && (
 							<span className="shrink-0 rounded-full bg-warning/15 px-1.5 text-[10px] text-warning">!</span>
 						)}
+						{task.lastRunStatus === "failed" && (
+							<span
+								className="shrink-0 rounded-full bg-danger/15 px-1.5 text-[10px] font-medium text-danger"
+								title={t("schedule.lastRunFailedHint")}
+							>
+								{t("schedule.failedBadge")}
+							</span>
+						)}
 						{task.runCount !== undefined && task.runCount > 0 && (
 							<span className="shrink-0 text-[10px] text-muted">
 								{t("schedule.runCount", { count: task.runCount })}
@@ -388,6 +402,11 @@ function TaskRow({
 					<span className="block truncate text-[10px] text-muted">
 						{t("schedule.nextRun")}: {task.enabled ? formatNextRun(task.nextRunAt, t) : t("schedule.disabled")}
 					</span>
+					{task.lastRunStatus === "failed" && task.lastRunAt !== undefined && (
+						<span className="block truncate text-[10px] text-danger">
+							{t("schedule.lastRunFailedAt", { time: new Date(task.lastRunAt).toLocaleString() })}
+						</span>
+					)}
 				</button>
 				<div className="flex shrink-0 items-center gap-1">
 					<button
