@@ -1639,6 +1639,34 @@ export async function listScheduledTasks(
 	return r.data?.tasks ?? [];
 }
 
+export interface DoctorScanCategory {
+	category: string;
+	count: number;
+	bytes: number;
+	cleanable: boolean;
+	note: string;
+	samples: string[];
+}
+
+export interface DoctorScanResult {
+	pizzaHome: string;
+	categories: DoctorScanCategory[];
+	totalBytes: number;
+	cleanableBytes: number;
+}
+
+export async function scanDoctor(): Promise<DoctorScanResult> {
+	const r = await sendCommandAwait<DoctorScanResult>({ type: "doctor_scan" }, 20000);
+	if (!r.data) throw new Error(r.error ?? "doctor scan failed");
+	return r.data;
+}
+
+export async function cleanDoctor(): Promise<number> {
+	const r = await sendCommandAwait<{ removed: number }>({ type: "doctor_clean" }, 20000);
+	if (!r.data) throw new Error(r.error ?? "doctor clean failed");
+	return r.data.removed;
+}
+
 export async function createScheduledTask(
 	task: import("./types.js").ScheduledTaskCreateInput,
 ): Promise<import("./types.js").ScheduledTaskSummary> {

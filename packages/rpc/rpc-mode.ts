@@ -2073,6 +2073,32 @@ export async function runRpcModeWithFacade(
 				return success(id, "schedule_reload", { reloaded });
 			}
 
+			case "doctor_scan": {
+				const { scanPizzaHome } = await import("../../src/core/doctor.js");
+				const report = scanPizzaHome();
+				const byCat = new Map<string, { count: number; bytes: number; cleanable: boolean; note: string; samples: string[] }>();
+				for (const f of report.findings) {
+					const agg = byCat.get(f.category) ?? { count: 0, bytes: 0, cleanable: f.cleanable, note: f.note, samples: [] };
+					agg.count += 1;
+					agg.bytes += f.bytes;
+					if (agg.samples.length < 5) agg.samples.push(f.path);
+					byCat.set(f.category, agg);
+				}
+				return success(id, "doctor_scan", {
+					pizzaHome: report.pizzaHome,
+					categories: Array.from(byCat.entries()).map(([category, agg]) => ({ category, ...agg })),
+					totalBytes: report.totalBytes,
+					cleanableBytes: report.cleanableBytes,
+				});
+			}
+
+			case "doctor_clean": {
+				const { scanPizzaHome, cleanFindings } = await import("../../src/core/doctor.js");
+				const report = scanPizzaHome();
+				const { removed } = cleanFindings(report);
+				return success(id, "doctor_clean", { removed: removed.length });
+			}
+
 			case "schedule_history": {
 				if (command.scope !== schedulerScope) {
 					return error(id, "schedule_history", `Scope mismatch`);

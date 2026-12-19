@@ -1005,7 +1005,8 @@
 			"scheduler": "定时任务",
 			"groupIntegrations": "集成",
 			"groupExtensions": "扩展",
-			"pet": "形象"
+			"pet": "形象",
+			"storage": "存储"
 		},
 		"pet": {
 			"subtitle": "助理的形象，会跟随它的工作状态变化。",
@@ -1154,6 +1155,31 @@
 			"defaultSessionTarget": "默认运行会话",
 			"defaultConcurrency": "默认并发策略",
 			"defaultTimeout": "默认超时"
+		},
+		"storage": {
+			"title": "存储",
+			"subtitle": "扫描本地数据腐坏：遗留日志、备份、碎屑",
+			"scan": "本地数据扫描",
+			"rescan": "扫描",
+			"scanning": "扫描中…",
+			"clean": "清理 {{size}}",
+			"cleanConfirm": "确认清理",
+			"cleaning": "清理中…",
+			"cleaned": "已移除 {{count}} 项",
+			"empty": "没有发现——存储很干净。",
+			"cleanable": "可清理",
+			"reportOnly": "仅报告",
+			"examples": "示例",
+			"itemCount": "{{count}} 项",
+			"total": "发现总计：{{size}}",
+			"categories": {
+				"rotated-logs": "轮转日志",
+				"backups": "迁移备份",
+				"workspace-debris": "工作区碎屑",
+				"test-pollution": "测试污染",
+				"event-store": "大型事件库",
+				"computer-use-pkg": "Computer-use 运行时"
+			}
 		}
 	},
 	"update": {

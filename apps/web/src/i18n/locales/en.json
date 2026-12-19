@@ -1005,7 +1005,8 @@
 			"scheduler": "Scheduled tasks",
 			"groupIntegrations": "Integrations",
 			"groupExtensions": "Extensions",
-			"pet": "Pet"
+			"pet": "Pet",
+			"storage": "Storage"
 		},
 		"pet": {
 			"subtitle": "Your agent’s companion. Its expression follows the agent’s work.",
@@ -1154,6 +1155,31 @@
 			"defaultSessionTarget": "Default session target",
 			"defaultConcurrency": "Default concurrency policy",
 			"defaultTimeout": "Default per-run timeout"
+		},
+		"storage": {
+			"title": "Storage",
+			"subtitle": "Scan local data for rot: legacy logs, backups, debris",
+			"scan": "Local data scan",
+			"rescan": "Scan",
+			"scanning": "Scanning…",
+			"clean": "Clean {{size}}",
+			"cleanConfirm": "Confirm clean",
+			"cleaning": "Cleaning…",
+			"cleaned": "Removed {{count}} item(s)",
+			"empty": "No findings — storage is clean.",
+			"cleanable": "cleanable",
+			"reportOnly": "report only",
+			"examples": "examples",
+			"itemCount": "{{count}} item(s)",
+			"total": "Total across findings: {{size}}",
+			"categories": {
+				"rotated-logs": "Rotated logs",
+				"backups": "Migration backups",
+				"workspace-debris": "Workspace debris",
+				"test-pollution": "Test pollution",
+				"event-store": "Large event stores",
+				"computer-use-pkg": "Computer-use runtime"
+			}
 		}
 	},
 	"update": {
