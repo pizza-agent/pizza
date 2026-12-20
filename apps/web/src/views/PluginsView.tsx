@@ -2,7 +2,7 @@ import { McpTab } from "./McpTab";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Card, Badge, Button, MoreMenu, type ContextMenuItem } from "@/components/ui";
-import { confirmDialog } from "@/lib/confirm";
+import { confirmDialog, alertDialog } from "@/lib/confirm";
 import { cn, isMainChatCwd, pathBasename } from "@/lib/utils";
 import {
 	fetchSkillsSh,
@@ -36,6 +36,7 @@ import {
 	listChannels,
 	deleteChannel,
 	setChannelEnabled,
+	testChannel,
 	formatLastActivity,
 	type ChannelInfo,
 } from "@/lib/channels";
@@ -1176,12 +1177,14 @@ function ChannelCard({
 	onToggle,
 	onConfigure,
 	onDelete,
+	onTest,
 	busyId,
 }: {
 	channel: ChannelInfo;
 	onToggle: (id: string, enabled: boolean) => void;
 	onConfigure: (ch: ChannelInfo) => void;
 	onDelete: (id: string) => void;
+	onTest: (id: string) => void;
 	busyId: string | null;
 }) {
 	const { t } = useTranslation();
@@ -1241,6 +1244,12 @@ function ChannelCard({
 								label: channel.enabled ? t("channels.disable") : t("channels.enable"),
 								disabled: busy,
 								onClick: () => onToggle(channel.id, !channel.enabled),
+							},
+							{
+								icon: ShieldCheck,
+								label: t("channels.testConnection"),
+								disabled: busy,
+								onClick: () => onTest(channel.id),
 							},
 							{
 								icon: Settings,
@@ -1352,6 +1361,29 @@ function ChannelsTab() {
 		[channels, t],
 	);
 
+	const handleTest = useCallback(
+		async (id: string) => {
+			setBusyId(id);
+			try {
+				const result = await testChannel(id);
+				void alertDialog({
+					title: result.ok ? t("channels.testSuccess") : t("channels.testFailed"),
+					message: result.message,
+					danger: !result.ok,
+				});
+			} catch (e) {
+				void alertDialog({
+					title: t("channels.testFailed"),
+					message: e instanceof Error ? e.message : String(e),
+					danger: true,
+				});
+			} finally {
+				setBusyId(null);
+			}
+		},
+		[t],
+	);
+
 	const handleConfigure = useCallback((ch: ChannelInfo) => {
 		setEditing(ch);
 		setDialogOpen(true);
@@ -1410,6 +1442,7 @@ function ChannelsTab() {
 							onToggle={handleToggle}
 							onConfigure={handleConfigure}
 							onDelete={handleDelete}
+							onTest={handleTest}
 							busyId={busyId}
 						/>
 					))}

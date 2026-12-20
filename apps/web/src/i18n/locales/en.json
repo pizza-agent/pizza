@@ -82,7 +82,9 @@
 			"replied": "replied",
 			"failed": "failed",
 			"reply_timeout": "no reply"
-		}
+		},
+		"userProfileMemory": "User profile",
+		"userProfileBadge": "always active"
 	},
 	"layout": {
 		"brandTagline": "Create together.",
@@ -125,7 +127,11 @@
 		"timeHoursAgo": "{{count}}h ago",
 		"timeDaysAgo": "{{count}}d ago",
 		"plugins": "Capabilities & integrations",
-		"pluginsSubtitle": "Apps · Skills · Extensions · Channels"
+		"pluginsSubtitle": "Apps · Skills · Extensions · Channels",
+		"cleanupStaleTitle": "Clean up stale workspaces",
+		"cleanupStaleConfirm": "This will remove {{count}} workspace entries whose directories no longer exist (only the entries are removed — no files are touched).",
+		"cleanupStaleAction": "Clean up stale workspaces",
+		"cleanupStaleFailed": "Failed to remove {{count}} stale workspaces."
 	},
 	"remoteWorkspace": {
 		"title": "Connect remote server",
@@ -990,7 +996,10 @@
 			"appSecretRequired": "App Secret is required",
 			"appTokenRequired": "App-level token (xapp-…) is required — enable Socket Mode first",
 			"urlRequired": "Webhook URL is required"
-		}
+		},
+		"testConnection": "Test connection",
+		"testSuccess": "Connection test passed",
+		"testFailed": "Connection test failed"
 	},
 	"settings": {
 		"title": "Settings",

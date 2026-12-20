@@ -57,6 +57,15 @@ export function countDiffStats(diff: string | undefined): { additions: number; d
 	let additions = 0;
 	let deletions = 0;
 	if (!diff) return { additions, deletions };
+	// `_edit`/`_write` diffs are not unified diffs: changed lines carry their
+	// line number (`+12 content` / `-12 content`) and there are no `@@` hunks.
+	if (!diff.includes("@@")) {
+		for (const line of diff.split("\n")) {
+			if (/^\+\d+\s/.test(line)) additions++;
+			else if (/^-\d+\s/.test(line)) deletions++;
+		}
+		return { additions, deletions };
+	}
 	let inHunk = false;
 	for (const line of diff.split("\n")) {
 		if (line.startsWith("diff --git ")) {

@@ -45,7 +45,7 @@ export function parseMcpDevicePrompt(text: string): McpDevicePrompt | undefined 
 export function needsSignIn(server: McpSignInServer): boolean {
 	if (server.state === "needs-auth") return true;
 	if (server.state !== "failed" || server.type !== "http" || !server.error) return false;
-	return /auth|oauth|401|unauthorized|sign[- ]?in|login required/i.test(server.error);
+	return /auth|oauth|401|unauthorized|sign[- ]?in|login required|client_id|client_secret|invalid_client|403|forbidden/i.test(server.error);
 }
 
 /**
