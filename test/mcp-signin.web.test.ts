@@ -29,6 +29,14 @@ describe("needsSignIn", () => {
 		).toBe(true);
 	});
 
+	it("is true for failed http with OAuth client credential errors", () => {
+		expect(
+			needsSignIn(
+				server({ name: "github", state: "failed", error: "The client_id and/or client_secret passed are incorrect." }),
+			),
+		).toBe(true);
+	});
+
 	it("is false for connected auth-free servers", () => {
 		expect(needsSignIn(server({ name: "deepwiki", state: "connected" }))).toBe(false);
 	});

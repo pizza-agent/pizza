@@ -996,7 +996,10 @@
 			"appSecretRequired": "App Secret is required",
 			"appTokenRequired": "App-level token (xapp-…) is required — enable Socket Mode first",
 			"urlRequired": "Webhook URL is required"
-		}
+		},
+		"testConnection": "Test connection",
+		"testSuccess": "Connection test passed",
+		"testFailed": "Connection test failed"
 	},
 	"settings": {
 		"title": "Settings",
