@@ -82,7 +82,9 @@
 			"replied": "已回复",
 			"failed": "失败",
 			"reply_timeout": "未回复"
-		}
+		},
+		"userProfileMemory": "用户画像",
+		"userProfileBadge": "始终生效"
 	},
 	"layout": {
 		"brandTagline": "一起创造。",
@@ -126,7 +128,11 @@
 		"timeHoursAgo": "{{count}}小时前",
 		"timeDaysAgo": "{{count}}天前",
 		"plugins": "能力与集成",
-		"pluginsSubtitle": "应用 · 技能 · 扩展 · 渠道"
+		"pluginsSubtitle": "应用 · 技能 · 扩展 · 渠道",
+		"cleanupStaleTitle": "清理失效工作区",
+		"cleanupStaleConfirm": "将移除 {{count}} 个目录已不存在的工作区条目（仅移除条目，不影响任何文件）。",
+		"cleanupStaleAction": "清理失效工作区",
+		"cleanupStaleFailed": "{{count}} 个失效工作区移除失败。"
 	},
 	"remoteWorkspace": {
 		"title": "连接远程服务器",

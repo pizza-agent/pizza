@@ -81,6 +81,11 @@ describe("file change helpers", () => {
 		expect(countDiffStats(undefined)).toEqual({ additions: 0, deletions: 0 });
 	});
 
+	it("counts the line-numbered _edit diff format", () => {
+		const diff = " 10 context\n-11 old line\n+11 new line\n+12 added line\n 13 more context";
+		expect(countDiffStats(diff)).toEqual({ additions: 2, deletions: 1 });
+	});
+
 	it("counts hunk content that begins with +++ or ---", () => {
 		const diff = "--- a/a.c\n+++ b/a.c\n@@ -1,2 +1,2 @@\n+++i;\n---j;\n context";
 		expect(countDiffStats(diff)).toEqual({ additions: 1, deletions: 1 });

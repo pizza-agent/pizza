@@ -196,6 +196,32 @@ export default function Layout({
 		}
 	}, [onDeleteWorkspace, t]);
 
+	const handleCleanupStale = useCallback(async (stale: WorkspaceMeta[]) => {
+		const ok = await confirmDialog({
+			title: t("layout.cleanupStaleTitle"),
+			message: t("layout.cleanupStaleConfirm", { count: stale.length }),
+			confirmLabel: t("layout.cleanupStaleAction"),
+			danger: true,
+		});
+		if (!ok) return;
+		let failed = 0;
+		for (const ws of stale) {
+			try {
+				onDeleteWorkspace?.(ws.workspace_id, "before");
+				await deleteWorkspace(ws.workspace_id);
+				clearComposerDraft(ws.cwd);
+				onDeleteWorkspace?.(ws.workspace_id);
+			} catch (e) {
+				failed++;
+				onDeleteWorkspace?.(ws.workspace_id, "failed");
+				console.error("[workspace] cleanup stale error:", e);
+			}
+		}
+		if (failed) {
+			void alertDialog({ title: t("common.error"), message: t("layout.cleanupStaleFailed", { count: failed }), danger: true });
+		}
+	}, [onDeleteWorkspace, t]);
+
 	const workspaceTitle = useCallback((ws: WorkspaceMeta): string => {
 		if (ws.kind === "remote" && ws.remote) {
 			return `${ws.remote.ssh_target}:${ws.remote.remote_path}`;
@@ -418,6 +444,20 @@ export default function Layout({
 							<p className="text-xs text-muted">{t("layout.noWorkspaces")}</p>
 						</div>
 					)}
+					{(() => {
+						const stale = sortedWorkspaces.filter((ws) => ws.dir_exists === false);
+						if (stale.length < 2) return null;
+						return (
+							<button
+								type="button"
+								onClick={() => void handleCleanupStale(stale)}
+								className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-muted transition-colors hover:bg-surface-2/60 hover:text-warning"
+							>
+								<Trash2 className="h-3 w-3 shrink-0" />
+								{t("layout.cleanupStaleAction")} ({stale.length})
+							</button>
+						);
+					})()}
 				</div>
 
 				{isTauri() && (
