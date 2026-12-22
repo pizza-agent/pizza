@@ -1137,6 +1137,8 @@
 			"accountLoginTitle": "登录 — {{name}}",
 			"loginWaiting": "等待登录流程…",
 			"loginIdle": "登录流程已结束。",
+			"loginDeviceCode": "设备验证码",
+			"loginDeviceCodeHint": "请在登录页输入此验证码：",
 			"chooseCategory": "选择登录方式",
 			"accountSectionHint": "通过 OAuth 使用订阅账号(Claude、ChatGPT、Copilot…)",
 			"apiKeySectionHint": "手动输入服务商 API 密钥",

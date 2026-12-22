@@ -1137,6 +1137,8 @@
 			"accountLoginTitle": "Sign in — {{name}}",
 			"loginWaiting": "Waiting for the login flow…",
 			"loginIdle": "Login flow finished.",
+			"loginDeviceCode": "Device code",
+			"loginDeviceCodeHint": "Enter this code on the sign-in page:",
 			"chooseCategory": "How would you like to sign in?",
 			"accountSectionHint": "Subscription accounts via OAuth (Claude, ChatGPT, Copilot…)",
 			"apiKeySectionHint": "Enter a provider API key manually",

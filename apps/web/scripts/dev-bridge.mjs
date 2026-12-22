@@ -368,6 +368,75 @@ function sendJson(res, status, obj) {
 	res.end(JSON.stringify(obj));
 }
 
+/** Connect strips the mount path, so a nested route must ignore leftover segments. */
+function isMountRoot(req) {
+	const rest = (req.url ?? "").split("?")[0];
+	return rest === "" || rest === "/";
+}
+
+function pizzaCliCommand() {
+	const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+	const localCli = path.join(repoRoot, "dist", "src", "cli.js");
+	if (fs.existsSync(localCli)) return { cmd: "node", args: [localCli] };
+	return { cmd: "pizza", args: [] };
+}
+
+function isAllowedBrowserOrigin(origin) {
+	if (!origin) return true;
+	try {
+		const host = new URL(origin).hostname;
+		return host === "127.0.0.1" || host === "localhost" || host === "::1" || host.endsWith(".localhost");
+	} catch {
+		return false;
+	}
+}
+
+function flattenAuthLoginOptions(parsed) {
+	const options = [];
+	for (const key of ["account", "apiKey"]) {
+		const entries = Array.isArray(parsed?.[key]) ? parsed[key] : [];
+		for (const entry of entries) {
+			const id = typeof entry?.id === "string" ? entry.id : "";
+			if (!id) continue;
+			options.push({
+				id,
+				name: typeof entry?.name === "string" && entry.name ? entry.name : id,
+				kind: key,
+			});
+		}
+	}
+	return options;
+}
+
+function runPizzaAuthList() {
+	const { cmd, args } = pizzaCliCommand();
+	return new Promise((resolve, reject) => {
+		const child = spawn(cmd, [...args, "auth", "list", "--json"], {
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk.toString();
+		});
+		child.stderr.on("data", (chunk) => {
+			stderr += chunk.toString();
+		});
+		child.on("error", reject);
+		child.on("exit", (code) => {
+			if (code !== 0) {
+				reject(new Error(stderr.trim() || `pizza auth list exited ${code}`));
+				return;
+			}
+			try {
+				resolve(flattenAuthLoginOptions(JSON.parse(stdout.trim())));
+			} catch (error) {
+				reject(error);
+			}
+		});
+	});
+}
+
 /**
  * Vite dev plugin: spawns `pizza rpc` as a child process and exposes
  * HTTP endpoints for the browser to communicate with it.
@@ -382,6 +451,24 @@ export function pizzaRpcBridge() {
 	let child = null;
 	let stdoutBuffer = [];
 	const sseClients = new Set();
+	let loginChild = null;
+	let loginEventBuffer = [];
+	const loginSseClients = new Set();
+
+	function emitLoginEvent(event) {
+		if (loginSseClients.size === 0) {
+			loginEventBuffer.push(event);
+			return;
+		}
+		const payload = `data: ${JSON.stringify(event)}\n\n`;
+		for (const res of loginSseClients) res.write(payload);
+	}
+
+	function stopLoginChild() {
+		if (!loginChild) return;
+		loginChild.kill();
+		loginChild = null;
+	}
 
 	function ensureChild() {
 		if (child) return;
@@ -608,6 +695,130 @@ export function pizzaRpcBridge() {
 				}
 				res.statusCode = 405;
 				res.end("Method Not Allowed");
+			});
+
+			server.middlewares.use("/rpc/auth-options", (req, res) => {
+				if (!isMountRoot(req)) return;
+				if (req.method !== "GET") {
+					res.statusCode = 405;
+					res.end("Method Not Allowed");
+					return;
+				}
+				runPizzaAuthList()
+					.then((options) => sendJson(res, 200, options))
+					.catch((e) => sendJson(res, 500, { error: e.message }));
+			});
+
+			server.middlewares.use("/rpc/auth-login-events", (req, res) => {
+				if (!isMountRoot(req)) return;
+				if (req.method !== "GET") {
+					res.statusCode = 405;
+					res.end("Method Not Allowed");
+					return;
+				}
+				res.writeHead(200, {
+					"Content-Type": "text/event-stream",
+					"Cache-Control": "no-cache",
+					Connection: "keep-alive",
+				});
+				for (const event of loginEventBuffer) {
+					res.write(`data: ${JSON.stringify(event)}\n\n`);
+				}
+				loginEventBuffer = [];
+				loginSseClients.add(res);
+				req.on("close", () => loginSseClients.delete(res));
+			});
+
+			server.middlewares.use("/rpc/auth-login", (req, res, next) => {
+				if (!isMountRoot(req)) {
+					next();
+					return;
+				}
+				if (req.method !== "POST") {
+					res.statusCode = 405;
+					res.end("Method Not Allowed");
+					return;
+				}
+				if (!isAllowedBrowserOrigin(req.headers.origin)) {
+					sendJson(res, 403, { error: "forbidden origin" });
+					return;
+				}
+				readJsonBody(req).then((body) => {
+					const provider = typeof body.provider === "string" ? body.provider.trim() : "";
+					if (!provider) return sendJson(res, 400, { error: "provider required" });
+					if (loginChild) stopLoginChild();
+					loginEventBuffer = [];
+					const { cmd, args } = pizzaCliCommand();
+					const spawned = spawn(cmd, [...args, "auth", "login", "--provider", provider, "--mode", "jsonl"], {
+						stdio: ["pipe", "pipe", "pipe"],
+					});
+					loginChild = spawned;
+					let lineBuf = "";
+					let sawDone = false;
+					spawned.stdout.on("data", (chunk) => {
+						lineBuf += chunk.toString();
+						const lines = lineBuf.split("\n");
+						lineBuf = lines.pop();
+						for (const line of lines) {
+							if (!line.trim()) continue;
+							try {
+								const event = JSON.parse(line);
+								if (event?.type === "done") sawDone = true;
+								emitLoginEvent(event);
+								if (event?.type === "done" && event.ok && child?.stdin?.writable) {
+									child.stdin.write(JSON.stringify({ type: "reload_providers", id: `auth-login-${Date.now()}` }) + "\n");
+								}
+							} catch {
+								// Ignore non-JSON chatter from the login child.
+							}
+						}
+					});
+					spawned.on("exit", (code) => {
+						if (loginChild === spawned) loginChild = null;
+						if (!sawDone && code && code !== 0) {
+							emitLoginEvent({ type: "done", ok: false, error: `Login exited ${code}` });
+						}
+					});
+					spawned.on("error", (err) => {
+						if (loginChild === spawned) loginChild = null;
+						emitLoginEvent({ type: "done", ok: false, error: err.message });
+					});
+					sendJson(res, 200, { ok: true });
+				}).catch((e) => sendJson(res, 400, { error: e.message }));
+			});
+
+			server.middlewares.use("/rpc/auth-login-answer", (req, res) => {
+				if (!isMountRoot(req)) return;
+				if (req.method !== "POST") {
+					res.statusCode = 405;
+					res.end("Method Not Allowed");
+					return;
+				}
+				if (!isAllowedBrowserOrigin(req.headers.origin)) {
+					sendJson(res, 403, { error: "forbidden origin" });
+					return;
+				}
+				readJsonBody(req).then((body) => {
+					if (!loginChild?.stdin?.writable) return sendJson(res, 409, { error: "no login in progress" });
+					if (typeof body.answer !== "string") return sendJson(res, 400, { error: "answer required" });
+					loginChild.stdin.write(`${JSON.stringify({ answer: body.answer })}\n`);
+					sendJson(res, 200, { ok: true });
+				}).catch((e) => sendJson(res, 400, { error: e.message }));
+			});
+
+			server.middlewares.use("/rpc/auth-login-cancel", (req, res) => {
+				if (!isMountRoot(req)) return;
+				if (req.method !== "POST") {
+					res.statusCode = 405;
+					res.end("Method Not Allowed");
+					return;
+				}
+				if (!isAllowedBrowserOrigin(req.headers.origin)) {
+					sendJson(res, 403, { error: "forbidden origin" });
+					return;
+				}
+				stopLoginChild();
+				sendJson(res, 200, { ok: true });
 			});
 
 			server.middlewares.use("/rpc/events", (req, res) => {

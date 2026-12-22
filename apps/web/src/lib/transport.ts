@@ -1469,53 +1469,114 @@ export type AuthLoginEvent =
 	| { type: "event"; event: { type: string; url?: string; userCode?: string; verificationUri?: string; message?: string; instructions?: string } }
 	| { type: "done"; ok: boolean; error?: string };
 
+async function readJsonResponse<T>(resp: Response, fallback: string): Promise<T> {
+	const data = await resp.json().catch(() => ({}));
+	if (!resp.ok) {
+		const message = typeof (data as { error?: unknown }).error === "string"
+			? (data as { error: string }).error
+			: fallback;
+		throw new Error(message);
+	}
+	return data as T;
+}
+
 export async function listAuthLoginOptions(): Promise<AuthLoginOption[]> {
 	if (!isTauri()) {
 		const resp = await fetch("/rpc/auth-options");
-		return resp.json();
+		return readJsonResponse<AuthLoginOption[]>(resp, "Failed to list login options");
 	}
 	const core = await import("@tauri-apps/api/core");
 	return core.invoke<AuthLoginOption[]>("list_auth_options");
 }
 
-export async function oauthLogin(provider: string): Promise<void> {
+function isLoginInProgressError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /already in progress/i.test(message);
+}
+
+let loginChain = Promise.resolve();
+function enqueueLogin<T>(fn: () => Promise<T>): Promise<T> {
+	const run = loginChain.then(fn, fn);
+	loginChain = run.then(
+		() => undefined,
+		() => undefined,
+	);
+	return run;
+}
+
+async function startOauthLogin(provider: string): Promise<void> {
 	if (!isTauri()) {
-		await fetch("/rpc/auth-login", {
+		const resp = await fetch("/rpc/auth-login", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ provider }),
 		});
+		await readJsonResponse(resp, "Failed to start login");
 		return;
 	}
 	const core = await import("@tauri-apps/api/core");
 	await core.invoke("oauth_login", { provider });
 }
 
+export async function oauthLogin(provider: string): Promise<void> {
+	return enqueueLogin(async () => {
+		try {
+			await startOauthLogin(provider);
+		} catch (error) {
+			// React StrictMode remounts the login dialog in dev and can start twice.
+			if (!isLoginInProgressError(error)) throw error;
+			await cancelOauthLogin();
+			await startOauthLogin(provider);
+		}
+	});
+}
+
 export async function oauthLoginAnswer(answer: string): Promise<void> {
 	if (!isTauri()) {
-		await fetch("/rpc/auth-login-answer", {
+		const resp = await fetch("/rpc/auth-login-answer", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ answer }),
 		});
+		await readJsonResponse(resp, "Failed to submit login answer");
 		return;
 	}
 	const core = await import("@tauri-apps/api/core");
 	await core.invoke("oauth_login_answer", { answer });
 }
 
-export async function oauthLoginCancel(): Promise<void> {
+async function cancelOauthLogin(): Promise<void> {
 	if (!isTauri()) {
-		await fetch("/rpc/auth-login-cancel", { method: "POST" });
+		const resp = await fetch("/rpc/auth-login-cancel", { method: "POST" });
+		await readJsonResponse(resp, "Failed to cancel login");
 		return;
 	}
 	const core = await import("@tauri-apps/api/core");
 	await core.invoke("oauth_login_cancel");
 }
 
-/** Subscribe to JSONL login events emitted by the Rust bridge. */
+export async function oauthLoginCancel(): Promise<void> {
+	return enqueueLogin(() => cancelOauthLogin());
+}
+
+/** Subscribe to JSONL login events emitted by the Rust bridge or web dev bridge. */
 export function onAuthLoginEvent(handler: (event: AuthLoginEvent) => void): () => void {
 	let disposed = false;
+	if (!isTauri()) {
+		const source = new EventSource("/rpc/auth-login-events");
+		source.onmessage = (ev) => {
+			if (disposed) return;
+			try {
+				handler(JSON.parse(ev.data) as AuthLoginEvent);
+			} catch {
+				// Ignore malformed login events.
+			}
+		};
+		return () => {
+			disposed = true;
+			source.close();
+		};
+	}
 	let unlisten: (() => void) | undefined;
 	import("@tauri-apps/api/event").then(({ listen }) =>
 		listen<AuthLoginEvent>("auth_login_event", (e) => {
