@@ -1354,6 +1354,37 @@ describe("ModelRegistry", () => {
 			expect(model!.maxTokens).toBeGreaterThan(0);
 		});
 
+		test("stale OAuth availableModelIds do not wipe a signed-in provider", () => {
+			// Codex CLI / Copilot can persist account model ids that no longer
+			// match the current pi-ai catalog. Filtering to an empty intersection
+			// made getAvailable() return nothing, so the desktop treated a
+			// configured OAuth login as first-run setup.
+			authStorage.set("openai-codex", {
+				type: "oauth",
+				access: "access-token",
+				refresh: "refresh-token",
+				expires: Date.now() + 60_000,
+				availableModelIds: ["codex-mini", "gpt-5.3-codex"],
+			} as never);
+			const registry = ModelRegistry.inMemory(authStorage);
+			const models = registry.getAvailable().filter((m) => m.provider === "openai-codex");
+			expect(models.length).toBeGreaterThan(0);
+			expect(registry.hasConfiguredAuth(models[0]!)).toBe(true);
+		});
+
+		test("matching OAuth availableModelIds still restrict the catalog", () => {
+			authStorage.set("openai-codex", {
+				type: "oauth",
+				access: "access-token",
+				refresh: "refresh-token",
+				expires: Date.now() + 60_000,
+				availableModelIds: ["gpt-6.1-sol"],
+			} as never);
+			const registry = ModelRegistry.inMemory(authStorage);
+			const models = registry.getAll().filter((m) => m.provider === "openai-codex");
+			expect(models.map((m) => m.id)).toEqual(["gpt-6.1-sol"]);
+		});
+
 		test("glm-5.3 is available on zai-coding-cn", () => {
 			const registry = ModelRegistry.inMemory(authStorage);
 

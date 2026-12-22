@@ -657,6 +657,50 @@ export interface RunRpcModeOptions {
 	setLlmClient?: () => boolean;
 }
 
+/**
+ * If the facade is still on the first-run placeholder (or a model that no
+ * longer resolves), re-read auth.json and adopt a credentialed model.
+ *
+ * Gateway agents outlive the desktop window and cache credentials from
+ * startup. Keys written later — desktop Settings, `pizza auth login`, or a
+ * previous session — stay invisible until something reloads the registry.
+ * The GUI treats `get_state.model === undefined` as "no provider configured"
+ * and traps the user on First-time setup, so recovery has to happen on the
+ * same get_state path the desktop uses to decide whether setup is done.
+ */
+function recoverUnresolvedFacadeModel(facade: SessionFacade, options?: RunRpcModeOptions): void {
+	const registry = facade.modelRegistry;
+	if (!registry) return;
+	const currentModel = facade.model;
+	if (registry.find(currentModel.provider, currentModel.model_id)) return;
+
+	if (registry.authStorage) {
+		registry.authStorage.reload();
+		registry.refresh();
+	}
+	if (registry.find(currentModel.provider, currentModel.model_id)) return;
+
+	const available = registry.getAvailable();
+	// Prefer the saved default when it still resolves and has auth;
+	// otherwise fall back to the first available model, mirroring
+	// findInitialModel's priority order.
+	const defaultProvider = facade.settingsManager.getDefaultProvider();
+	const defaultModelId = facade.settingsManager.getDefaultModel();
+	let next = defaultProvider && defaultModelId ? registry.find(defaultProvider, defaultModelId) : undefined;
+	if (next && !registry.hasConfiguredAuth(next)) next = undefined;
+	if (!next && available.length > 0) next = available[0];
+	if (!next) return;
+
+	facade.setModel(next);
+	// The runtime's llmClient was left as null at startup (no model
+	// → no client). Build and inject one now so the reactor can
+	// actually call the provider on the first prompt — without this
+	// the user configures a key, gets past the setup page, and then
+	// hits "Cannot read properties of undefined (reading 'complete')"
+	// on their first message.
+	options?.setLlmClient?.();
+}
+
 export async function runRpcModeWithFacade(
 	facade: SessionFacade,
 	options?: RunRpcModeOptions,
@@ -1125,6 +1169,7 @@ export async function runRpcModeWithFacade(
 				return success(id, "abort");
 
 			case "get_state":
+				recoverUnresolvedFacadeModel(facade, options);
 				return success(id, "get_state", getFacadeSessionState(facade, ptyServer?.port));
 
 			case "main_profile":
@@ -1957,28 +2002,7 @@ export async function runRpcModeWithFacade(
 			// for gateway mode where restart_sidecar can't respawn the agent
 			// process — without this, get_state keeps returning model=undefined
 			// and the GUI bounces the user back to the setup page forever.
-			const currentModel = facade.model;
-			if (registry && !registry.find(currentModel.provider, currentModel.model_id)) {
-				const available = registry.getAvailable();
-				// Prefer the saved default when it still resolves and has auth;
-				// otherwise fall back to the first available model, mirroring
-				// findInitialModel's priority order.
-				const defaultProvider = facade.settingsManager.getDefaultProvider();
-				const defaultModelId = facade.settingsManager.getDefaultModel();
-					let next = defaultProvider && defaultModelId ? registry.find(defaultProvider, defaultModelId) : undefined;
-				if (next && !registry.hasConfiguredAuth(next)) next = undefined;
-				if (!next && available.length > 0) next = available[0];
-				if (next) {
-					facade.setModel(next);
-					// The runtime's llmClient was left as null at startup (no model
-					// → no client). Build and inject one now so the reactor can
-					// actually call the provider on the first prompt — without this
-					// the user configures a key, gets past the setup page, and then
-					// hits "Cannot read properties of undefined (reading 'complete')"
-					// on their first message.
-					options?.setLlmClient?.();
-				}
-			}
+			recoverUnresolvedFacadeModel(facade, options);
 			return success(id, "reload_providers", {
 				providers: registry?.authStorage?.list() ?? [],
 			});
