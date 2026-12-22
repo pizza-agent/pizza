@@ -60,8 +60,28 @@ function createAuthStorage(): AuthStorage {
 	return AuthStorage.create(`${getAgentDir()}/auth.json`);
 }
 
-/** Read newline-delimited JSON answers from stdin. */
-function openJsonlAnswerStream(): { next: () => Promise<string> } {
+/**
+ * Split completed stdin lines. Empty lines are kept when `allowEmpty` is set
+ * so optional text prompts (GitHub Copilot: blank = github.com) can submit.
+ */
+export function takeCompletedAnswerLines(
+	buffer: string,
+	allowEmpty: boolean,
+): { lines: string[]; rest: string } {
+	const lines: string[] = [];
+	let rest = buffer;
+	let nl = rest.indexOf("\n");
+	while (nl !== -1) {
+		const line = rest.slice(0, nl).trim();
+		rest = rest.slice(nl + 1);
+		if (line || allowEmpty) lines.push(line);
+		nl = rest.indexOf("\n");
+	}
+	return { lines, rest };
+}
+
+/** Read newline-delimited answers from stdin. */
+function openAnswerStream(allowEmpty: boolean): { next: () => Promise<string> } {
 	let buffer = "";
 	const pending: string[] = [];
 	const waiters: ((value: string) => void)[] = [];
@@ -69,16 +89,12 @@ function openJsonlAnswerStream(): { next: () => Promise<string> } {
 	process.stdin.setEncoding("utf8");
 	process.stdin.on("data", (chunk: string) => {
 		buffer += chunk;
-		let nl = buffer.indexOf("\n");
-		while (nl !== -1) {
-			const line = buffer.slice(0, nl).trim();
-			buffer = buffer.slice(nl + 1);
-			if (line) {
-				const waiter = waiters.shift();
-				if (waiter) waiter(line);
-				else pending.push(line);
-			}
-			nl = buffer.indexOf("\n");
+		const taken = takeCompletedAnswerLines(buffer, allowEmpty);
+		buffer = taken.rest;
+		for (const line of taken.lines) {
+			const waiter = waiters.shift();
+			if (waiter) waiter(line);
+			else pending.push(line);
 		}
 	});
 	process.stdin.resume();
@@ -95,7 +111,7 @@ function openJsonlAnswerStream(): { next: () => Promise<string> } {
 
 /** Build an AuthInteraction that speaks the JSONL host protocol. */
 function jsonlInteraction(signal: AbortSignal): AuthInteraction {
-	const answers = openJsonlAnswerStream();
+	const answers = openAnswerStream(false);
 	const emit = (obj: unknown) => {
 		process.stdout.write(`${JSON.stringify(obj)}\n`);
 	};
@@ -120,7 +136,7 @@ function jsonlInteraction(signal: AbortSignal): AuthInteraction {
 
 /** Terminal AuthInteraction (plain readline-free prompts via stdin lines). */
 function tuiInteraction(signal: AbortSignal): AuthInteraction {
-	const answers = openJsonlAnswerStream();
+	const answers = openAnswerStream(true);
 	const emit = (msg: string) => {
 		process.stdout.write(`${msg}\n`);
 	};

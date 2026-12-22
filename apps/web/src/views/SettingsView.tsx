@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, type ReactNode } from "react"
 import { useTranslation } from "react-i18next";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Card, Badge, Button } from "@/components/ui";
+import { normalizeAuthLoginAnswer } from "@/lib/auth-login";
 import { confirmDialog } from "@/lib/confirm";
 import { Z } from "@/lib/z-index";
 import { cn, hasMacTrafficLights, isRemoteWorkspaceKey } from "@/lib/utils";
@@ -602,7 +603,9 @@ function AccountLoginDialog({
 	const [busy, setBusy] = useState(true);
 
 	useEffect(() => {
+		let active = true;
 		const dispose = onAuthLoginEvent((event) => {
+			if (!active) return;
 			if (event.type === "prompt") {
 				setPrompt(event);
 				setAnswer("");
@@ -624,10 +627,15 @@ function AccountLoginDialog({
 			}
 		});
 		void oauthLogin(provider).catch((e) => {
+			if (!active) return;
 			setBusy(false);
 			onDone(false, e instanceof Error ? e.message : String(e));
 		});
-		return dispose;
+		return () => {
+			active = false;
+			dispose();
+			void oauthLoginCancel().catch(() => {});
+		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [provider]);
 
@@ -637,8 +645,8 @@ function AccountLoginDialog({
 		// state here would race with setState and submit the previous (often
 		// empty) value, instantly killing flows whose first prompt is a
 		// select (e.g. openai-codex "Browser vs device code").
-		const value = (override ?? answer).trim();
-		if (!value) return;
+		const value = normalizeAuthLoginAnswer(prompt.prompt.type, override ?? answer);
+		if (value === null) return;
 		setBusy(true);
 		setPrompt(null);
 		try {
@@ -666,6 +674,9 @@ function AccountLoginDialog({
 				{status && <p className="mb-3 text-xs text-muted">{status}</p>}
 				{prompt?.type === "prompt" ? (
 					<div className="space-y-2">
+						{prompt.prompt.message && (
+							<p className="text-xs text-muted">{prompt.prompt.message}</p>
+						)}
 						{prompt.prompt.options ? (
 							<div className="space-y-1">
 								{prompt.prompt.options.map((o) => (
