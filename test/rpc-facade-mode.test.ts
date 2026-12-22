@@ -792,7 +792,6 @@ describe("runRpcModeWithFacade", () => {
 					openai: {
 						baseUrl: "https://api.openai.com/v1",
 						api: "openai-responses",
-						apiKey: "openai", // auth-only override on a built-in provider
 					},
 				},
 			}),
@@ -856,7 +855,6 @@ describe("runRpcModeWithFacade", () => {
 					openai: {
 						baseUrl: "https://api.openai.com/v1",
 						api: "openai-responses",
-						apiKey: "openai", // auth-only override on a built-in provider
 					},
 				},
 			}),
@@ -929,6 +927,75 @@ describe("runRpcModeWithFacade", () => {
 		facade.dispose();
 	});
 
+	it("get_state recovers a placeholder model after credentials appear on disk (no reload_providers)", async () => {
+		// Gateway agents outlive the desktop window and cache auth.json from
+		// startup. The user can then write a key via Settings, `pizza auth
+		// login`, or a previous session; restart_sidecar in gateway mode only
+		// re-fetches get_state and never respawns the agent. If get_state does
+		// not re-read credentials itself, model stays undefined and the GUI
+		// traps the user on First-time setup even though a provider is configured.
+		const dir = makeTempDir();
+		const authJsonPath = join(dir, "auth.json");
+		const modelsJsonPath = join(dir, "models.json");
+		writeFileSync(
+			modelsJsonPath,
+			JSON.stringify({
+				providers: {
+					openai: {
+						baseUrl: "https://api.openai.com/v1",
+						api: "openai-responses",
+					},
+				},
+			}),
+		);
+
+		const authStorage = AuthStorage.create(authJsonPath);
+		const modelRegistry = RealModelRegistry.create(authStorage, modelsJsonPath);
+
+		const cwd = makeTempDir();
+		const store = new SqliteEventStore(`rpc-get-state-recover-${Date.now()}`, join(cwd, "events.sqlite"));
+		const sessionManager = new SessionManager(store, store);
+		sessionManager.createSession("user_explicit", "Initial");
+		const runtime = new EventSourcedRuntime({
+			cwd,
+			agentDir: cwd,
+			store,
+			sessionManager,
+			toolRegistry: emptyRegistry,
+			llmClient: { async complete() { return makeTextResponse("ok"); } },
+			systemPrompt: "get_state recover test",
+			model: { provider: "none", model_id: "none" },
+			tools: [],
+		});
+		const facade = new SessionFacade({
+			runtime,
+			settingsManager: SettingsManager.inMemory({}),
+			modelRegistry,
+			disposers: [() => store.close()],
+		});
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+
+		rpcIo.lineHandler!(JSON.stringify({ id: "state-empty", type: "get_state" }));
+		await vi.waitFor(() => {
+			const stateResp = parseOutputLines().find((l) => l.id === "state-empty");
+			expect(stateResp).toBeDefined();
+			expect((stateResp as { data?: { model?: unknown } }).data?.model).toBeUndefined();
+		});
+
+		writeFileSync(authJsonPath, JSON.stringify({ openai: { type: "api_key", key: "sk-test-key" } }, null, 2));
+		rpcIo.lineHandler!(JSON.stringify({ id: "state-recovered", type: "get_state" }));
+		await vi.waitFor(() => {
+			const stateResp = parseOutputLines().find((l) => l.id === "state-recovered");
+			expect(stateResp).toBeDefined();
+			const model = (stateResp as { data?: { model?: { provider?: string } } }).data?.model;
+			expect(model).toBeDefined();
+			expect(model?.provider).toBe("openai");
+		});
+
+		facade.dispose();
+	});
+
 	it("reload_providers recovers when the current model becomes unresolvable (provider removed mid-session)", async () => {
 		// Reproduces the gateway-mode trap: the facade started with a real model,
 		// then the provider was deleted from models.json while the agent kept
@@ -948,7 +1015,6 @@ describe("runRpcModeWithFacade", () => {
 					openai: {
 						baseUrl: "https://api.openai.com/v1",
 						api: "openai-responses",
-						apiKey: "openai", // auth-only override on a built-in provider
 					},
 				},
 			}),

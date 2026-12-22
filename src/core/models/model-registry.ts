@@ -542,7 +542,15 @@ export class ModelRegistry {
 				? new Set<string>(cred.availableModelIds as string[])
 				: undefined;
 			if (!available) continue;
-			combined = combined.filter((m) => m.provider !== oauthFlow.id || available.has(m.id));
+			const filtered = combined.filter((m) => m.provider !== oauthFlow.id || available.has(m.id));
+			const remaining = filtered.some((m) => m.provider === oauthFlow.id);
+			const hadModels = combined.some((m) => m.provider === oauthFlow.id);
+			// A stale or renamed account catalog (Codex CLI cache slugs that no
+			// longer match pi-ai ids, empty Copilot lists, …) would otherwise
+			// wipe every model for a signed-in provider. The desktop then sees
+			// no available model and traps the user on First-time setup even
+			// though auth.json already has credentials.
+			combined = remaining || !hadModels ? filtered : combined;
 		}
 
 		this.models = combined;
