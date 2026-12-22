@@ -59,6 +59,7 @@ import {
   VERSION,
 } from "../../src/config.js";
 import { getBuiltinSkillInfos } from "../../src/builtin-skills/index.js";
+import { resolveAuthSelectAnswer } from "../../src/core/auth/login-prompts.js";
 import { getApiKeyOptions } from "../../src/core/auth/oauth.js";
 import { parseSkillBlock } from "../../src/core/skills/skill-block-parser.js";
 import { executeBashWithOperations } from "../../src/core/exec/bash-executor.js";
@@ -5148,12 +5149,10 @@ export class InteractiveMode {
                 .map((o) => `${o.id}: ${o.label}`)
                 .join("\n");
               const input = await dialog.showPrompt(
-                `${prompt.message}\n${optionsText}`,
+                `${prompt.message}\n${optionsText}\nEmpty Enter uses ${prompt.options[0]?.id ?? "the default"}.`,
                 prompt.options[0]?.id,
               );
-              const selected = prompt.options.find(
-                (o) => o.id === input || o.label === input,
-              )?.id;
+              const selected = resolveAuthSelectAnswer(prompt.options, input);
               if (!selected) throw new Error("Selection cancelled");
               return selected;
             }
@@ -5189,17 +5188,15 @@ export class InteractiveMode {
                       manualCodeReject = undefined;
                     }
                   });
-              } else if (providerId === "github-copilot") {
-                // GitHub Copilot polls after auth_url
-                dialog.showWaiting("Waiting for browser authentication...");
               }
               break;
 
             case "device_code":
               dialog.showAuth(
                 event.verificationUri,
-                `Enter code: ${event.userCode}`,
+                `Enter this code: ${event.userCode}`,
               );
+              dialog.showWaiting("Waiting for authorization...");
               break;
 
             default:

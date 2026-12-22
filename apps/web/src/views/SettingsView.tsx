@@ -598,6 +598,8 @@ function AccountLoginDialog({
 	const [status, setStatus] = useState("");
 	const [authUrl, setAuthUrl] = useState("");
 	const [instructions, setInstructions] = useState("");
+	const [deviceCode, setDeviceCode] = useState("");
+	const [copied, setCopied] = useState(false);
 	const [prompt, setPrompt] = useState<AuthLoginEvent | null>(null);
 	const [answer, setAnswer] = useState("");
 	const [busy, setBusy] = useState(true);
@@ -614,10 +616,14 @@ function AccountLoginDialog({
 				const e = event.event;
 				if (e.type === "auth_url" && e.url) {
 					setAuthUrl(e.url);
+					setDeviceCode("");
 					if (e.instructions) setInstructions(e.instructions);
+					void openExternal(e.url);
 				} else if (e.type === "device_code" && e.verificationUri) {
 					setAuthUrl(e.verificationUri);
-					setInstructions(`Enter code: ${e.userCode ?? ""}`);
+					setDeviceCode(e.userCode ?? "");
+					setInstructions("");
+					void openExternal(e.verificationUri);
 				} else if (e.message) {
 					setStatus(e.message);
 				}
@@ -664,10 +670,36 @@ function AccountLoginDialog({
 					{t("settings.provider.accountLoginTitle", { name: providerName })}
 				</div>
 				{authUrl && (
-					<div className="mb-3 space-y-1">
+					<div className="mb-3 flex flex-col items-start gap-2">
 						<a href={authUrl} target="_blank" rel="noreferrer" className="break-all text-xs text-link underline">
 							{authUrl}
 						</a>
+						<Button size="sm" tone="neutral" onClick={() => void openExternal(authUrl)}>
+							{t("interaction.openAuth")}
+						</Button>
+						{deviceCode && (
+							<div className="space-y-2 rounded-lg border border-border bg-surface p-4">
+								<p className="text-sm text-muted">{t("settings.provider.loginDeviceCodeHint")}</p>
+								<p
+									className="select-all font-mono text-2xl font-semibold tracking-widest text-fg"
+									aria-label={t("settings.provider.loginDeviceCode")}
+								>
+									{deviceCode}
+								</p>
+								<Button
+									size="sm"
+									tone="neutral"
+									onClick={() => {
+										void navigator.clipboard.writeText(deviceCode).then(() => {
+											setCopied(true);
+											window.setTimeout(() => setCopied(false), 1500);
+										}).catch(() => {});
+									}}
+								>
+									{copied ? t("common.copied") : t("common.copy")}
+								</Button>
+							</div>
+						)}
 						{instructions && <p className="text-xs text-muted">{instructions}</p>}
 					</div>
 				)}

@@ -1,9 +1,11 @@
 /**
  * Account-login prompt helpers for the Settings GUI.
  *
- * GitHub Copilot's first OAuth prompt is a text field whose blank value means
- * github.com. Secret / select / manual-code prompts still require a non-empty
- * answer so an accidental Continue click cannot cancel those flows.
+ * Optional text prompts may be submitted blank. GitHub Copilot now defaults
+ * github.com through a select, and only asks for a domain after the user
+ * chooses GitHub Enterprise. Secret / select / manual-code prompts still
+ * require a non-empty answer so an accidental Continue click cannot cancel
+ * those flows.
  */
 
 export function authLoginAnswerAllowsEmpty(promptType: string): boolean {

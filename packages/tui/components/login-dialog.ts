@@ -98,7 +98,13 @@ export class LoginDialogComponent extends Container implements Focusable {
 
 		if (instructions) {
 			this.contentContainer.addChild(new Spacer(1));
-			this.contentContainer.addChild(new Text(theme.fg("warning", instructions), 1, 0));
+			const codeMatch = /^Enter this code:\s+(\S+)\s*$/.exec(instructions);
+			if (codeMatch?.[1]) {
+				this.contentContainer.addChild(new Text(theme.fg("muted", "Enter this code:"), 1, 0));
+				this.contentContainer.addChild(new Text(theme.bold(theme.fg("accent", codeMatch[1])), 1, 0));
+			} else {
+				this.contentContainer.addChild(new Text(theme.fg("warning", instructions), 1, 0));
+			}
 		}
 
 		// Try to open browser

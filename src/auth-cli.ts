@@ -18,6 +18,7 @@ import type { AuthInteraction } from "@earendil-works/pi-ai/compat";
 import chalk from "chalk";
 import { getAgentDir } from "./config.js";
 import { AuthStorage } from "./core/auth/auth-storage.js";
+import { resolveAuthSelectAnswer } from "./core/auth/login-prompts.js";
 import { getApiKeyOptions, getOAuthFlows } from "./core/auth/oauth.js";
 
 function printHelp(): void {
@@ -154,6 +155,11 @@ function tuiInteraction(signal: AbortSignal): AuthInteraction {
 					break;
 			}
 			const answer = (await answers.next()).trim();
+			if (prompt.type === "select") {
+				const selected = resolveAuthSelectAnswer(prompt.options, answer);
+				if (!selected) throw new Error("Login cancelled (empty input)");
+				return selected;
+			}
 			if (!answer && prompt.type !== "text") {
 				throw new Error("Login cancelled (empty input)");
 			}
@@ -164,7 +170,8 @@ function tuiInteraction(signal: AbortSignal): AuthInteraction {
 				emit(`Open this URL to continue: ${event.url}`);
 				if (event.instructions) emit(event.instructions);
 			} else if (event.type === "device_code") {
-				emit(`Enter code ${event.userCode} at ${event.verificationUri}`);
+				emit(`Open this URL to continue: ${event.verificationUri}`);
+				emit(`Enter code: ${event.userCode}`);
 			} else if (event.message) {
 				emit(event.message);
 			}

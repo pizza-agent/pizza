@@ -12,6 +12,7 @@ import type { ApiKeyAuth, ModelAuth, OAuthAuth } from "@earendil-works/pi-ai/com
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { devinOAuth } from "../devin/oauth.js";
 import { wrapCodexOAuthWithCliReuse } from "../openai-codex/oauth.js";
+import { wrapGitHubCopilotOAuthWithDefaultDomain } from "./github-copilot-oauth.js";
 
 /** A login-able OAuth flow: pi-ai `OAuthAuth` plus pizza display metadata. */
 export interface OAuthFlow {
@@ -29,7 +30,7 @@ export interface ApiKeyOption {
 	auth: ApiKeyAuth;
 }
 
-/** Flows whose login uses a local callback server. Device-code flows: github-copilot, kimi-coding, xai. */
+/** Flows whose login uses a local callback server. Device-code flows: github-copilot, kimi-coding, xai, meta. */
 const CALLBACK_SERVER_PROVIDERS = new Set(["anthropic", "openai-codex", "openrouter", "radius"]);
 
 /** Cached `builtinProviders()` — cheap to construct but avoid rebuilding on every request. */
@@ -50,6 +51,11 @@ function getBuiltinFlows(): OAuthFlow[] {
 			// (~/.codex/auth.json) over an interactive browser/device flow.
 			if (provider.id === "openai-codex") {
 				oauth = wrapCodexOAuthWithCliReuse(oauth);
+			}
+			// github-copilot: default github.com so personal accounts skip the
+			// optional enterprise-domain text prompt.
+			if (provider.id === "github-copilot") {
+				oauth = wrapGitHubCopilotOAuthWithDefaultDomain(oauth);
 			}
 			const name =
 				oauth.isSubscription && oauth.loginLabel ? oauth.loginLabel : oauth.name || provider.name;
