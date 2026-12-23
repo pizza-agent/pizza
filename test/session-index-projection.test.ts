@@ -36,6 +36,11 @@ function seedTurn(store: SqliteEventStore, threadId: string, text: string): void
 	store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { text }, thread_id: threadId });
 }
 
+function rebuiltActive(store: SqliteEventStore): { threadId?: string; sessionId?: string } {
+	const rebuilt = rebuildSessionIndex(store);
+	return { threadId: rebuilt.activeThreadId, sessionId: rebuilt.activeSessionId };
+}
+
 describe("session index projection", () => {
 	it("live index converges with a pure rebuild from the log", () => {
 		const store = new SqliteEventStore("ws_test", ":memory:");
@@ -94,6 +99,10 @@ describe("session index projection", () => {
 		expect(normalize(recovered.listSessions())).toEqual(expected);
 		// Active session must resolve to the open session in the active thread.
 		expect(recovered.getActiveSessionId()).toBe(manager.getActiveSessionId());
+		expect(rebuiltActive(store)).toEqual({
+			threadId: manager.getActiveThreadId(),
+			sessionId: manager.getActiveSessionId(),
+		});
 		store.close();
 	});
 

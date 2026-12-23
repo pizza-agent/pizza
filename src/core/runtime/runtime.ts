@@ -27,6 +27,7 @@ import type { CheckpointRef, RuntimeAdapter, RuntimeStatus } from "./types.js";
 import { LocalRuntimeAdapter } from "./local-runtime.js";
 import { CompactionEngine, type CompactionEngineSettings } from "../compaction/compaction-engine.js";
 import { getAgentDir } from "../../config.js";
+import { parseSessionRef } from "../session/session-ref.js";
 
 // ============================================================================
 // Runtime Configuration
@@ -853,7 +854,11 @@ export class EventSourcedRuntime {
 	 * Switch to a different session.
 	 */
 	switchSession(sessionId: string): void {
-		this.sessionManager?.switchTo(sessionId);
+		const parsed = parseSessionRef(sessionId);
+		if (parsed.workspaceId && parsed.workspaceId !== this.store.workspace_id) {
+			throw new Error(`Session belongs to a different workspace: ${parsed.workspaceId}`);
+		}
+		this.sessionManager?.switchToExistingSession(parsed.sessionId, "switch session");
 		this.refreshSystemPromptForCurrentSession();
 	}
 

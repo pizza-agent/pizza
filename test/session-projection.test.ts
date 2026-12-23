@@ -438,6 +438,57 @@ describe("SessionManager", () => {
 		}
 	});
 
+	it("restores the switched-to thread as active on reload", () => {
+		vi.useFakeTimers();
+		try {
+			let threadA = "";
+			let sessionA = "";
+			{
+				const mgr = new SessionManager(store, store);
+				vi.setSystemTime(new Date("2026-08-10T10:00:00Z"));
+				threadA = mgr.createThread("A", "user_explicit").thread_id;
+				sessionA = mgr.getActiveSessionId()!;
+				vi.setSystemTime(new Date("2026-08-10T11:00:00Z"));
+				mgr.createThread("B", "user_explicit");
+				mgr.switchToExistingSession(sessionA, "history tree switch");
+				mgr.dispose();
+			}
+
+			const reloaded = new SessionManager(store, store);
+			expect(reloaded.getActiveThreadId()).toBe(threadA);
+			expect(reloaded.getActiveSessionId()).toBe(sessionA);
+			reloaded.dispose();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("rebuilds the switched-to thread as active when the snapshot is missing", () => {
+		vi.useFakeTimers();
+		try {
+			let threadA = "";
+			let sessionA = "";
+			{
+				const mgr = new SessionManager(store, store);
+				vi.setSystemTime(new Date("2026-08-10T10:00:00Z"));
+				threadA = mgr.createThread("A", "user_explicit").thread_id;
+				sessionA = mgr.getActiveSessionId()!;
+				vi.setSystemTime(new Date("2026-08-10T11:00:00Z"));
+				mgr.createThread("B", "user_explicit");
+				mgr.switchToExistingSession(sessionA, "history tree switch");
+				mgr.dispose();
+			}
+
+			store.clearSessionIndex();
+			const rebuilt = new SessionManager(store, store);
+			expect(rebuilt.getActiveThreadId()).toBe(threadA);
+			expect(rebuilt.getActiveSessionId()).toBe(sessionA);
+			rebuilt.dispose();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("promotes a background thread to active when the user navigates into it", () => {
 		const mgr = new SessionManager(store, store);
 		const user = mgr.createSession("user_explicit", "User");
@@ -540,6 +591,20 @@ describe("SessionManager", () => {
 
 		const forked = mgr.forkFromSession(source.session_id);
 		expect(forked.event_range.start_event_id).toBe(source.event_range.start_event_id);
+	});
+
+	it("should not close an open session in another thread when forking", () => {
+		const mgr = new SessionManager(store, store);
+		mgr.createThread("A", "user_explicit");
+		const sessionA = mgr.getActiveSessionId()!;
+		mgr.createThread("B", "user_explicit");
+		const sessionB = mgr.getActiveSessionId()!;
+
+		mgr.forkFromSession(sessionA);
+
+		expect(mgr.getSession(sessionB)?.event_range.end_event_id).toBe("HEAD");
+		expect(mgr.getSession(sessionA)?.event_range.end_event_id).not.toBe("HEAD");
+		expect(mgr.getActiveSessionId()).not.toBe(sessionB);
 	});
 
 	it("should persist sessions to disk", () => {

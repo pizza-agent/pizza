@@ -33,6 +33,8 @@ import type { SessionDescriptor, ThreadDescriptor } from "./types.js";
 export interface SessionIndexState {
 	threads: Map<string, ThreadDescriptor>;
 	sessions: Map<string, SessionDescriptor>;
+	activeThreadId?: string;
+	activeSessionId?: string;
 }
 
 /** Event types that mutate the session index. Used for replay queries. */
@@ -50,6 +52,15 @@ function closeSession(state: SessionIndexState, sessionId: string | undefined, e
 	if (session && session.event_range.end_event_id === "HEAD") {
 		session.event_range.end_event_id = endEventId;
 	}
+}
+
+function setActiveSession(state: SessionIndexState, sessionId: string | undefined, threadId: string | undefined): void {
+	if (!sessionId) return;
+	const session = state.sessions.get(sessionId);
+	const resolvedThreadId = threadId ?? session?.thread_id;
+	if (!resolvedThreadId) return;
+	state.activeSessionId = sessionId;
+	state.activeThreadId = resolvedThreadId;
 }
 
 function applySessionCreated(state: SessionIndexState, event: SessionCreatedEvent): void {
@@ -84,6 +95,7 @@ function applySessionCreated(state: SessionIndexState, event: SessionCreatedEven
 		});
 	}
 	closeSession(state, p.closes_session_id, event.event_id);
+	setActiveSession(state, p.session_id, event.thread_id ?? p.thread?.thread_id);
 }
 
 function applySessionForked(state: SessionIndexState, event: SessionForkedEvent): void {
@@ -111,10 +123,12 @@ function applySessionForked(state: SessionIndexState, event: SessionForkedEvent)
 		});
 	}
 	closeSession(state, p.closes_session_id, event.event_id);
+	setActiveSession(state, p.new_session_id, event.thread_id);
 }
 
 function applySessionJumped(state: SessionIndexState, event: SessionJumpedEvent): void {
 	closeSession(state, event.payload.closes_session_id, event.event_id);
+	setActiveSession(state, event.payload.reopened_as ?? event.payload.target_session_id, event.thread_id);
 }
 
 function applySessionRenamed(state: SessionIndexState, event: SessionRenamedEvent): void {

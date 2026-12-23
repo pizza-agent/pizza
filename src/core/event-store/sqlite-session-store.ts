@@ -21,7 +21,14 @@ export class SqliteSessionStore implements SessionStore {
 		if (threads.length === 0 && sessions.length === 0) {
 			return undefined;
 		}
-		return { threads, sessions, watermark_sequence: this._loadWatermark() };
+		const meta = this._loadIndexMeta();
+		return {
+			threads,
+			sessions,
+			watermark_sequence: meta?.watermark_sequence,
+			active_thread_id: meta?.active_thread_id ?? undefined,
+			active_session_id: meta?.active_session_id ?? undefined,
+		};
 	}
 
 	/** Drop all thread/session rows and the watermark (used to rebuild a disposable projection). */
@@ -116,12 +123,19 @@ export class SqliteSessionStore implements SessionStore {
 		if (index.watermark_sequence !== undefined) {
 			this.db
 				.prepare(`
-					insert into session_index_meta (workspace_id, watermark_sequence)
-					values (?, ?)
+					insert into session_index_meta (workspace_id, watermark_sequence, active_thread_id, active_session_id)
+					values (?, ?, ?, ?)
 					on conflict(workspace_id) do update set
-						watermark_sequence = max(session_index_meta.watermark_sequence, excluded.watermark_sequence)
+						watermark_sequence = max(session_index_meta.watermark_sequence, excluded.watermark_sequence),
+						active_thread_id = coalesce(excluded.active_thread_id, session_index_meta.active_thread_id),
+						active_session_id = coalesce(excluded.active_session_id, session_index_meta.active_session_id)
 				`)
-				.run(this.workspaceId, index.watermark_sequence);
+				.run(
+					this.workspaceId,
+					index.watermark_sequence,
+					index.active_thread_id ?? null,
+					index.active_session_id ?? null,
+				);
 		}
 	}
 
@@ -163,6 +177,8 @@ export class SqliteSessionStore implements SessionStore {
 		this.db.exec("create index if not exists idx_sessions_context_parent_id on sessions(context_parent_session_id)");
 		// Zero-copy cross-workspace fork provenance (JSON: SessionSourceRef).
 		this._ensureColumn("sessions", "source_ref_json", "text");
+		this._ensureColumn("session_index_meta", "active_thread_id", "text");
+		this._ensureColumn("session_index_meta", "active_session_id", "text");
 	}
 
 	private _ensureColumn(table: string, column: string, type: string): void {
@@ -171,11 +187,13 @@ export class SqliteSessionStore implements SessionStore {
 		this.db.exec(`alter table ${table} add column ${column} ${type}`);
 	}
 
-	private _loadWatermark(): number | undefined {
+	private _loadIndexMeta(): { watermark_sequence?: number; active_thread_id?: string | null; active_session_id?: string | null } | undefined {
 		const row = this.db
-			.prepare("select watermark_sequence from session_index_meta where workspace_id = ?")
-			.get(this.workspaceId) as { watermark_sequence: number } | undefined;
-		return row?.watermark_sequence;
+			.prepare("select watermark_sequence, active_thread_id, active_session_id from session_index_meta where workspace_id = ?")
+			.get(this.workspaceId) as
+			| { watermark_sequence: number; active_thread_id?: string | null; active_session_id?: string | null }
+			| undefined;
+		return row;
 	}
 
 	private _loadThreads(): ThreadDescriptor[] {

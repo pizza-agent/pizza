@@ -87,6 +87,9 @@ export interface SessionIndex {
 	 * only when no sequence information is available).
 	 */
 	watermark_sequence?: number;
+	/** Last active thread/session as projected from SESSION_* events. */
+	active_thread_id?: string;
+	active_session_id?: string;
 }
 
 // ============================================================================

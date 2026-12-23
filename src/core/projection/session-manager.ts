@@ -260,7 +260,13 @@ export class SessionManager {
 			threadId: source.thread_id,
 		});
 
-		const closesPrevious = previousActive?.event_range.end_event_id === "HEAD";
+		// Only close the previously active session when it lives in the SAME thread as
+		// the fork. Threads are the isolation unit: forking/jumping into another
+		// thread must leave that thread's open session alive, otherwise history
+		// navigation silently destroys the conversation the user was in.
+		const closesPrevious =
+			previousActive?.thread_id === forked.thread_id &&
+			previousActive.event_range.end_event_id === "HEAD";
 		const forkedEvent = this.store.append({
 			actor_id: "runtime",
 			type: "SESSION_FORKED",
@@ -707,10 +713,7 @@ export class SessionManager {
 			if (rebuilt.sessions.size === 0 && rebuilt.threads.size === 0) return;
 			this.threads = rebuilt.threads;
 			this.sessions = rebuilt.sessions;
-			this._selectActiveFromIndex({
-				threads: Array.from(rebuilt.threads.values()),
-				sessions: Array.from(rebuilt.sessions.values()),
-			});
+			this._selectActiveFromIndex(rebuilt);
 			return;
 		}
 
@@ -726,13 +729,29 @@ export class SessionManager {
 		// Self-heal: replay SESSION_* / THREAD_* events the snapshot missed
 		// (crash between event append and snapshot persist). The reducer is the
 		// same one the live path conceptually applies, so replay converges.
-		const state: SessionIndexState = { threads: this.threads, sessions: this.sessions };
+		const state: SessionIndexState = {
+			threads: this.threads,
+			sessions: this.sessions,
+			activeThreadId: index.active_thread_id,
+			activeSessionId: index.active_session_id,
+		};
 		replayIndexEventsAfter(state, this.store, index.watermark_sequence ?? 0);
 
-		this._selectActiveFromIndex(index);
+		this._selectActiveFromIndex(state);
 	}
 
-	private _selectActiveFromIndex(index: Pick<SessionIndex, "threads" | "sessions">): void {
+	private _selectActiveFromIndex(state: SessionIndexState): void {
+		// The index is a projection of SESSION_* events, so the last active
+		// session/thread is recorded there. Prefer it over the creation-time
+		// heuristic: switching to an older thread must survive a restart.
+		const storedSession = state.activeSessionId ? state.sessions.get(state.activeSessionId) : undefined;
+		const storedThread = storedSession ? state.threads.get(storedSession.thread_id) : undefined;
+		if (storedSession && storedThread && storedThread.status !== "background") {
+			this.activeThreadId = storedSession.thread_id;
+			this.activeSessionId = storedSession.session_id;
+			return;
+		}
+
 		// Deterministically select the active thread on reload.
 		//
 		// Background threads (created by the scheduler for automated tasks)
@@ -746,19 +765,19 @@ export class SessionManager {
 		// thread wins" behavior, which depended on storage iteration order and
 		// could nondeterministically select a stale thread.
 		const interactiveThreadIds = new Set(
-			(index.threads ?? []).filter((t) => t.status === "active").map((t) => t.thread_id),
+			Array.from(state.threads.values()).filter((t) => t.status === "active").map((t) => t.thread_id),
 		);
 		if (interactiveThreadIds.size > 0) {
 			// Build a thread-created-at lookup so ties on session.created_at are
 			// broken deterministically by thread recency (never by iteration order).
 			const threadCreatedAt = new Map<string, number>();
-			for (const thread of index.threads ?? []) {
+			for (const thread of state.threads.values()) {
 				threadCreatedAt.set(thread.thread_id, thread.created_at);
 			}
 			let bestThreadId: string | undefined;
 			let bestSessionCreatedAt = -1;
 			let bestThreadCreatedAt = -1;
-			for (const session of this.sessions.values()) {
+			for (const session of state.sessions.values()) {
 				if (!interactiveThreadIds.has(session.thread_id)) continue;
 				const tca = threadCreatedAt.get(session.thread_id) ?? 0;
 				// Pick the thread whose latest session is newest; break ties by
@@ -775,7 +794,7 @@ export class SessionManager {
 			// Fallback: if an interactive thread has no sessions, take the most
 			// recently created interactive thread.
 			if (!bestThreadId) {
-				bestThreadId = (index.threads ?? [])
+				bestThreadId = Array.from(state.threads.values())
 					.filter((t) => t.status === "active")
 					.sort((a, b) => b.created_at - a.created_at)[0]?.thread_id;
 			}
@@ -783,7 +802,7 @@ export class SessionManager {
 		}
 
 		// Resolve the active session: the one at HEAD within the active thread.
-		for (const session of this.sessions.values()) {
+		for (const session of state.sessions.values()) {
 			if (session.event_range.end_event_id === "HEAD" && session.thread_id === this.activeThreadId) {
 				this.activeSessionId = session.session_id;
 			}
@@ -798,6 +817,8 @@ export class SessionManager {
 			// Snapshot watermark: everything up to the store's current head is
 			// reflected in this snapshot (mutations happen right after append).
 			watermark_sequence: this.store.head_sequence,
+			active_thread_id: this.activeThreadId,
+			active_session_id: this.activeSessionId,
 		};
 		this.sessionStore.saveSessionIndex(index);
 	}
