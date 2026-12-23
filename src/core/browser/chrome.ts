@@ -1,7 +1,10 @@
+import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
+import { type AxNode, type AxRef, formatAxTree } from "./ax-snapshot.js";
+import { parseKeyChord } from "./keys.js";
 import { CLICK_CENTER_FN, CLICK_FN, KEY_ENTER_FN, SCROLL_FN, SNAPSHOT_FN, TYPE_FN, URL_FN } from "./page-fns.js";
 
 export interface BrowserBackend {
@@ -88,12 +91,19 @@ interface PendingCall {
 	reject: (err: Error) => void;
 }
 
+type CdpEventHandler = (method: string, params: Record<string, unknown>, sessionId?: string) => void;
+
 /** Minimal raw CDP client over the browser-level WebSocket. */
 class CdpClient {
 	private ws?: WebSocket;
 	private seq = 0;
 	private pending = new Map<number, PendingCall>();
 	private connected = false;
+	private onEvent?: CdpEventHandler;
+
+	setEventHandler(handler: CdpEventHandler | undefined): void {
+		this.onEvent = handler;
+	}
 
 	async connect(wsUrl: string, timeoutMs: number): Promise<void> {
 		await new Promise<void>((resolve, reject) => {
@@ -114,6 +124,8 @@ class CdpClient {
 						this.pending.delete(msg.id);
 						if (msg.error) call.reject(new Error(msg.error.message ?? "CDP error"));
 						else call.resolve(msg.result);
+					} else if (typeof msg.method === "string") {
+						this.onEvent?.(msg.method, (msg.params ?? {}) as Record<string, unknown>, msg.sessionId);
 					}
 				} catch { /* ignore malformed frames */ }
 			});
@@ -154,6 +166,44 @@ interface TargetInfo {
 	url: string;
 }
 
+interface FrameTree {
+	frame: { id: string; url?: string; name?: string };
+	childFrames?: FrameTree[];
+}
+
+interface ConsoleEntry {
+	type: string;
+	text: string;
+}
+
+interface NetworkEntry {
+	id: string;
+	method: string;
+	url: string;
+	status?: number;
+	error?: string;
+}
+
+interface DialogRecord {
+	type: string;
+	message: string;
+	defaultPrompt?: string;
+	handled: "accept" | "dismiss";
+}
+
+interface DownloadRecord {
+	guid: string;
+	url: string;
+	suggestedFilename: string;
+	state: string;
+	path?: string;
+}
+
+const CONSOLE_CAP = 200;
+const NETWORK_CAP = 200;
+const SNAPSHOT_REF_CAP = 400;
+const SNAPSHOT_LINE_CAP = 800;
+
 class ChromeBackend implements BrowserBackend {
 	private client?: CdpClient;
 	private activeTargetId?: string;
@@ -161,6 +211,17 @@ class ChromeBackend implements BrowserBackend {
 	private stopped = false;
 	private connecting = false;
 	private permissionDenied = false;
+	private axRefs = new Map<string, AxRef>();
+	private iframeSessions = new Map<string, string>();
+	private consoleLog: ConsoleEntry[] = [];
+	private networkLog: NetworkEntry[] = [];
+	private networkById = new Map<string, NetworkEntry>();
+	private lastDialog?: DialogRecord;
+	private nextDialog: "accept" | "dismiss" | undefined;
+	private nextDialogPrompt?: string;
+	private downloads: DownloadRecord[] = [];
+	private downloadDir = join(tmpdir(), "pizza-browser-downloads");
+	private downloadsReady = false;
 
 	state() {
 		return this.client?.open ? "connected" as const : this.stopped ? "disconnected" as const : "waiting" as const;
@@ -192,10 +253,13 @@ class ChromeBackend implements BrowserBackend {
 					if (wsUrl) {
 						this.permissionDenied = false;
 						const client = new CdpClient();
+						client.setEventHandler((method, params, sessionId) => this.onCdpEvent(method, params, sessionId));
 						await client.connect(wsUrl, 10_000);
 						await client.send("Browser.getVersion");
 						this.client = client;
 						client.send("Target.setDiscoverTargets", { discover: true }).catch(() => {});
+						client.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+						void this.ensureDownloads(client);
 						break;
 					}
 				} catch { /* retry — user may not have clicked Allow yet */ }
@@ -210,11 +274,136 @@ class ChromeBackend implements BrowserBackend {
 		this.client?.close();
 		this.client = undefined;
 		this.sessionId = undefined;
+		this.axRefs.clear();
+		this.iframeSessions.clear();
 	}
 
 	private requireClient(): CdpClient {
 		if (!this.client?.open) throw new Error(`${this.status()}; use _browser connect chrome again`);
 		return this.client;
+	}
+
+	private pushConsole(entry: ConsoleEntry): void {
+		this.consoleLog.push(entry);
+		if (this.consoleLog.length > CONSOLE_CAP) this.consoleLog.splice(0, this.consoleLog.length - CONSOLE_CAP);
+	}
+
+	private pushNetwork(entry: NetworkEntry): void {
+		this.networkLog.push(entry);
+		this.networkById.set(entry.id, entry);
+		if (this.networkLog.length > NETWORK_CAP) {
+			const dropped = this.networkLog.splice(0, this.networkLog.length - NETWORK_CAP);
+			for (const item of dropped) this.networkById.delete(item.id);
+		}
+	}
+
+	private onCdpEvent(method: string, params: Record<string, unknown>, sessionId?: string): void {
+		if (method === "Runtime.consoleAPICalled") {
+			const type = String(params.type ?? "log");
+			const args = Array.isArray(params.args) ? params.args as Array<{ value?: unknown; description?: string }> : [];
+			const text = args.map(a => a.value !== undefined ? String(a.value) : (a.description ?? "")).join(" ");
+			this.pushConsole({ type, text: text.slice(0, 2000) });
+			return;
+		}
+		if (method === "Runtime.exceptionThrown") {
+			const details = params.exceptionDetails as { text?: string; exception?: { description?: string } } | undefined;
+			const text = details?.exception?.description ?? details?.text ?? "exception";
+			this.pushConsole({ type: "error", text: String(text).slice(0, 2000) });
+			return;
+		}
+		if (method === "Network.requestWillBeSent") {
+			const request = params.request as { url?: string; method?: string } | undefined;
+			const id = String(params.requestId ?? "");
+			if (!id) return;
+			this.pushNetwork({ id, method: request?.method ?? "GET", url: request?.url ?? "" });
+			return;
+		}
+		if (method === "Network.responseReceived") {
+			const id = String(params.requestId ?? "");
+			const response = params.response as { status?: number; url?: string } | undefined;
+			const existing = this.networkById.get(id);
+			if (existing) existing.status = response?.status;
+			else if (id) this.pushNetwork({ id, method: "GET", url: response?.url ?? "", status: response?.status });
+			return;
+		}
+		if (method === "Network.loadingFailed") {
+			const id = String(params.requestId ?? "");
+			const existing = this.networkById.get(id);
+			if (existing) existing.error = String(params.errorText ?? "failed");
+			return;
+		}
+		if (method === "Page.javascriptDialogOpening") {
+			void this.handleDialog(params, sessionId);
+			return;
+		}
+		if (method === "Browser.downloadWillBegin") {
+			const guid = String(params.guid ?? "");
+			this.downloads.push({
+				guid,
+				url: String(params.url ?? ""),
+				suggestedFilename: String(params.suggestedFilename ?? guid),
+				state: "started",
+				path: join(this.downloadDir, String(params.suggestedFilename ?? guid)),
+			});
+			return;
+		}
+		if (method === "Browser.downloadProgress") {
+			const guid = String(params.guid ?? "");
+			const rec = this.downloads.find(d => d.guid === guid);
+			if (rec) rec.state = String(params.state ?? rec.state);
+			return;
+		}
+		if (method === "Target.attachedToTarget") {
+			const info = params.targetInfo as { type?: string; url?: string; targetId?: string } | undefined;
+			const attached = typeof params.sessionId === "string" ? params.sessionId : undefined;
+			if (attached && info?.type === "iframe") {
+				if (info.url) this.iframeSessions.set(info.url, attached);
+				if (info.targetId) this.iframeSessions.set(info.targetId, attached);
+				void this.enablePage(this.client, attached);
+			}
+		}
+	}
+
+	private async handleDialog(params: Record<string, unknown>, sessionId?: string): Promise<void> {
+		const type = String(params.type ?? "alert");
+		const message = String(params.message ?? "");
+		const defaultPrompt = typeof params.defaultPrompt === "string" ? params.defaultPrompt : undefined;
+		let accept = type === "alert";
+		if (this.nextDialog === "accept") accept = true;
+		if (this.nextDialog === "dismiss") accept = false;
+		const promptText = this.nextDialogPrompt;
+		this.nextDialog = undefined;
+		this.nextDialogPrompt = undefined;
+		this.lastDialog = { type, message, defaultPrompt, handled: accept ? "accept" : "dismiss" };
+		const sid = sessionId ?? this.sessionId;
+		if (!this.client?.open || !sid) return;
+		await this.client.send("Page.handleJavaScriptDialog", {
+			accept,
+			...(promptText !== undefined ? { promptText } : {}),
+		}, sid).catch(() => {});
+	}
+
+	private async ensureDownloads(client: CdpClient): Promise<void> {
+		if (this.downloadsReady) return;
+		try {
+			mkdirSync(this.downloadDir, { recursive: true });
+			await client.send("Browser.setDownloadBehavior", {
+				behavior: "allow",
+				downloadPath: this.downloadDir,
+				eventsEnabled: true,
+			});
+			this.downloadsReady = true;
+		} catch { /* older Chrome may lack Browser.setDownloadBehavior */ }
+	}
+
+	private async enablePage(client: CdpClient | undefined, sessionId: string): Promise<void> {
+		if (!client?.open) return;
+		await client.send("Page.enable", {}, sessionId).catch(() => {});
+		await client.send("Runtime.enable", {}, sessionId).catch(() => {});
+		await client.send("DOM.enable", {}, sessionId).catch(() => {});
+		await client.send("Accessibility.enable", {}, sessionId).catch(() => {});
+		await client.send("Network.enable", {}, sessionId).catch(() => {});
+		await client.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId).catch(() => {});
 	}
 
 	private async pageTargets(client: CdpClient): Promise<TargetInfo[]> {
@@ -229,7 +418,9 @@ class ChromeBackend implements BrowserBackend {
 		const res = await client.send<{ sessionId: string }>("Target.attachToTarget", { targetId: target, flatten: true });
 		this.activeTargetId = target;
 		this.sessionId = res.sessionId;
-		await client.send("Page.enable", {}, res.sessionId).catch(() => {});
+		this.axRefs.clear();
+		await this.enablePage(client, res.sessionId);
+		await this.ensureDownloads(client);
 		return res.sessionId;
 	}
 
@@ -244,6 +435,98 @@ class ChromeBackend implements BrowserBackend {
 			throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? "page evaluation failed");
 		}
 		return res.result?.value;
+	}
+
+	private sessionFor(ref: AxRef): string {
+		return ref.sessionId || this.sessionId || "";
+	}
+
+	private lookupAx(raw: string | undefined): AxRef | undefined {
+		if (!raw) return undefined;
+		return this.axRefs.get(raw.replace(/^@/, ""));
+	}
+
+	private async clickAx(client: CdpClient, ref: AxRef): Promise<boolean> {
+		const sessionId = this.sessionFor(ref);
+		await client.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: ref.backendDOMNodeId }, sessionId).catch(() => {});
+		const quads = await client.send<{ quads?: number[][] }>("DOM.getContentQuads", { backendNodeId: ref.backendDOMNodeId }, sessionId).catch(() => undefined);
+		const quad = quads?.quads?.[0];
+		if (!quad || quad.length < 8) return false;
+		const x = (quad[0]! + quad[2]! + quad[4]! + quad[6]!) / 4;
+		const y = (quad[1]! + quad[3]! + quad[5]! + quad[7]!) / 4;
+		for (const type of ["mousePressed", "mouseReleased"] as const) {
+			await client.send("Input.dispatchMouseEvent", {
+				type, x, y, button: "left", clickCount: 1,
+			}, this.sessionId);
+		}
+		return true;
+	}
+
+	private async typeAx(client: CdpClient, ref: AxRef, text: string): Promise<boolean> {
+		const sessionId = this.sessionFor(ref);
+		try {
+			await client.send("DOM.focus", { backendNodeId: ref.backendDOMNodeId }, sessionId);
+		} catch {
+			return false;
+		}
+		const selectAll = process.platform === "darwin" ? "Meta+A" : "Control+A";
+		await this.dispatchKey(client, this.sessionId!, selectAll).catch(() => {});
+		await client.send("Input.insertText", { text }, this.sessionId);
+		return true;
+	}
+
+	private async dispatchKey(client: CdpClient, sessionId: string, spec: string): Promise<void> {
+		const chord = parseKeyChord(spec);
+		const base = {
+			key: chord.key,
+			code: chord.code,
+			windowsVirtualKeyCode: chord.windowsVirtualKeyCode,
+			nativeVirtualKeyCode: chord.windowsVirtualKeyCode,
+			modifiers: chord.modifiers,
+		};
+		await client.send("Input.dispatchKeyEvent", { type: "keyDown", ...base, text: chord.text }, sessionId);
+		if (chord.text) await client.send("Input.dispatchKeyEvent", { type: "char", ...base, text: chord.text }, sessionId);
+		await client.send("Input.dispatchKeyEvent", { type: "keyUp", ...base }, sessionId);
+	}
+
+	private async snapshotAx(client: CdpClient, sessionId: string): Promise<string | undefined> {
+		const title = await this.evalInPage(client, sessionId, "document.title").catch(() => "");
+		const url = await this.evalInPage(client, sessionId, URL_FN).catch(() => "");
+		const body = await this.evalInPage(client, sessionId, `(document.body?.innerText || "").slice(0, 24000)`).catch(() => "");
+		const lines: string[] = [String(title ?? ""), String(url ?? ""), String(body ?? "")];
+		this.axRefs = new Map();
+		const nextId = { n: 0 };
+
+		const walk = async (tree: FrameTree, depth: number, sid: string) => {
+			if (depth > 0) {
+				const label = tree.frame.name || tree.frame.url || tree.frame.id;
+				lines.push(`${"  ".repeat(depth)}iframe ${label}`);
+			}
+			const frameSession = (tree.frame.url && this.iframeSessions.get(tree.frame.url)) || sid;
+			try {
+				const ax = await client.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree", { frameId: tree.frame.id }, frameSession);
+				formatAxTree(ax.nodes ?? [], frameSession, this.axRefs, nextId, depth > 0 ? "  ".repeat(depth) : "", SNAPSHOT_REF_CAP, SNAPSHOT_LINE_CAP, lines);
+			} catch {
+				try {
+					const ax = await client.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree", {}, frameSession);
+					formatAxTree(ax.nodes ?? [], frameSession, this.axRefs, nextId, depth > 0 ? "  ".repeat(depth) : "", SNAPSHOT_REF_CAP, SNAPSHOT_LINE_CAP, lines);
+				} catch {
+					if (depth > 0) lines.push(`${"  ".repeat(depth)}(frame snapshot unavailable)`);
+					else throw new Error("accessibility snapshot failed");
+				}
+			}
+			for (const child of tree.childFrames ?? []) await walk(child, depth + 1, sid);
+		};
+
+		try {
+			const res = await client.send<{ frameTree: FrameTree }>("Page.getFrameTree", {}, sessionId);
+			await walk(res.frameTree, 0, sessionId);
+		} catch {
+			const ax = await client.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree", {}, sessionId);
+			formatAxTree(ax.nodes ?? [], sessionId, this.axRefs, nextId, "", SNAPSHOT_REF_CAP, SNAPSHOT_LINE_CAP, lines);
+		}
+		if (this.axRefs.size === 0 && lines.length <= 3) return undefined;
+		return lines.join("\n");
 	}
 
 	async request(action: string, args: string[], flags: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
@@ -265,6 +548,8 @@ class ChromeBackend implements BrowserBackend {
 			const res = await client.send<{ targetId: string }>("Target.createTarget", { url, newWindow: false, background: false });
 			this.activeTargetId = res.targetId;
 			this.sessionId = undefined;
+			this.axRefs.clear();
+			await this.attach(client, res.targetId).catch(() => {});
 			return `opened ${url}\nactive tab: ${res.targetId}`;
 		}
 
@@ -275,8 +560,63 @@ class ChromeBackend implements BrowserBackend {
 			if (!target) throw new Error(`No tab ${args[0]}`);
 			this.activeTargetId = target.targetId;
 			this.sessionId = undefined;
+			this.axRefs.clear();
 			await client.send("Target.activateTarget", { targetId: target.targetId }).catch(() => {});
+			await this.attach(client, target.targetId).catch(() => {});
 			return `active tab: t${n} ${target.url}`;
+		}
+
+		if (action === "console" || action === "network") {
+			try {
+				if (!this.activeTargetId) {
+					const targets = await this.pageTargets(client);
+					if (targets[0]) this.activeTargetId = targets[0].targetId;
+				}
+				if (this.activeTargetId) await this.attach(client);
+			} catch { /* logs can still be empty if no tab is ready */ }
+			if (action === "console") {
+				if (flags.clear) this.consoleLog = [];
+				if (!this.consoleLog.length) return "(no console messages)";
+				return this.consoleLog.map(e => `[${e.type}] ${e.text}`).join("\n");
+			}
+			if (flags.clear) {
+				this.networkLog = [];
+				this.networkById.clear();
+			}
+			if (this.networkLog.length) {
+				return this.networkLog.map(e => {
+					const status = e.error ? e.error : (e.status ?? "pending");
+					return `${e.method} ${status} ${e.url}`;
+				}).join("\n");
+			}
+			if (this.sessionId) {
+				const past = await this.evalInPage(client, this.sessionId, `(() => {
+					const entries = performance.getEntriesByType("navigation").concat(performance.getEntriesByType("resource"));
+					return entries.map(e => (e.initiatorType || "GET") + " " + e.name).join("\\n");
+				})()`).catch(() => "");
+				if (typeof past === "string" && past.trim()) return past;
+			}
+			return "(no network requests)";
+		}
+		if (action === "downloads") {
+			if (!this.downloads.length) return `(no downloads; files land in ${this.downloadDir})`;
+			return this.downloads.map(d => `${d.state} ${d.suggestedFilename} ${d.url}${d.path ? ` -> ${d.path}` : ""}`).join("\n");
+		}
+		if (action === "dialog") {
+			const verb = (args[0] ?? "").toLowerCase();
+			if (verb === "accept") {
+				this.nextDialog = "accept";
+				this.nextDialogPrompt = args.slice(1).join(" ") || (typeof flags.text === "string" ? flags.text : undefined);
+				return "next dialog will be accepted";
+			}
+			if (verb === "dismiss") {
+				this.nextDialog = "dismiss";
+				this.nextDialogPrompt = undefined;
+				return "next dialog will be dismissed";
+			}
+			if (!this.lastDialog) return "(no dialog yet; default is dismiss, alert is accepted. Run _browser dialog accept before the action that opens a confirm/prompt.)";
+			const prompt = this.lastDialog.defaultPrompt ? ` prompt=${this.lastDialog.defaultPrompt}` : "";
+			return `${this.lastDialog.type}: ${this.lastDialog.message}${prompt} [${this.lastDialog.handled}]`;
 		}
 
 		// Everything below needs an attached page.
@@ -297,10 +637,14 @@ class ChromeBackend implements BrowserBackend {
 
 		switch (action) {
 			case "snapshot": {
+				const ax = await this.snapshotAx(client, sessionId).catch(() => undefined);
+				if (ax) return ax;
 				const text = await this.evalInPage(client, sessionId, SNAPSHOT_FN);
 				return typeof text === "string" && text ? text : "(empty snapshot)";
 			}
 			case "click": {
+				const ax = this.lookupAx(args[0]);
+				if (ax && await this.clickAx(client, ax)) return "clicked";
 				const center = await this.evalInPage(client, sessionId, `${CLICK_CENTER_FN}(${JSON.stringify(args[0])})`) as { x: number; y: number } | null;
 				if (center) {
 					for (const type of ["mousePressed", "mouseReleased"] as const) {
@@ -315,14 +659,26 @@ class ChromeBackend implements BrowserBackend {
 				return "clicked";
 			}
 			case "type": {
-				const err = await this.evalInPage(client, sessionId, `${TYPE_FN}(${JSON.stringify(args[0])}, ${JSON.stringify(args.slice(1).join(" ") || (typeof flags.text === "string" ? flags.text : ""))})`);
+				const typed = args.slice(1).join(" ") || (typeof flags.text === "string" ? flags.text : "");
+				const ax = this.lookupAx(args[0]);
+				if (ax && await this.typeAx(client, ax, typed)) return "typed";
+				const err = await this.evalInPage(client, sessionId, `${TYPE_FN}(${JSON.stringify(args[0])}, ${JSON.stringify(typed)})`);
 				if (typeof err === "string") throw new Error(err);
 				return "typed";
 			}
 			case "key": {
-				const err = await this.evalInPage(client, sessionId, KEY_ENTER_FN);
-				if (typeof err === "string") throw new Error(err);
-				return "submitted";
+				const spec = args.join(" ") || "Enter";
+				try {
+					await this.dispatchKey(client, sessionId, spec);
+					return `pressed ${spec}`;
+				} catch (err) {
+					if (spec.toLowerCase() === "enter") {
+						const fallback = await this.evalInPage(client, sessionId, KEY_ENTER_FN);
+						if (typeof fallback === "string") throw new Error(fallback);
+						return "submitted";
+					}
+					throw err;
+				}
 			}
 			case "scroll": {
 				await this.evalInPage(client, sessionId, `${SCROLL_FN}(${JSON.stringify(args[0] ?? "down")}, ${Number(flags.amount ?? args[1] ?? 600)})`);

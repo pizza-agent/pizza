@@ -6,8 +6,8 @@ Optional native desktop control for Pizza. It wraps the
 tool. Pizza keeps planning, retry, pause, resume, and approval. agent-desktop
 has no model loop, and this extension does not add one.
 
-Web pages stay on `_browser` / the `agent-browser` built-in. Do not drive
-browser page content through the accessibility tree.
+Prefer `_browser` / the `agent-browser` built-in for web pages. `_desktop`
+may also drive a browser window when that is the better path.
 
 
 ## Enable

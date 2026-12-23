@@ -2,8 +2,8 @@
  * Pure policy for the agent-desktop execution layer.
  *
  * Pizza keeps the decisions: which commands exist, which ones need a fresh
- * snapshot, which ones are irreversible, and which targets are web pages.
- * agent-desktop stays a CLI that returns one JSON envelope.
+ * snapshot, and which ones are irreversible. agent-desktop stays a CLI that
+ * returns one JSON envelope.
  */
 
 import type { ToolCallIntent } from "../../core/intent/types.js";
@@ -151,33 +151,6 @@ const DESTRUCTIVE_KEYS = new Set([
 const DESTRUCTIVE_NAME =
 	/\b(send|pay|paid|purchase|buy|checkout|delete|remove|erase|logout|log out|sign out|signout|transfer|subscribe|unsubscribe|deactivate)\b|place order|confirm payment|change password|delete account|close account|account settings/i;
 
-const BROWSER_APPS = new Set([
-	"safari",
-	"google chrome",
-	"chrome",
-	"chromium",
-	"google chrome canary",
-	"firefox",
-	"firefox developer edition",
-	"microsoft edge",
-	"edge",
-	"arc",
-	"brave",
-	"brave browser",
-	"opera",
-	"vivaldi",
-	"webkit",
-	"orion",
-	"com.apple.safari",
-	"com.google.chrome",
-	"com.microsoft.edgemac",
-	"com.microsoft.edge",
-	"org.mozilla.firefox",
-]);
-
-/** Shell surfaces that are not web page content, even when the app is a browser. */
-const CHROME_SURFACES = new Set(["menubar", "menu", "dock", "menu-bar-extras"]);
-
 const REF_RE = /@[A-Za-z0-9]+:e\d+/g;
 
 export interface DesktopParams {
@@ -192,7 +165,7 @@ export interface DesktopParams {
 
 export interface RefFreshness {
 	ok: boolean;
-	code?: "STALE_REF" | "WEB_PAGE";
+	code?: "STALE_REF";
 	message?: string;
 }
 
@@ -226,11 +199,6 @@ export function snapshotIdOfRef(ref: string): string | undefined {
 	return match?.[1];
 }
 
-export function isBrowserApp(name: string | undefined): boolean {
-	if (!name) return false;
-	return BROWSER_APPS.has(name.trim().toLowerCase());
-}
-
 export function isWebRole(role: string | undefined): boolean {
 	if (!role) return false;
 	return /webarea|axwebarea|^web$|^html$/i.test(role.trim());
@@ -255,17 +223,6 @@ function flagValue(args: readonly string[], name: string): string | undefined {
 export function argsWithSurface(args: readonly string[], surface: string | undefined): string[] {
 	if (!surface || flagValue(args, "surface")) return [...args];
 	return [...args, "--surface", surface];
-}
-
-/** Browser window content stays on `_browser`. Menu-bar and dock surfaces are not page content. */
-export function isBrowserPageRequest(subcommand: string, args: readonly string[], boundApp?: string): boolean {
-	if (NO_SESSION.has(subcommand) || subcommand === "launch" || subcommand === "list-apps" || subcommand === "list-windows" || subcommand === "close-app") {
-		return false;
-	}
-	const surface = flagValue(args, "surface");
-	if (surface && CHROME_SURFACES.has(surface.trim().toLowerCase())) return false;
-	const app = flagValue(args, "app") ?? boundApp;
-	return isBrowserApp(app);
 }
 
 export function pressKey(args: readonly string[]): string | undefined {
@@ -345,14 +302,6 @@ export function checkRefFreshness(
 				ok: false,
 				code: "STALE_REF",
 				message: `Ref ${ref} is not from the current snapshot (${binding.snapshotId}) for this thread. Run _desktop snapshot again and use the new refs.`,
-			};
-		}
-		const role = binding.elements?.[ref]?.role;
-		if (isWebRole(role)) {
-			return {
-				ok: false,
-				code: "WEB_PAGE",
-				message: `Ref ${ref} is web page content. Use _browser (agent-browser) for web pages; _desktop is for native desktop apps.`,
 			};
 		}
 	}

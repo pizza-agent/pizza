@@ -8,7 +8,7 @@
  * `cli` tool.
  *
  * On by default; disable with `pizza builtin disable agent-desktop`.
- * Requires OS accessibility permission. Web pages stay on `_browser`.
+ * Requires OS accessibility permission. Prefer `_browser` for web pages.
  */
 
 import { getAgentDir } from "../../config.js";
@@ -175,7 +175,7 @@ const USAGE = `Usage:
 
 const PROMPT_HINT = `## desktop automation (agent-desktop)
 
-Native desktop apps only, through the \`_desktop\` cli command. Web pages stay on \`_browser\` (agent-browser). Do not drive browser page content from here.
+Native desktop apps, through the \`_desktop\` cli command. Prefer \`_browser\` (agent-browser) for web pages; \`_desktop\` may also drive a browser window when needed.
 
   _desktop snapshot --app Notes -i --compact
   _desktop click @<snapshot>:eN
@@ -240,7 +240,7 @@ export const createAgentDesktopExtension: ExtensionFactory = (pizza: ExtensionAP
 				case "enable":
 					persistDisabled(cwd, false);
 					setActiveDesktopCwd(cwd);
-					notify(ctx, "agent-desktop enabled. Grant Accessibility with /desktop permissions before the first action. Web pages stay on /browser.", "info");
+					notify(ctx, "agent-desktop enabled. Grant Accessibility with /desktop permissions before the first action. Prefer /browser for web pages.", "info");
 					return;
 				case "disable":
 					persistDisabled(cwd, true);

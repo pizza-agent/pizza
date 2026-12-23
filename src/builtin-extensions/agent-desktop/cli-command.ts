@@ -20,7 +20,6 @@ import {
 	DESKTOP_COMMAND_NAME,
 	argsWithSurface,
 	extractRefs,
-	isBrowserPageRequest,
 	isMutating,
 	isRejectedCommand,
 	needsDesktopSession,
@@ -77,8 +76,8 @@ function helpText(): string {
 	return [
 		"_desktop — observe and act on native desktop apps via agent-desktop",
 		"",
-		"Web pages stay on `_browser` (agent-browser). Do not use desktop",
-		"accessibility to drive browser page content. macOS (Accessibility / AX)",
+		"Prefer `_browser` (agent-browser) for web pages. `_desktop` may also",
+		"drive a browser window when needed. macOS (Accessibility / AX)",
 		"is the supported path. Windows (UI Automation) and Linux (AT-SPI) run",
 		"the same commands with the platform limits below.",
 		caveat ? `\n${caveat}\n` : "",
@@ -340,12 +339,12 @@ function forgetSession(cwd: string): void {
 
 export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 	name: DESKTOP_COMMAND_NAME,
-	description: "Observe and act on native desktop apps (agent-desktop). Web pages use _browser.",
+	description: "Observe and act on native desktop apps (agent-desktop). Prefer _browser for web pages.",
 	usage: "_desktop <snapshot|click|type|press|...> [flags]",
 	help: helpText(),
 	executionMode: "sequential",
 	promptGuidelines: [
-		"Use _desktop for native desktop apps only. Web pages stay on _browser (agent-browser); never drive page content through desktop accessibility.",
+		"Prefer _browser (agent-browser) for web pages. _desktop may also drive a browser window when needed.",
 		"Call _desktop snapshot, act on the returned @<snapshot>:eN refs, then snapshot again. Refs are bound to this workspace and thread and go stale after an action or when the user takes over.",
 		"Send, pay, delete, quit, and account-setting actions wait for runtime approval. Do not batch desktop commands.",
 	],
@@ -401,14 +400,6 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 		const current = loadDesktopSession(ctx.cwd);
 		const binding = current.threads[threadId];
 		const requestArgs = argsWithSurface(params.args, binding?.surface);
-		if (isBrowserPageRequest(subcommand, requestArgs, binding?.app)) {
-			return blocked(
-				ctx,
-				subcommand,
-				"WEB_PAGE",
-				"That target is a web browser. Use _browser (agent-browser) for web pages. _desktop only drives native desktop apps. Menu bar, dock, and menu-bar extras are the exception.",
-			);
-		}
 
 		const needsGrant = !["status", "permissions", "version", "skills", "help"].includes(subcommand);
 		if (needsGrant) {
@@ -508,15 +499,6 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 		if (!envelope) {
 			const message = run.stderr.trim() || run.stdout.trim() || `agent-desktop exited ${run.code}. Reinstall Pizza if its bundled CLI is missing.`;
 			return blocked(ctx, subcommand, "CLI", message, "error");
-		}
-
-		if ((subcommand === "snapshot" || subcommand === "find") && envelope.ok === true && isBrowserPageRequest(subcommand, requestArgs, typeof envelope.data?.app === "string" ? envelope.data.app : undefined)) {
-			return blocked(
-				ctx,
-				subcommand,
-				"WEB_PAGE",
-				`Refusing to drive ${String(envelope.data?.app)} page content. Use _browser (agent-browser) for web pages.`,
-			);
 		}
 
 		let snapshotId: string | undefined;
