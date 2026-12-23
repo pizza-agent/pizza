@@ -545,11 +545,12 @@ class ChromeBackend implements BrowserBackend {
 
 		if (action === "open") {
 			const url = args[0];
-			const res = await client.send<{ targetId: string }>("Target.createTarget", { url, newWindow: false, background: false });
+			const res = await client.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", newWindow: false, background: false });
 			this.activeTargetId = res.targetId;
 			this.sessionId = undefined;
 			this.axRefs.clear();
-			await this.attach(client, res.targetId).catch(() => {});
+			const sessionId = await this.attach(client, res.targetId);
+			await client.send("Page.navigate", { url }, sessionId);
 			return `opened ${url}\nactive tab: ${res.targetId}`;
 		}
 
@@ -583,20 +584,26 @@ class ChromeBackend implements BrowserBackend {
 				this.networkLog = [];
 				this.networkById.clear();
 			}
-			if (this.networkLog.length) {
-				return this.networkLog.map(e => {
-					const status = e.error ? e.error : (e.status ?? "pending");
-					return `${e.method} ${status} ${e.url}`;
-				}).join("\n");
-			}
+			const lines = this.networkLog.map(e => {
+				const status = e.error ? e.error : (e.status ?? "pending");
+				return `${e.method} ${status} ${e.url}`;
+			});
+			const seen = new Set(this.networkLog.map(e => e.url));
 			if (this.sessionId) {
 				const past = await this.evalInPage(client, this.sessionId, `(() => {
 					const entries = performance.getEntriesByType("navigation").concat(performance.getEntriesByType("resource"));
 					return entries.map(e => (e.initiatorType || "GET") + " " + e.name).join("\\n");
 				})()`).catch(() => "");
-				if (typeof past === "string" && past.trim()) return past;
+				if (typeof past === "string") {
+					for (const line of past.split("\n")) {
+						const url = line.slice(line.indexOf(" ") + 1);
+						if (!line.trim() || seen.has(url)) continue;
+						seen.add(url);
+						lines.push(line);
+					}
+				}
 			}
-			return "(no network requests)";
+			return lines.length ? lines.join("\n") : "(no network requests)";
 		}
 		if (action === "downloads") {
 			if (!this.downloads.length) return `(no downloads; files land in ${this.downloadDir})`;
