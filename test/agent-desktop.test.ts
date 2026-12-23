@@ -312,13 +312,18 @@ describe("agent-desktop simulated CLI", () => {
 		expect(sim.calls.some((call) => ["batch", "key-down", "key-up", "mouse-down", "mouse-up"].includes(call.args[0] ?? ""))).toBe(false);
 	});
 
-	it("keeps web pages on _browser and still allows a browser's menu bar", async () => {
+	it("recommends _browser for web pages and still allows driving a browser window", async () => {
 		enable(workspaceA);
 		expect(desktopBuiltinCommand.promptGuidelines?.join("\n")).toContain("_browser");
+		expect(desktopBuiltinCommand.promptGuidelines?.join("\n")).not.toMatch(/never drive page content/i);
 		const page = await run(workspaceA, "thread-a", ["snapshot", "--app", "Safari"]);
-		expect(page.body.error.code).toBe("WEB_PAGE");
-		expect(page.body.error.message).toContain("_browser");
-		expect(sim.calls.some((call) => call.args[0] === "snapshot" && call.args.includes("Safari"))).toBe(false);
+		expect(page.body.ok).toBe(true);
+		expect(sim.calls.some((call) => call.args[0] === "snapshot" && call.args.includes("Safari"))).toBe(true);
+		const web = page.body.elements.find((element: { role?: string }) => element.role === "webarea");
+		expect(web.ref_id).toMatch(/^@s\d+:e\d+$/);
+		const clickedPage = await run(workspaceA, "thread-a", ["click", web.ref_id]);
+		expect(clickedPage.body.ok).toBe(true);
+		expect(sim.calls.some((call) => call.args[0] === "click" && call.args.includes(web.ref_id))).toBe(true);
 
 		const menu = await run(workspaceA, "thread-a", ["snapshot", "--app", "Safari", "--surface", "menubar"]);
 		expect(menu.body.ok).toBe(true);

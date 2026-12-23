@@ -119,7 +119,7 @@ export const BUILTIN_EXTENSIONS: readonly BuiltinExtension[] = [
 	{
 		id: AGENT_DESKTOP_EXTENSION_ID,
 		name: "agent-desktop",
-		description: "Native desktop control via agent-desktop (web pages stay on agent-browser).",
+		description: "Native desktop control via agent-desktop (prefer agent-browser for web pages).",
 		factory: createAgentDesktopExtension,
 		installable: true,
 		checkInstalled: (cwd) => checkAgentDesktopInstalled(cwd),

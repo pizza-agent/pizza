@@ -2,18 +2,25 @@ import type { CliCommandDefinition } from "../../core/extensions/types.js";
 import { chromeFor, pairChrome, resetChrome } from "../../core/browser/chrome.js";
 import { SettingsManager } from "../../core/config/settings-manager.js";
 
-const commands = new Set(["connect", "disconnect", "status", "open", "snapshot", "click", "type", "key", "scroll", "screenshot", "tabs", "use", "wait"]);
+const commands = new Set([
+	"connect", "disconnect", "status", "open", "snapshot", "click", "type", "key",
+	"scroll", "screenshot", "tabs", "use", "wait", "console", "network", "dialog", "downloads",
+]);
 const help = `_browser — control the user's Chrome via native remote debugging
   connect chrome             connect (click Allow in Chrome's dialog)
   disconnect | status        release or check the connection
   tabs | use tN              list / activate tabs
   open <url>                 open a new tab at an absolute HTTP(S) URL
-  snapshot                   page text with [ref=eN] controls
+  snapshot                   accessibility tree with [ref=eN] controls, including frames
   click @eN | type @eN text  snapshot again after navigation
-  key Enter                  submit the focused form
+  key <chord>                Enter, Tab, Escape, Control+A, …
   scroll [up|down] [amount]  scroll the page in pixels
   screenshot                 visible area as PNG
   wait [--url substring] [--ms milliseconds]  maximum 30 seconds
+  console [--clear]          recent console messages and page exceptions
+  network [--clear]          recent requests (method, status, URL)
+  dialog [accept|dismiss]    last dialog; accept/dismiss applies to the next one
+  downloads                  files saved from the current Chrome session
 
 First-time setup: enable remote debugging at chrome://inspect/#remote-debugging
 in the user's Chrome, then connect and click Allow in the authorization dialog.`;
@@ -24,7 +31,7 @@ function text(value: string) {
 
 export const browserBuiltinCommand: CliCommandDefinition = {
 	name: "_browser",
-	description: "Control the user's Chrome via native remote debugging: connect chrome/status/tabs/open/snapshot/click/type/key/scroll/wait/screenshot/disconnect.",
+	description: "Control the user's Chrome via native remote debugging: connect chrome/status/tabs/open/snapshot/click/type/key/scroll/wait/screenshot/console/network/dialog/downloads/disconnect.",
 	help,
 	parseArguments([action, ...args]) {
 		if (!commands.has(action)) throw new Error(help);
@@ -45,7 +52,15 @@ export const browserBuiltinCommand: CliCommandDefinition = {
 			if (args.length > 2 || !["up", "down"].includes(args[0] ?? "down") || !/^\d+$/.test(args[1] ?? "600")) throw new Error(help);
 		} else if (action === "open") {
 			if (args.length !== 1 || !/^https?:\/\//i.test(args[0])) throw new Error(help);
-		} else if (action === "key" ? args.join(" ") !== "Enter" : action === "connect" ? args.join(" ") !== "chrome" : args.length) {
+		} else if (action === "key") {
+			if (!args.length) throw new Error(help);
+		} else if (action === "console" || action === "network") {
+			if (args.length === 1 && args[0] === "--clear") flags.clear = "1";
+			else if (args.length) throw new Error(help);
+		} else if (action === "dialog") {
+			if (args.length && !["accept", "dismiss"].includes(args[0] ?? "")) throw new Error(help);
+			if (args[0] === "dismiss" && args.length !== 1) throw new Error(help);
+		} else if (action === "connect" ? args.join(" ") !== "chrome" : args.length) {
 			throw new Error(help);
 		}
 		return { subcommand: action, args, flags };
