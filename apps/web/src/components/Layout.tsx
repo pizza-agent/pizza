@@ -483,9 +483,6 @@ export default function Layout({
 							<div className={cn("truncate", i18n.resolvedLanguage?.startsWith("zh") ? "text-[13px]" : "text-[11px]", isPluginsActive ? "font-medium text-fg" : "font-medium text-fg/90")}>
 								{t("layout.plugins")}
 							</div>
-							<div className={cn("whitespace-nowrap tracking-[-0.025em] text-muted [word-spacing:-0.08em]", i18n.resolvedLanguage?.startsWith("zh") ? "text-[11px]" : "text-[10px]")}>
-								{["mcps", "skills", "extensions", "channels"].map((key) => t(`plugins.tabs.${key}`)).join(" · ")}
-							</div>
 						</div>
 					</NavLink>
 				</div>
