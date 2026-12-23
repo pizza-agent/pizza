@@ -91,16 +91,6 @@
 		"agent": "Agent",
 		"agentSubtitle": "Always-on agent",
 		"openAgent": "Open {{name}} assistant",
-		"agentStatus": {
-			"idle": "Assistant on standby",
-			"thinking": "Assistant is thinking",
-			"working": "Assistant is working",
-			"speaking": "Assistant is replying",
-			"waiting": "Waiting for you",
-			"completed": "Task completed",
-			"error": "Something went wrong",
-			"offline": "Assistant offline"
-		},
 		"agentTitle": "Persistent agent at ~/.pizza/main",
 		"workspaces": "Workspaces",
 		"newWorkspace": "New Workspace",
@@ -611,7 +601,6 @@
 		"switchToDark": "Switch to dark"
 	},
 	"plugins": {
-		"title": "Plugins",
 		"description": "Manage skills, app connections, extensions, and channels",
 		"loading": "Loading...",
 		"error": "Error: {{error}}",
