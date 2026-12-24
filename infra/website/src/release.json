@@ -1,7 +1,7 @@
 {
-  "version": "v0.6.4",
-  "page": "https://github.com/pizza-agent/pizza/releases/tag/v0.6.4",
-  "macos": "https://github.com/pizza-agent/pizza/releases/download/v0.6.4/Pizza_0.6.4_macos_arm64.dmg",
-  "windows": "https://github.com/pizza-agent/pizza/releases/download/v0.6.4/Pizza_0.6.4_windows_x64-setup.exe",
-  "linux": "https://github.com/pizza-agent/pizza/releases/download/v0.6.4/Pizza_0.6.4_linux_x64.AppImage"
+  "version": "v0.6.6",
+  "page": "https://github.com/pizza-agent/pizza/releases/tag/v0.6.6",
+  "macos": "https://github.com/pizza-agent/pizza/releases/download/v0.6.6/Pizza_0.6.6_macos_arm64.dmg",
+  "windows": "https://github.com/pizza-agent/pizza/releases/download/v0.6.6/Pizza_0.6.6_windows_x64-setup.exe",
+  "linux": "https://github.com/pizza-agent/pizza/releases/download/v0.6.6/Pizza_0.6.6_linux_x64.AppImage"
 }

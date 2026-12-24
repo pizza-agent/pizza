@@ -91,16 +91,6 @@
 		"agent": "Agent",
 		"agentSubtitle": "Always-on agent",
 		"openAgent": "Open {{name}} assistant",
-		"agentStatus": {
-			"idle": "Assistant on standby",
-			"thinking": "Assistant is thinking",
-			"working": "Assistant is working",
-			"speaking": "Assistant is replying",
-			"waiting": "Waiting for you",
-			"completed": "Task completed",
-			"error": "Something went wrong",
-			"offline": "Assistant offline"
-		},
 		"agentTitle": "Persistent agent at ~/.pizza/main",
 		"workspaces": "Workspaces",
 		"newWorkspace": "New Workspace",
@@ -126,8 +116,7 @@
 		"timeMinutesAgo": "{{count}}m ago",
 		"timeHoursAgo": "{{count}}h ago",
 		"timeDaysAgo": "{{count}}d ago",
-		"plugins": "Capabilities & integrations",
-		"pluginsSubtitle": "Apps · Skills · Extensions · Channels",
+		"plugins": "Customize",
 		"cleanupStaleTitle": "Clean up stale workspaces",
 		"cleanupStaleConfirm": "This will remove {{count}} workspace entries whose directories no longer exist (only the entries are removed — no files are touched).",
 		"cleanupStaleAction": "Clean up stale workspaces",
@@ -612,7 +601,6 @@
 		"switchToDark": "Switch to dark"
 	},
 	"plugins": {
-		"title": "Plugins",
 		"description": "Manage skills, app connections, extensions, and channels",
 		"loading": "Loading...",
 		"error": "Error: {{error}}",

@@ -334,7 +334,6 @@ export default function Layout({
 							size={38} halo={false} />
 						<div className="min-w-0 flex-1 leading-tight">
 							<div className="truncate text-[20px] font-semibold tracking-tight text-fg">{brandTitle}</div>
-							<div className={cn("mt-1 truncate tracking-[-0.015em] text-muted", i18n.resolvedLanguage?.startsWith("zh") ? "text-[11px]" : "text-[10px]")}>{t(`layout.agentStatus.${agentStatus}`)}</div>
 						</div>
 						<span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full",
 							!online ? "bg-muted" : agentStatus === "error" ? "bg-danger" : agentBusy ? "bg-accent" : "bg-success",
@@ -482,9 +481,6 @@ export default function Layout({
 						<div className="min-w-0 flex-1">
 							<div className={cn("truncate", i18n.resolvedLanguage?.startsWith("zh") ? "text-[13px]" : "text-[11px]", isPluginsActive ? "font-medium text-fg" : "font-medium text-fg/90")}>
 								{t("layout.plugins")}
-							</div>
-							<div className={cn("whitespace-nowrap tracking-[-0.025em] text-muted [word-spacing:-0.08em]", i18n.resolvedLanguage?.startsWith("zh") ? "text-[11px]" : "text-[10px]")}>
-								{["mcps", "skills", "extensions", "channels"].map((key) => t(`plugins.tabs.${key}`)).join(" · ")}
 							</div>
 						</div>
 					</NavLink>
