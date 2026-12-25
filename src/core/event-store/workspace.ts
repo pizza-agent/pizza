@@ -90,6 +90,8 @@ export interface WorkspaceMeta {
 	cwd: string;
 	created_at: number;
 	last_accessed_at: number;
+	/** Optional user-facing label shown in the sidebar instead of basename(cwd). */
+	display_name?: string;
 }
 
 /**

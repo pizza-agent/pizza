@@ -461,23 +461,36 @@ function estimateMenuHeight(items: ContextMenuItem[]): number {
  * a `useEffect` while the menu is open).
  */
 export function ContextMenu({ x, y, items, onDismiss }: ContextMenuProps) {
-	// Clamp the menu inside the viewport so it does not overflow the
-	// right/bottom edges. Width/height are estimates (item widths vary). When
-	// the menu does not fit below the anchor point it opens upwards with its
-	// bottom edge at the anchor, keeping it attached to the trigger/cursor
-	// instead of jumping far above it.
-	const clampedX = Math.max(8, Math.min(x, window.innerWidth - CONTEXT_MENU_MIN_WIDTH - 8));
+	const menuRef = useRef<HTMLDivElement>(null);
+	const initialX = Math.max(8, Math.min(x, window.innerWidth - CONTEXT_MENU_MIN_WIDTH - 8));
 	const estHeight = estimateMenuHeight(items);
-	const clampedY =
+	const initialY =
 		y + estHeight <= window.innerHeight - 8 ? y : Math.max(8, y - estHeight);
+	const [pos, setPos] = useState({ left: initialX, top: initialY });
+
+	// Measure the real menu box (hints vary widely across locales) and clamp
+	// strictly inside the viewport so it never clips on the right or bottom.
+	useLayoutEffect(() => {
+		const el = menuRef.current;
+		if (!el) return;
+		const rect = el.getBoundingClientRect();
+		const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+		const left = Math.max(8, Math.min(x, maxLeft));
+		const top =
+			y + rect.height <= window.innerHeight - 8
+				? Math.max(8, y)
+				: Math.max(8, y - rect.height);
+		setPos((prev) => (prev.left === left && prev.top === top ? prev : { left, top }));
+	}, [x, y, items]);
 
 	// Portal to <body>: the menu is fixed-positioned in viewport coords, and
 	// rendering it inline would trap its z-index inside ancestor stacking
 	// contexts (e.g. @container cards), letting later siblings paint over it.
 	return createPortal(
 		<div
-			className={cn("fixed min-w-52 rounded-xl border border-border bg-surface p-1 shadow-lg", Z.menu)}
-			style={{ left: clampedX, top: clampedY }}
+			ref={menuRef}
+			className={cn("fixed min-w-52 max-w-72 rounded-xl border border-border bg-surface p-1 shadow-lg", Z.menu)}
+			style={{ left: pos.left, top: pos.top }}
 			onMouseDown={(e) => e.stopPropagation()}
 		>
 			{items.map((item, i) => (

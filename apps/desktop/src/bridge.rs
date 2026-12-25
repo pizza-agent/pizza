@@ -3431,6 +3431,597 @@ pub async fn list_workspaces(state: tauri::State<'_, BridgeState>) -> Result<Vec
 	Ok(workspaces)
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDirInspection {
+	pub path: String,
+	pub exists: bool,
+	pub is_dir: bool,
+	pub readable: bool,
+	pub writable: bool,
+	pub is_git_repo: bool,
+	pub git_branch: Option<String>,
+	pub has_agents_md: bool,
+	pub has_readme: bool,
+	pub has_pizza_dir: bool,
+	pub already_added: bool,
+	pub existing_workspace_id: Option<String>,
+	pub existing_display_name: Option<String>,
+	pub suggested_name: String,
+}
+
+fn dir_basename(path: &Path) -> String {
+	path.file_name()
+		.map(|n| n.to_string_lossy().to_string())
+		.filter(|s| !s.is_empty())
+		.unwrap_or_else(|| path.to_string_lossy().to_string())
+}
+
+fn read_git_branch(dir: &Path) -> Option<String> {
+	let mut cmd = std::process::Command::new("git");
+	cmd.args(["rev-parse", "--abbrev-ref", "HEAD"])
+		.current_dir(dir)
+		.env("GIT_TERMINAL_PROMPT", "0");
+	hidden_process::hide_console(&mut cmd);
+	let output = cmd.output().ok()?;
+	if !output.status.success() {
+		return None;
+	}
+	let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+	if branch.is_empty() {
+		None
+	} else {
+		Some(branch)
+	}
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+	std::fs::metadata(dir)
+		.map(|meta| !meta.permissions().readonly())
+		.unwrap_or(false)
+}
+
+fn find_local_workspace_meta_by_cwd(target_cwd: &str) -> Option<(PathBuf, Value)> {
+	let workspaces_dir = workspace_meta_root()?;
+	if !workspaces_dir.exists() {
+		return None;
+	}
+	let target_norm = normalize_path_for_compare(target_cwd);
+	let entries = std::fs::read_dir(&workspaces_dir).ok()?;
+	for entry in entries.flatten() {
+		let meta_path = entry.path().join("meta.json");
+		if !meta_path.exists() {
+			continue;
+		}
+		let Ok(raw) = std::fs::read_to_string(&meta_path) else {
+			continue;
+		};
+		let Ok(meta) = serde_json::from_str::<Value>(&raw) else {
+			continue;
+		};
+		if let Some(cwd) = meta.get("cwd").and_then(|v| v.as_str()) {
+			if normalize_path_for_compare(cwd) == target_norm {
+				return Some((meta_path, meta));
+			}
+		}
+	}
+	None
+}
+
+fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
+	let data = serde_json::to_vec_pretty(value).map_err(|e| format!("serialize json: {e}"))?;
+	let tmp_path = path.with_extension(format!(
+		"json.{}.{}.tmp",
+		std::process::id(),
+		std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map(|d| d.as_nanos())
+			.unwrap_or(0)
+	));
+	if let Err(e) = std::fs::write(&tmp_path, data) {
+		let _ = std::fs::remove_file(&tmp_path);
+		return Err(format!("write temp file: {e}"));
+	}
+	#[cfg(windows)]
+	if path.exists() {
+		let _ = std::fs::remove_file(path);
+	}
+	if let Err(e) = std::fs::rename(&tmp_path, path) {
+		let _ = std::fs::remove_file(&tmp_path);
+		return Err(format!("rename temp file: {e}"));
+	}
+	Ok(())
+}
+
+/// Inspect a local directory before adding it as a workspace.
+#[tauri::command]
+pub async fn inspect_workspace_dir(path: String) -> Result<WorkspaceDirInspection, String> {
+	let trimmed = path.trim();
+	if trimmed.is_empty() {
+		return Err("Path is required".to_string());
+	}
+	let expanded = expand_tilde(trimmed);
+	let target = PathBuf::from(&expanded);
+	run_blocking(move || {
+		let suggested_name = dir_basename(&target);
+		let exists = target.exists();
+		let is_dir = target.is_dir();
+		if !exists || !is_dir {
+			return Ok(WorkspaceDirInspection {
+				path: expanded,
+				exists,
+				is_dir,
+				readable: false,
+				writable: false,
+				is_git_repo: false,
+				git_branch: None,
+				has_agents_md: false,
+				has_readme: false,
+				has_pizza_dir: false,
+				already_added: false,
+				existing_workspace_id: None,
+				existing_display_name: None,
+				suggested_name,
+			});
+		}
+
+		let readable = std::fs::read_dir(&target).is_ok();
+		let writable = readable && is_dir_writable(&target);
+		let is_git_repo = target.join(".git").exists();
+		let git_branch = if is_git_repo {
+			read_git_branch(&target)
+		} else {
+			None
+		};
+		let has_agents_md = target.join("AGENTS.md").is_file();
+		let has_readme = target.join("README.md").is_file()
+			|| target.join("readme.md").is_file()
+			|| target.join("README.MD").is_file();
+		let has_pizza_dir = target.join(".pizza").is_dir();
+
+		let existing = find_local_workspace_meta_by_cwd(&expanded);
+		let (already_added, existing_workspace_id, existing_display_name) = match existing {
+			Some((_, meta)) => (
+				true,
+				meta.get("workspace_id")
+					.and_then(|v| v.as_str())
+					.map(|s| s.to_string()),
+				meta.get("display_name")
+					.and_then(|v| v.as_str())
+					.map(|s| s.trim().to_string())
+					.filter(|s| !s.is_empty()),
+			),
+			None => (false, None, None),
+		};
+
+		Ok(WorkspaceDirInspection {
+			path: expanded,
+			exists,
+			is_dir,
+			readable,
+			writable,
+			is_git_repo,
+			git_branch,
+			has_agents_md,
+			has_readme,
+			has_pizza_dir,
+			already_added,
+			existing_workspace_id,
+			existing_display_name,
+			suggested_name,
+		})
+	})
+	.await
+}
+
+fn validate_project_dir_name(name: &str) -> Result<String, String> {
+	let trimmed = name.trim();
+	if trimmed.is_empty() {
+		return Err("Project name is required".to_string());
+	}
+	if trimmed == "." || trimmed == ".." {
+		return Err("Project name cannot be '.' or '..'".to_string());
+	}
+	if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+		return Err("Project name cannot contain path separators".to_string());
+	}
+	Ok(trimmed.to_string())
+}
+
+/// Create a new local project directory (optionally running `git init` and creating `AGENTS.md`).
+#[tauri::command]
+pub async fn create_local_workspace_dir(
+	parent_dir: String,
+	name: String,
+	init_git: bool,
+	create_agents_md: bool,
+) -> Result<String, String> {
+	let trimmed_parent = parent_dir.trim();
+	if trimmed_parent.is_empty() {
+		return Err("Parent directory is required".to_string());
+	}
+	let valid_name = validate_project_dir_name(&name)?;
+	let parent = PathBuf::from(expand_tilde(trimmed_parent));
+	run_blocking(move || {
+		if !parent.exists() || !parent.is_dir() {
+			return Err(format!(
+				"Parent directory does not exist: {}",
+				parent.display()
+			));
+		}
+		let target = parent.join(&valid_name);
+		let existed_before = target.exists();
+		if existed_before {
+			if !target.is_dir() {
+				return Err(format!("A file already exists at {}", target.display()));
+			}
+			let mut entries = std::fs::read_dir(&target)
+				.map_err(|e| format!("Cannot inspect existing directory: {e}"))?;
+			if entries.next().is_some() {
+				return Err(format!(
+					"Directory already exists and is not empty: {}",
+					target.display()
+				));
+			}
+		} else {
+			std::fs::create_dir_all(&target)
+				.map_err(|e| format!("Failed to create directory: {e}"))?;
+		}
+
+		if init_git && !target.join(".git").exists() {
+			let mut cmd = std::process::Command::new("git");
+			cmd.arg("init").current_dir(&target);
+			hidden_process::hide_console(&mut cmd);
+			match cmd.output() {
+				Ok(output) if output.status.success() => {}
+				Ok(output) => {
+					if !existed_before {
+						let _ = std::fs::remove_dir_all(&target);
+					}
+					let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+					return Err(if stderr.is_empty() {
+						"git init failed".to_string()
+					} else {
+						format!("git init failed: {stderr}")
+					});
+				}
+				Err(e) => {
+					if !existed_before {
+						let _ = std::fs::remove_dir_all(&target);
+					}
+					return Err(format!("Failed to run git init: {e}"));
+				}
+			}
+		}
+
+		if create_agents_md {
+			let agents_path = target.join("AGENTS.md");
+			if !agents_path.exists() {
+				let content = format!(
+					"# {valid_name}\n\nProject instructions and conventions for agents working in this workspace.\n"
+				);
+				if let Err(e) = std::fs::write(&agents_path, content) {
+					if !existed_before {
+						let _ = std::fs::remove_dir_all(&target);
+					}
+					return Err(format!("Failed to write AGENTS.md: {e}"));
+				}
+			}
+		}
+
+		Ok(target.to_string_lossy().to_string())
+	})
+	.await
+}
+
+/// Set or clear the optional `display_name` stored in a local workspace's
+/// `meta.json`, or update `label` for a remote workspace.
+#[tauri::command]
+pub async fn set_workspace_display_name(
+	state: tauri::State<'_, BridgeState>,
+	cwd: String,
+	display_name: Option<String>,
+) -> Result<(), String> {
+	let trimmed = cwd.trim().to_string();
+	if trimmed.is_empty() {
+		return Err("Workspace path is required".to_string());
+	}
+	if trimmed.starts_with("remote://") {
+		let mut workspaces = lock_ok(&state.remote_workspaces);
+		let config = workspaces
+			.get_mut(&trimmed)
+			.ok_or_else(|| format!("Remote workspace not found: {trimmed}"))?;
+		let previous = config.label.clone();
+		let next_label = display_name
+			.map(|s| s.trim().to_string())
+			.filter(|s| !s.is_empty())
+			.unwrap_or_else(|| dir_basename(Path::new(&config.remote_path)));
+		config.label = next_label;
+		if let Err(error) = remote::save_remote_workspaces(&workspaces) {
+			if let Some(cfg) = workspaces.get_mut(&trimmed) {
+				cfg.label = previous;
+			}
+			return Err(error);
+		}
+		return Ok(());
+	}
+
+	let expanded = expand_tilde(&trimmed);
+	run_blocking(move || {
+		let (meta_path, mut meta) = find_local_workspace_meta_by_cwd(&expanded)
+			.ok_or_else(|| format!("Workspace metadata not found for {expanded}"))?;
+		let obj = meta
+			.as_object_mut()
+			.ok_or_else(|| "Invalid workspace metadata format".to_string())?;
+		match display_name
+			.map(|s| s.trim().to_string())
+			.filter(|s| !s.is_empty())
+		{
+			Some(name) => {
+				obj.insert("display_name".to_string(), Value::String(name));
+			}
+			None => {
+				obj.remove("display_name");
+			}
+		}
+		write_json_atomic(&meta_path, &meta)
+	})
+	.await
+}
+
+struct ActiveCloneEntry {
+	cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+	pid: std::sync::Arc<std::sync::Mutex<Option<u32>>>,
+}
+
+fn active_git_clones() -> &'static std::sync::Mutex<HashMap<String, ActiveCloneEntry>> {
+	static CLONES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, ActiveCloneEntry>>> =
+		std::sync::OnceLock::new();
+	CLONES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn validate_git_clone_url(raw: &str) -> Result<String, String> {
+	let url = raw.trim();
+	if url.is_empty() {
+		return Err("Repository URL is required".to_string());
+	}
+	if url.starts_with('-') {
+		return Err("Repository URL cannot start with '-'".to_string());
+	}
+	if url.contains('\0') || url.chars().any(|c| c.is_control()) {
+		return Err("Repository URL contains invalid characters".to_string());
+	}
+	if url.to_ascii_lowercase().starts_with("ext::") {
+		return Err("Unsupported Git transport protocol".to_string());
+	}
+	Ok(url.to_string())
+}
+
+fn validate_git_branch(raw: &str) -> Result<String, String> {
+	let branch = raw.trim();
+	if branch.starts_with('-') {
+		return Err("Branch name cannot start with '-'".to_string());
+	}
+	if branch.contains("..")
+		|| branch.contains('\0')
+		|| branch.chars().any(|c| c.is_whitespace() || c.is_control())
+	{
+		return Err("Branch name contains invalid characters".to_string());
+	}
+	Ok(branch.to_string())
+}
+
+fn kill_process_tree(pid: u32) {
+	#[cfg(unix)]
+	{
+		let _ = std::process::Command::new("kill")
+			.args(["-TERM", &pid.to_string()])
+			.status();
+	}
+	#[cfg(windows)]
+	{
+		let mut cmd = std::process::Command::new("taskkill");
+		cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
+		hidden_process::hide_console(&mut cmd);
+		let _ = cmd.status();
+	}
+}
+
+/// Clone a Git repository into `<parent_dir>/<dir_name>` and return the created path.
+#[tauri::command]
+pub async fn clone_git_workspace(
+	clone_id: String,
+	url: String,
+	parent_dir: String,
+	dir_name: String,
+	branch: Option<String>,
+) -> Result<String, String> {
+	let id = clone_id.trim().to_string();
+	if id.is_empty() {
+		return Err("Clone id is required".to_string());
+	}
+	let valid_url = validate_git_clone_url(&url)?;
+	let trimmed_parent = parent_dir.trim();
+	if trimmed_parent.is_empty() {
+		return Err("Parent directory is required".to_string());
+	}
+	let valid_name = validate_project_dir_name(&dir_name)?;
+	let valid_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+		Some(b) => Some(validate_git_branch(b)?),
+		None => None,
+	};
+	let parent = PathBuf::from(expand_tilde(trimmed_parent));
+
+	run_blocking(move || {
+		if !parent.exists() || !parent.is_dir() {
+			return Err(format!(
+				"Parent directory does not exist: {}",
+				parent.display()
+			));
+		}
+		let target = parent.join(&valid_name);
+		let existed_before = target.exists();
+		if existed_before {
+			if !target.is_dir() {
+				return Err(format!("A file already exists at {}", target.display()));
+			}
+			let mut entries = std::fs::read_dir(&target)
+				.map_err(|e| format!("Cannot inspect existing directory: {e}"))?;
+			if entries.next().is_some() {
+				return Err(format!(
+					"Directory already exists and is not empty: {}",
+					target.display()
+				));
+			}
+		}
+
+		let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+		let pid_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+		{
+			let mut clones = lock_ok(active_git_clones());
+			clones.insert(
+				id.clone(),
+				ActiveCloneEntry {
+					cancelled: cancelled.clone(),
+					pid: pid_slot.clone(),
+				},
+			);
+		}
+
+		let cleanup_registry = || {
+			let mut clones = lock_ok(active_git_clones());
+			clones.remove(&id);
+		};
+
+		let mut cmd = std::process::Command::new("git");
+		cmd.arg("clone").env("GIT_TERMINAL_PROMPT", "0");
+		if let Some(ref b) = valid_branch {
+			cmd.arg("--branch").arg(b);
+		}
+		cmd.arg("--")
+			.arg(&valid_url)
+			.arg(&target)
+			.stdout(std::process::Stdio::piped())
+			.stderr(std::process::Stdio::piped());
+		hidden_process::hide_console(&mut cmd);
+
+		let child = match cmd.spawn() {
+			Ok(c) => c,
+			Err(e) => {
+				cleanup_registry();
+				return Err(format!("Failed to start git clone: {e}"));
+			}
+		};
+
+		{
+			let mut slot = lock_ok(&pid_slot);
+			*slot = Some(child.id());
+		}
+
+		// Handle a cancel that raced ahead of PID registration.
+		if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+			kill_process_tree(child.id());
+		}
+
+		let output = child.wait_with_output();
+		cleanup_registry();
+
+		let was_cancelled = cancelled.load(std::sync::atomic::Ordering::SeqCst);
+		if was_cancelled {
+			if !existed_before && target.exists() {
+				let _ = std::fs::remove_dir_all(&target);
+			}
+			return Err("Clone cancelled".to_string());
+		}
+
+		match output {
+			Ok(out) if out.status.success() => Ok(target.to_string_lossy().to_string()),
+			Ok(out) => {
+				if !existed_before && target.exists() {
+					let _ = std::fs::remove_dir_all(&target);
+				}
+				let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+				Err(if stderr.is_empty() {
+					"git clone failed".to_string()
+				} else {
+					format!("git clone failed: {stderr}")
+				})
+			}
+			Err(e) => {
+				if !existed_before && target.exists() {
+					let _ = std::fs::remove_dir_all(&target);
+				}
+				Err(format!("git clone failed: {e}"))
+			}
+		}
+	})
+	.await
+}
+
+/// Cancel an in-flight `clone_git_workspace` operation.
+#[tauri::command]
+pub async fn cancel_git_clone(clone_id: String) -> Result<(), String> {
+	let id = clone_id.trim();
+	if id.is_empty() {
+		return Ok(());
+	}
+	let target_pid = {
+		let clones = lock_ok(active_git_clones());
+		if let Some(entry) = clones.get(id) {
+			entry
+				.cancelled
+				.store(true, std::sync::atomic::Ordering::SeqCst);
+			*lock_ok(&entry.pid)
+		} else {
+			None
+		}
+	};
+	if let Some(pid) = target_pid {
+		kill_process_tree(pid);
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod workspace_creation_tests {
+	use super::*;
+
+	#[test]
+	fn validates_project_dir_name() {
+		assert_eq!(validate_project_dir_name("my-app").unwrap(), "my-app");
+		assert_eq!(validate_project_dir_name("  demo  ").unwrap(), "demo");
+		assert!(validate_project_dir_name("").is_err());
+		assert!(validate_project_dir_name(".").is_err());
+		assert!(validate_project_dir_name("..").is_err());
+		assert!(validate_project_dir_name("a/b").is_err());
+		assert!(validate_project_dir_name("a\\b").is_err());
+		assert!(validate_project_dir_name("bad\0name").is_err());
+	}
+
+	#[test]
+	fn validates_git_clone_url_and_branch() {
+		assert!(validate_git_clone_url("https://github.com/org/repo.git").is_ok());
+		assert!(validate_git_clone_url("git@github.com:org/repo.git").is_ok());
+		assert!(validate_git_clone_url("").is_err());
+		assert!(validate_git_clone_url("--upload-pack=sh").is_err());
+		assert!(validate_git_clone_url("ext::sh -c id").is_err());
+		assert!(validate_git_clone_url("EXT::sh -c id").is_err());
+		assert!(validate_git_clone_url("https://example.com/\nrepo").is_err());
+
+		assert_eq!(validate_git_branch("main").unwrap(), "main");
+		assert_eq!(validate_git_branch("release/v1.0").unwrap(), "release/v1.0");
+		assert!(validate_git_branch("-b").is_err());
+		assert!(validate_git_branch("a..b").is_err());
+		assert!(validate_git_branch("has space").is_err());
+	}
+
+	#[test]
+	fn dir_basename_extracts_final_segment() {
+		assert_eq!(dir_basename(Path::new("/Users/tom/code/pizza")), "pizza");
+		assert_eq!(dir_basename(Path::new("/Users/tom/code/pizza/")), "pizza");
+	}
+}
+
 /// Delete a workspace by its workspace_id — removes the workspace meta directory
 /// and kills any running sidecar for that workspace's cwd.
 #[tauri::command]

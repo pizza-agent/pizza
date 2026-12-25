@@ -1,9 +1,9 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { Settings as SettingsIcon, Plus, Folder, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Puzzle, Server, ChevronRight } from "lucide-react";
-import { useState, useRef, useEffect, useCallback } from "react";
+import { Settings as SettingsIcon, Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Puzzle, Server, Pencil, Search, X } from "lucide-react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { StatusDot, ThemeToggle, Button, MoreMenu, type ContextMenuItem } from "./ui";
+import { ThemeToggle, Button, MoreMenu, type ContextMenuItem } from "./ui";
 import { confirmDialog, alertDialog } from "@/lib/confirm";
 import { PetFigure } from "./PetFigure";
 import { usePet } from "@/lib/pet";
@@ -61,14 +61,43 @@ function workspaceDisplayName(ws: WorkspaceMeta): string {
 		}
 		return label;
 	}
-	return label ?? basename(ws.cwd);
+	return label || basename(ws.cwd);
 }
 
-function workspaceSubtitle(ws: WorkspaceMeta, t: TFunction): string {
+const GENERIC_PARENT_DIRS = new Set([
+	"apps",
+	"packages",
+	"services",
+	"crates",
+	"libs",
+	"modules",
+	"src",
+	"projects",
+	"workspaces",
+]);
+
+function disambiguatingParent(cwd: string): string {
+	const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+	if (parts.length <= 1) return "";
+	const parent = parts[parts.length - 2] ?? "";
+	if (!parent) return "";
+	if (GENERIC_PARENT_DIRS.has(parent.toLowerCase()) && parts.length >= 3) {
+		const grandParent = parts[parts.length - 3];
+		if (grandParent) return `${grandParent}/${parent}`;
+	}
+	return parent;
+}
+
+function workspaceSubtitle(ws: WorkspaceMeta, t: TFunction, disambiguateLocal = false): string {
 	if (ws.kind === "remote" && ws.remote) {
 		return `${ws.remote.ssh_target}:${ws.remote.remote_path}`;
 	}
-	return timeAgo(ws.last_accessed_at, t);
+	const recency = timeAgo(ws.last_accessed_at, t);
+	if (disambiguateLocal) {
+		const parent = disambiguatingParent(ws.cwd);
+		if (parent) return `${parent} · ${recency}`;
+	}
+	return recency;
 }
 
 /** True when a `_cwd`-keyed streaming set contains `path` (separator-insensitive). */
@@ -87,7 +116,7 @@ export default function Layout({
 	workspaces,
 	onSelectWorkspace,
 	onNewWorkspace,
-	onNewRemoteWorkspace,
+	onRenameWorkspace,
 	onDeleteWorkspace,
 	streamingCwds,
 }: {
@@ -99,11 +128,11 @@ export default function Layout({
 	workspaces?: WorkspaceMeta[];
 	onSelectWorkspace?: (cwd: string) => void;
 	onNewWorkspace?: () => void;
-	onNewRemoteWorkspace?: () => void;
+	onRenameWorkspace?: (ws: WorkspaceMeta, displayName: string | null) => Promise<void> | void;
 	onDeleteWorkspace?: (workspaceId: string, phase?: "before" | "after" | "failed") => void;
 	streamingCwds?: Set<string>;
 }) {
-	const { t, i18n } = useTranslation();
+	const { t } = useTranslation();
 	// Settings takes over the whole window (Codex-style): the app sidebar and
 	// docks are hidden and the settings view provides its own "back to app".
 	const location = useLocation();
@@ -112,6 +141,7 @@ export default function Layout({
 	const isPluginsActive =
 		location.pathname === "/settings" &&
 		new URLSearchParams(location.search).get("page") === "plugins";
+	const isGeneralSettingsActive = isSettingsRoute && !isPluginsActive;
 	// macOS overlay title bar needs left padding so the collapse/expand
 	// buttons clear the traffic lights; other platforms have a normal title
 	// bar and need no reserved space. Evaluated once — platform never changes.
@@ -137,6 +167,13 @@ export default function Layout({
 	} as Partial<Record<typeof agentMood, string>>)[agentMood] ?? (agentBusy ? "working" : "idle");
 	const [pinned, setPinned] = useState<Set<string>>(getPinnedWorkspaces);
 	const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+	const [renamingId, setRenamingId] = useState<string | null>(null);
+	const [renameDraft, setRenameDraft] = useState("");
+	const renameInputRef = useRef<HTMLInputElement | null>(null);
+	const renameCancelledRef = useRef(false);
+	const [searchOpen, setSearchOpen] = useState(false);
+	const [searchQuery, setSearchQuery] = useState("");
+	const searchInputRef = useRef<HTMLInputElement | null>(null);
 	const [collapsed, setCollapsed] = useState<boolean>(() => {
 		try { return localStorage.getItem(COLLAPSED_KEY) === "1"; } catch { return false; }
 	});
@@ -229,6 +266,57 @@ export default function Layout({
 		return ws.cwd;
 	}, []);
 
+	const startRename = useCallback((ws: WorkspaceMeta) => {
+		renameCancelledRef.current = false;
+		setMenuOpenId(null);
+		setRenamingId(ws.workspace_id);
+		setRenameDraft(workspaceDisplayName(ws));
+	}, []);
+
+	useEffect(() => {
+		if (!renamingId) return;
+		const id = requestAnimationFrame(() => {
+			renameInputRef.current?.focus();
+			renameInputRef.current?.select();
+		});
+		return () => cancelAnimationFrame(id);
+	}, [renamingId]);
+
+	useEffect(() => {
+		if (!searchOpen) return;
+		const id = requestAnimationFrame(() => {
+			searchInputRef.current?.focus();
+		});
+		return () => cancelAnimationFrame(id);
+	}, [searchOpen]);
+
+	const commitRename = useCallback(async (ws: WorkspaceMeta) => {
+		if (renameCancelledRef.current) {
+			renameCancelledRef.current = false;
+			setRenamingId(null);
+			return;
+		}
+		const trimmed = renameDraft.trim();
+		const fallback = ws.kind === "remote" && ws.remote
+			? basename(ws.remote.remote_path)
+			: basename(ws.cwd);
+		const currentLabel = workspaceDisplayName(ws);
+		setRenamingId(null);
+		if (!onRenameWorkspace) return;
+		if (trimmed === currentLabel) return;
+		const nextName = !trimmed || trimmed === fallback ? null : trimmed;
+		try {
+			await onRenameWorkspace(ws, nextName);
+		} catch (e) {
+			console.error("[workspace] rename error:", e);
+			void alertDialog({
+				title: t("common.error"),
+				message: t("layout.renameWorkspaceFailed", { error: e instanceof Error ? e.message : String(e) }),
+				danger: true,
+			});
+		}
+	}, [onRenameWorkspace, renameDraft, t]);
+
 	/** Menu entries for a workspace row — rendered by the shared MoreMenu
 	 *  (viewport clamping, Escape and outside-click dismissal built in). */
 	const workspaceMenuItems = useCallback((ws: WorkspaceMeta, isPinned: boolean): ContextMenuItem[] => [
@@ -237,6 +325,11 @@ export default function Layout({
 			label: isPinned ? t("layout.unpin") : t("layout.pinToTop"),
 			onClick: () => togglePin(ws),
 		},
+		...(onRenameWorkspace ? [{
+			icon: Pencil,
+			label: t("layout.rename"),
+			onClick: () => startRename(ws),
+		}] : []),
 		{
 			icon: FolderOpen,
 			label: t("layout.revealInFiles"),
@@ -251,16 +344,48 @@ export default function Layout({
 			danger: true,
 			onClick: () => void handleDelete(ws),
 		},
-	], [t, togglePin, handleDelete]);
+	], [t, togglePin, onRenameWorkspace, startRename, handleDelete]);
 
-	const sortedWorkspaces = workspaces
-		? [...workspaces].sort((a, b) => {
-			const aPinned = pinned.has(a.workspace_id);
-			const bPinned = pinned.has(b.workspace_id);
-			if (aPinned !== bPinned) return aPinned ? -1 : 1;
-			return b.last_accessed_at - a.last_accessed_at;
-		})
-		: [];
+	const sortedWorkspaces = useMemo(
+		() =>
+			workspaces
+				? [...workspaces].sort((a, b) => {
+						const aPinned = pinned.has(a.workspace_id);
+						const bPinned = pinned.has(b.workspace_id);
+						if (aPinned !== bPinned) return aPinned ? -1 : 1;
+						return b.last_accessed_at - a.last_accessed_at;
+					})
+				: [],
+		[workspaces, pinned],
+	);
+
+	const duplicateWorkspaceNames = useMemo(() => {
+		const counts = new Map<string, number>();
+		for (const ws of sortedWorkspaces) {
+			const key = workspaceDisplayName(ws).trim().toLowerCase();
+			if (!key) continue;
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		const dupes = new Set<string>();
+		for (const [key, count] of counts) {
+			if (count > 1) dupes.add(key);
+		}
+		return dupes;
+	}, [sortedWorkspaces]);
+
+	const filteredWorkspaces = useMemo(() => {
+		const q = searchQuery.trim().toLowerCase();
+		if (!q) return sortedWorkspaces;
+		return sortedWorkspaces.filter((ws) => {
+			const name = workspaceDisplayName(ws).toLowerCase();
+			const path = (
+				ws.kind === "remote" && ws.remote
+					? `${ws.remote.ssh_target}:${ws.remote.remote_path}`
+					: ws.cwd
+			).toLowerCase();
+			return name.includes(q) || path.includes(q);
+		});
+	}, [sortedWorkspaces, searchQuery]);
 
 	return (
 		<div className="relative flex h-full bg-bg">
@@ -317,66 +442,135 @@ export default function Layout({
 						<PanelLeft className="h-4 w-4" />
 					</button>
 				</div>
-				{/* Brand and global assistant share one home entry. */}
-				<div className="px-3 pb-4 pt-2">
+				{/* Brand and global assistant share one compact home entry. */}
+				<div className="px-3 pb-2.5 pt-1">
 					<button
 						type="button"
 						onClick={() => onSelectWorkspace?.(MAIN_CHAT_CWD)}
 						aria-label={t("layout.openAgent", { name: brandTitle })}
 						aria-current={isMainChat ? "page" : undefined}
 						className={cn(
-							"flex w-full items-center gap-2.5 rounded-xl px-3 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+							"flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent",
 							isMainChat ? "bg-surface-2" : "hover:bg-surface-2/60",
 						)}
 						title={t("layout.agentTitle")}
 					>
-						<PetFigure mood={agentMood}
-							size={38} halo={false} />
+						<PetFigure mood={agentMood} size={28} halo={false} />
 						<div className="min-w-0 flex-1 leading-tight">
-							<div className="truncate text-[20px] font-semibold tracking-tight text-fg">{brandTitle}</div>
+							<div className="truncate text-[14px] font-semibold tracking-tight text-fg">{brandTitle}</div>
+							<div className="mt-0.5 truncate text-[11px] text-muted">
+								{agentBusy ? t("layout.statusRunning") : t("layout.agentGlobalSubtitle")}
+							</div>
 						</div>
-						<span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full",
-							!online ? "bg-muted" : agentStatus === "error" ? "bg-danger" : agentBusy ? "bg-accent" : "bg-success",
-							agentBusy && agentMood !== "waiting" && "animate-pulse motion-reduce:animate-none")} />
-						<ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted/50" />
+						{(!online || agentStatus === "error" || agentBusy) && (
+							<span
+								aria-hidden="true"
+								className={cn(
+									"h-1.5 w-1.5 shrink-0 rounded-full",
+									!online
+										? "bg-muted"
+										: agentStatus === "error"
+											? "bg-danger"
+											: agentMood === "waiting"
+												? "bg-warning"
+												: "bg-accent animate-pulse motion-reduce:animate-none",
+								)}
+							/>
+						)}
 					</button>
 				</div>
 
 				{/* Workspaces section */}
-				<div className="scrollbar-hide flex-1 overflow-y-auto px-3 py-2">
+				<div className="scrollbar-hide flex-1 overflow-y-auto px-3 py-1.5">
 					<div className="mb-1 flex items-center justify-between px-2">
 						<span className="text-[11px] font-medium text-muted">
 							{t("layout.workspaces")}
 						</span>
-							{isTauri() && (
-								<div className="flex items-center gap-1">
-									<button
-										onClick={() => onNewRemoteWorkspace?.()}
-										className="text-muted transition-colors hover:text-fg"
-										title={t("layout.newRemoteWorkspace")}
-									>
-										<Server className="h-3.5 w-3.5" />
-									</button>
-									<button
-										onClick={() => onNewWorkspace?.()}
-										className="text-muted transition-colors hover:text-fg"
-										title={t("layout.newWorkspaceTitle")}
-									>
-										<Plus className="h-3.5 w-3.5" />
-									</button>
-								</div>
+						<div className="flex items-center gap-0.5">
+							{(sortedWorkspaces.length > 4 || searchOpen) && (
+								<button
+									type="button"
+									onClick={() => {
+										setSearchOpen((prev) => {
+											if (prev) setSearchQuery("");
+											return !prev;
+										});
+									}}
+									className={cn(
+										"flex h-6 w-6 items-center justify-center rounded-md transition-colors",
+										searchOpen || searchQuery.trim()
+											? "bg-surface-2 text-fg"
+											: "text-muted hover:bg-surface-2/70 hover:text-fg",
+									)}
+									title={t("layout.filterWorkspaces")}
+									aria-label={t("layout.filterWorkspaces")}
+								>
+									<Search className="h-3.5 w-3.5" />
+								</button>
 							)}
+							{isTauri() && (
+								<button
+									type="button"
+									onClick={() => onNewWorkspace?.()}
+									className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2/70 hover:text-fg"
+									title={t("layout.newWorkspaceTitle")}
+									aria-label={t("layout.newWorkspaceTitle")}
+								>
+									<Plus className="h-3.5 w-3.5" />
+								</button>
+							)}
+						</div>
 					</div>
-					{sortedWorkspaces.length > 0 ? (
+
+					{searchOpen && (
+						<div className="relative mb-1.5 px-1">
+							<Search className="pointer-events-none absolute left-3 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+							<input
+								ref={searchInputRef}
+								type="text"
+								value={searchQuery}
+								onChange={(event) => setSearchQuery(event.target.value)}
+								onKeyDown={(event) => {
+									if (event.key === "Escape") {
+										event.preventDefault();
+										setSearchQuery("");
+										setSearchOpen(false);
+									}
+								}}
+								placeholder={t("layout.filterWorkspacesPlaceholder")}
+								className="h-7 w-full rounded-md border border-border bg-bg/60 pl-7 pr-6 text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+							/>
+							{searchQuery && (
+								<button
+									type="button"
+									onClick={() => {
+										setSearchQuery("");
+										searchInputRef.current?.focus();
+									}}
+									className="absolute right-2 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted hover:text-fg"
+									title={t("layout.clearFilter")}
+									aria-label={t("layout.clearFilter")}
+								>
+									<X className="h-3 w-3" />
+								</button>
+							)}
+						</div>
+					)}
+
+					{filteredWorkspaces.length > 0 ? (
 						<div className="space-y-0.5">
-							{sortedWorkspaces.map((ws) => {
+							{filteredWorkspaces.map((ws) => {
 								const isActive = samePath(highlightedWorkspace, ws.cwd);
 								const isPinned = pinned.has(ws.workspace_id);
 								const isMenuOpen = menuOpenId === ws.workspace_id;
+								const isRenaming = renamingId === ws.workspace_id;
+								const isWorkspaceStreaming =
+									online && (isActive ? Boolean(state?.isStreaming) : setHasPath(streamingCwds, ws.cwd));
 								return (
 									<div key={ws.workspace_id} className="group relative">
 										<div
 											onClick={() => {
+												if (isRenaming) return;
 												// Stale entry (project directory removed externally):
 												// switching would only produce init_sidecar's
 												// "Directory does not exist" error — offer removal
@@ -394,39 +588,80 @@ export default function Layout({
 													: "hover:bg-surface-2/60",
 												ws.dir_exists === false && "opacity-60",
 											)}
-												title={ws.dir_exists === false ? t("layout.staleWorkspaceTitle", { cwd: ws.cwd }) : workspaceTitle(ws)}
+											title={ws.dir_exists === false ? t("layout.staleWorkspaceTitle", { cwd: ws.cwd }) : workspaceTitle(ws)}
 										>
-												{isPinned ? (
-												<Pin className={cn("h-3.5 w-3.5 shrink-0", isActive ? "text-accent" : "text-muted")} />
-												) : ws.kind === "remote" ? (
-													<Server className={cn("h-3.5 w-3.5 shrink-0", isActive ? "text-accent" : "text-muted")} />
-											) : (
-												<Folder className={cn("h-3.5 w-3.5 shrink-0", isActive ? "text-accent" : "text-muted")} />
-											)}
 											<div className="min-w-0 flex-1">
-												<div
-													className={cn(
-														"truncate text-[13px]",
-														isActive ? "font-medium text-fg" : "text-fg/90",
-													)}
-												>
-														{workspaceDisplayName(ws)}
-													{ws.dir_exists === false && (
-														<span className="ml-1 text-[10px] font-medium text-warning">{t("layout.staleWorkspaceBadge")}</span>
-													)}
-												</div>
+												{isRenaming ? (
+													<input
+														ref={renameInputRef}
+														type="text"
+														value={renameDraft}
+														placeholder={
+															ws.kind === "remote" && ws.remote
+																? basename(ws.remote.remote_path) || t("layout.renamePlaceholder")
+																: basename(ws.cwd) || t("layout.renamePlaceholder")
+														}
+														onClick={(event) => event.stopPropagation()}
+														onChange={(event) => setRenameDraft(event.target.value)}
+														onBlur={() => void commitRename(ws)}
+														onKeyDown={(event) => {
+															if (event.key === "Enter") {
+																event.preventDefault();
+																event.currentTarget.blur();
+															} else if (event.key === "Escape") {
+																event.preventDefault();
+																renameCancelledRef.current = true;
+																setRenamingId(null);
+															}
+														}}
+														className="w-full rounded border border-accent bg-surface px-1.5 py-0.5 text-[13px] text-fg focus:outline-none"
+													/>
+												) : (
+													<div
+														onDoubleClick={(event) => {
+															if (!onRenameWorkspace) return;
+															event.stopPropagation();
+															startRename(ws);
+														}}
+														className="flex min-w-0 items-center gap-1.5"
+													>
+														{isPinned && (
+															<Pin className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted")} />
+														)}
+														{ws.kind === "remote" && (
+															<Server className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted")} />
+														)}
+														<span
+															className={cn(
+																"truncate text-[13px]",
+																isActive ? "font-medium text-fg" : "text-fg/90",
+															)}
+														>
+															{workspaceDisplayName(ws)}
+														</span>
+														{ws.dir_exists === false && (
+															<span className="shrink-0 rounded bg-warning/10 px-1 py-0.5 text-[10px] font-medium leading-none text-warning">
+																{t("layout.staleWorkspaceBadge")}
+															</span>
+														)}
+													</div>
+												)}
 												<div className="truncate text-[11px] text-muted">
-													{workspaceSubtitle(ws, t)}
+													{workspaceSubtitle(
+														ws,
+														t,
+														duplicateWorkspaceNames.has(workspaceDisplayName(ws).trim().toLowerCase()),
+													)}
 												</div>
 											</div>
-											{online && (isActive || setHasPath(streamingCwds, ws.cwd)) && (
-												<span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", (isActive ? state?.isStreaming : true) ? "bg-accent animate-pulse" : "bg-success")} />
+											{isWorkspaceStreaming && (
+												<span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent animate-pulse motion-reduce:animate-none" />
 											)}
 											<MoreMenu
 												title={t("layout.moreActions")}
 												icon={<MoreHorizontal className="h-3.5 w-3.5" />}
 												triggerClassName={cn(
-													"ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-opacity hover:text-fg hover:bg-surface-2 group-hover:opacity-100",
+													"ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-opacity hover:bg-surface-2 hover:text-fg group-hover:opacity-100",
 													isMenuOpen ? "opacity-100" : "opacity-0",
 												)}
 												open={isMenuOpen}
@@ -438,12 +673,29 @@ export default function Layout({
 								);
 							})}
 						</div>
+					) : sortedWorkspaces.length > 0 ? (
+						<div className="px-2 py-4 text-center">
+							<p className="text-xs text-muted">{t("layout.noMatchingWorkspaces")}</p>
+						</div>
 					) : (
 						<div className="px-2 py-4 text-center">
 							<p className="text-xs text-muted">{t("layout.noWorkspaces")}</p>
+							{isTauri() && (
+								<Button
+									tone="neutral"
+									variant="soft"
+									size="sm"
+									iconLeft={<Plus className="h-3.5 w-3.5" />}
+									onClick={() => onNewWorkspace?.()}
+									className="mt-2"
+								>
+									{t("createWorkspace.title")}
+								</Button>
+							)}
 						</div>
 					)}
 					{(() => {
+						if (searchQuery.trim()) return null;
 						const stale = sortedWorkspaces.filter((ws) => ws.dir_exists === false);
 						if (stale.length < 2) return null;
 						return (
@@ -459,48 +711,54 @@ export default function Layout({
 					})()}
 				</div>
 
-				{isTauri() && (
-					<div className="mb-2 px-1">
-						<Button tone="neutral" size="sm" iconLeft={<Plus className="h-3.5 w-3.5" />} onClick={() => onNewWorkspace?.()} className="w-full">{t("layout.newWorkspace")}</Button>
-					</div>
-				)}
-
-				{/* Plugins nav */}
-				<div className="border-t border-border px-3 pt-2 pb-1">
-					<NavLink
-						to="/settings?page=plugins"
-						className={({ isActive }) => cn(
-							"flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
-							isActive
-								? "bg-surface-2"
-								: "hover:bg-surface-2/60",
-						)}
-						title={t("layout.plugins")}
-					>
-						<Puzzle className={cn("h-4 w-4 shrink-0", isPluginsActive ? "text-accent" : "text-muted")} />
-						<div className="min-w-0 flex-1">
-							<div className={cn("truncate", i18n.resolvedLanguage?.startsWith("zh") ? "text-[13px]" : "text-[11px]", isPluginsActive ? "font-medium text-fg" : "font-medium text-fg/90")}>
-								{t("layout.plugins")}
-							</div>
-						</div>
-					</NavLink>
-				</div>
-
-				<div className="border-t border-border px-3 py-3">
-
-					<div className="flex items-center justify-between rounded-md px-2 py-1.5">
-						<div className="flex items-center gap-2 text-xs">
-							{online && state?.isStreaming ? (
-								<span className="h-2 w-2 shrink-0 rounded-full bg-accent animate-pulse" />
-							) : (
-								<StatusDot tone={online ? "success" : "danger"} />
+				{/* Unified single-row footer: Customize + (offline notice only when abnormal) + Settings & Theme */}
+				<div className="border-t border-border px-3 py-2">
+					<div className="flex items-center justify-between gap-2">
+						<div className="flex min-w-0 items-center gap-1.5">
+							<NavLink
+								to="/settings?page=plugins"
+								className={cn(
+									"inline-flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors",
+									isPluginsActive
+										? "bg-surface-2 font-medium text-fg"
+										: "text-muted hover:bg-surface-2/60 hover:text-fg",
+								)}
+								title={t("layout.plugins")}
+							>
+								<Puzzle className={cn("h-3.5 w-3.5 shrink-0", isPluginsActive ? "text-accent" : "text-muted")} />
+								<span className="truncate">{t("layout.plugins")}</span>
+							</NavLink>
+							{!online && (
+								<span
+									className={cn(
+										"inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px]",
+										sidecarExitCode !== null ? "bg-danger/10 text-danger" : "text-muted",
+									)}
+								>
+									<span
+										aria-hidden="true"
+										className={cn(
+											"h-1.5 w-1.5 shrink-0 rounded-full",
+											sidecarExitCode !== null ? "bg-danger" : "bg-warning animate-pulse",
+										)}
+									/>
+									<span>
+										{sidecarExitCode !== null ? t("layout.statusOffline") : t("layout.statusConnecting")}
+									</span>
+								</span>
 							)}
-							<span className="text-muted">
-								{online ? (state?.isStreaming ? t("layout.statusRunning") : t("layout.statusOnline")) : t("layout.statusOffline")}
-							</span>
 						</div>
-						<div className="flex items-center gap-1">
-							<NavLink to="/settings" className={({ isActive }) => cn("flex items-center justify-center rounded-md p-1.5 transition-colors", isActive ? "text-accent" : "text-muted hover:text-fg")} title={t("common.settings")}><SettingsIcon className="h-4 w-4" /></NavLink>
+						<div className="flex shrink-0 items-center gap-0.5">
+							<NavLink
+								to="/settings"
+								className={cn(
+									"flex h-7 w-7 items-center justify-center rounded-md transition-colors",
+									isGeneralSettingsActive ? "bg-surface-2 text-accent" : "text-muted hover:bg-surface-2/60 hover:text-fg",
+								)}
+								title={t("common.settings")}
+							>
+								<SettingsIcon className="h-4 w-4" />
+							</NavLink>
 							<ThemeToggle />
 						</div>
 					</div>

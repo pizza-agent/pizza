@@ -482,6 +482,88 @@ export async function listWorkspaces(): Promise<WorkspaceMeta[]> {
 	return result;
 }
 
+export interface WorkspaceDirInspection {
+	path: string;
+	exists: boolean;
+	isDir: boolean;
+	readable: boolean;
+	writable: boolean;
+	isGitRepo: boolean;
+	gitBranch?: string | null;
+	hasAgentsMd: boolean;
+	hasReadme: boolean;
+	hasPizzaDir: boolean;
+	alreadyAdded: boolean;
+	existingWorkspaceId?: string | null;
+	existingDisplayName?: string | null;
+	suggestedName: string;
+}
+
+export async function inspectWorkspaceDir(path: string): Promise<WorkspaceDirInspection> {
+	if (!isTauri()) {
+		throw new Error("Directory inspection is only available in the desktop app");
+	}
+	const core = await import("@tauri-apps/api/core");
+	return await core.invoke<WorkspaceDirInspection>("inspect_workspace_dir", { path });
+}
+
+export interface CreateLocalWorkspaceDirInput {
+	parentDir: string;
+	name: string;
+	initGit: boolean;
+	createAgentsMd: boolean;
+}
+
+export async function createLocalWorkspaceDir(input: CreateLocalWorkspaceDirInput): Promise<string> {
+	if (!isTauri()) {
+		throw new Error("Creating local directories is only available in the desktop app");
+	}
+	const core = await import("@tauri-apps/api/core");
+	return await core.invoke<string>("create_local_workspace_dir", {
+		parentDir: input.parentDir,
+		name: input.name,
+		initGit: input.initGit,
+		createAgentsMd: input.createAgentsMd,
+	});
+}
+
+export async function setWorkspaceDisplayName(cwd: string, displayName: string | null): Promise<void> {
+	if (!isTauri()) return;
+	const core = await import("@tauri-apps/api/core");
+	await core.invoke("set_workspace_display_name", {
+		cwd,
+		displayName,
+	});
+}
+
+export interface CloneGitWorkspaceInput {
+	cloneId: string;
+	url: string;
+	parentDir: string;
+	dirName: string;
+	branch?: string | null;
+}
+
+export async function cloneGitWorkspace(input: CloneGitWorkspaceInput): Promise<string> {
+	if (!isTauri()) {
+		throw new Error("Cloning Git repositories is only available in the desktop app");
+	}
+	const core = await import("@tauri-apps/api/core");
+	return await core.invoke<string>("clone_git_workspace", {
+		cloneId: input.cloneId,
+		url: input.url,
+		parentDir: input.parentDir,
+		dirName: input.dirName,
+		branch: input.branch?.trim() || null,
+	});
+}
+
+export async function cancelGitClone(cloneId: string): Promise<void> {
+	if (!isTauri()) return;
+	const core = await import("@tauri-apps/api/core");
+	await core.invoke("cancel_git_clone", { cloneId });
+}
+
 export interface RemoteWorkspaceInput {
 	label: string;
 	sshTarget: string;

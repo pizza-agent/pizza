@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ArrowRight, ChevronRight, FileText, PenLine, RefreshCw, Search, UserRound } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Copy, FileText, PenLine, RefreshCw, Search, UserRound, X } from "lucide-react";
 import { MainDocumentEditor } from "@/components/MainDocumentEditor";
 import { MainAgentDelegations } from "@/components/MainAgentDelegations";
 import { Markdown } from "@/components/Markdown";
@@ -32,12 +32,20 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 	const [documentError, setDocumentError] = useState("");
 	const [documentLoading, setDocumentLoading] = useState(false);
 	const [documentVersion, setDocumentVersion] = useState(0);
+	const [copiedPath, setCopiedPath] = useState(false);
+	const [savedNotice, setSavedNotice] = useState(false);
 	const [journal, setJournal] = useState<MainJournalPage>({ entries: [] });
 	const [journalLoading, setJournalLoading] = useState(false);
 	const [journalError, setJournalError] = useState("");
 	const scroll = useRef<HTMLDivElement>(null);
 	const savedScroll = useRef(0);
 	const journalGeneration = useRef(0);
+	const copyPathTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const savedNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	useEffect(() => () => {
+		if (copyPathTimer.current) clearTimeout(copyPathTimer.current);
+		if (savedNoticeTimer.current) clearTimeout(savedNoticeTimer.current);
+	}, []);
 	useEffect(() => {
 		setJournal(profile?.journal ?? { entries: [] });
 		journalGeneration.current++;
@@ -71,7 +79,19 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 		requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = savedScroll.current; });
 	};
 	const editor = (id: string, label: string) => <MainDocumentEditor key={`${workspace}:${id}`} workspace={workspace} sourceId={id} label={label}
-		onCommitted={() => { void refresh(); }} onCancel={() => setEditingId(null)} onSaved={(saved) => { setEditingId(null); if (sourceId === id) setDocument(saved); }} />;
+		onCommitted={() => {
+			void refresh();
+			setSavedNotice(true);
+			if (savedNoticeTimer.current) clearTimeout(savedNoticeTimer.current);
+			savedNoticeTimer.current = setTimeout(() => setSavedNotice(false), 2000);
+		}} onCancel={() => setEditingId(null)} onSaved={(saved) => { setEditingId(null); if (sourceId === id) setDocument(saved); }} />;
+	const copySourcePath = (path: string) => {
+		void navigator.clipboard?.writeText(path).then(() => {
+			setCopiedPath(true);
+			if (copyPathTimer.current) clearTimeout(copyPathTimer.current);
+			copyPathTimer.current = setTimeout(() => setCopiedPath(false), 1500);
+		}).catch(() => {});
+	};
 
 	const moreJournal = async () => {
 		if (!journal.nextBefore || journalLoading) return;
@@ -105,29 +125,92 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 	const memoryRows = (items: typeof memories) => items.map((entry) => <button key={entry.sourceId} disabled={entry.status === "stale" || entry.status === "unavailable"} onClick={() => open(entry.sourceId)} className="group flex w-full items-start gap-3 border-b border-border/60 py-3.5 text-left last:border-b-0 hover:text-accent disabled:cursor-not-allowed disabled:opacity-60">
 		<FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted" strokeWidth={1.5} /><span className="min-w-0 flex-1"><span className="block break-words text-xs font-medium">{entry.title}</span>{entry.summary && <span className="mt-1 line-clamp-2 block text-[11px] leading-relaxed text-muted">{entry.summary}</span>}{entry.status !== "indexed" && <span className="mt-1 block text-[10px] text-muted">{t(`mainAgent.memoryStatus.${entry.status}`)}</span>}</span><ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted/60" />
 	</button>);
-	const renderJournal = (entries: MainJournalPage["entries"]) => entries.map((entry) => <button key={entry.sourceId} onClick={() => open(entry.sourceId)} className="block w-full rounded-lg py-3 text-left hover:bg-surface-2/40">
-		<span className="text-[10px] tabular-nums text-muted">{new Date(`${entry.date}T12:00:00`).toLocaleDateString(i18n.language, { year: "numeric", month: "short", day: "numeric" })}</span>
-		<span className="mt-1.5 block text-xs font-medium">{entry.title}</span><span className="mt-1.5 line-clamp-3 block text-[11px] leading-relaxed text-muted">{entry.preview}</span>
-	</button>);
+	const renderJournal = (entries: MainJournalPage["entries"], groupByMonth = false) => {
+		if (!groupByMonth) {
+			return entries.map((entry) => <button key={entry.sourceId} onClick={() => open(entry.sourceId)} className="block w-full rounded-lg py-3 text-left hover:bg-surface-2/40">
+				<span className="text-[10px] tabular-nums text-muted">{new Date(`${entry.date}T12:00:00`).toLocaleDateString(i18n.language, { year: "numeric", month: "short", day: "numeric" })}</span>
+				<span className="mt-1.5 block text-xs font-medium">{entry.title}</span><span className="mt-1.5 line-clamp-3 block text-[11px] leading-relaxed text-muted">{entry.preview}</span>
+			</button>);
+		}
+		const groups: Array<{ monthKey: string; label: string; items: MainJournalPage["entries"] }> = [];
+		for (const entry of entries) {
+			const monthKey = entry.date.slice(0, 7);
+			let group = groups.find((g) => g.monthKey === monthKey);
+			if (!group) {
+				const label = new Date(`${entry.date}T12:00:00`).toLocaleDateString(i18n.language, { year: "numeric", month: "long" });
+				group = { monthKey, label, items: [] };
+				groups.push(group);
+			}
+			group.items.push(entry);
+		}
+		return groups.map((group) => (
+			<div key={group.monthKey} className="mb-4 last:mb-0">
+				<div className="mb-1 text-[10px] font-medium text-muted">{group.label}</div>
+				{group.items.map((entry) => <button key={entry.sourceId} onClick={() => open(entry.sourceId)} className="block w-full rounded-lg py-3 text-left hover:bg-surface-2/40">
+					<span className="text-[10px] tabular-nums text-muted">{new Date(`${entry.date}T12:00:00`).toLocaleDateString(i18n.language, { month: "short", day: "numeric" })}</span>
+					<span className="mt-1.5 block text-xs font-medium">{entry.title}</span><span className="mt-1.5 line-clamp-3 block text-[11px] leading-relaxed text-muted">{entry.preview}</span>
+				</button>)}
+			</div>
+		));
+	};
+	const agentMood = petState.activity?.mood ?? pet?.mood ?? "idle";
+	const statusDotClass = !connected
+		? "bg-muted"
+		: agentMood === "sad"
+			? "bg-danger"
+			: running || petState.activity?.busy
+				? agentMood === "waiting"
+					? "bg-warning"
+					: "bg-accent animate-pulse motion-reduce:animate-none"
+				: "bg-success";
+	const documentHeading = sourceId
+		? sourceId === profile?.soul.sourceId
+			? t("mainAgent.identity")
+			: sourceId === profile?.userProfile?.sourceId
+				? t("mainAgent.userProfileMemory")
+				: (profile?.memories.find((m) => m.sourceId === sourceId)?.title ?? sourceId.split("/").pop()?.replace(/\.md$/, "") ?? sourceId)
+		: "";
 	return (
 		<div className="flex h-full min-w-0 flex-col bg-surface" data-main-agent-profile>
 			<div className="flex min-h-12 shrink-0 items-center justify-between gap-2 px-5 py-2">
 				{sourceId || page !== "overview" ? <button className={cn(action, "text-xs")} onClick={() => sourceId ? back() : setPage("overview")}><ArrowLeft className="h-3.5 w-3.5" />{t("mainAgent.back")}</button> : <h2 className="text-sm font-semibold">{t("mainAgent.profileTitle")}</h2>}
-				<button className="rounded-md p-1.5 text-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent" aria-label={t("mainAgent.refresh")} title={t("mainAgent.refresh")} onClick={() => { void refresh(); if (sourceId) setDocumentVersion((v) => v + 1); }}><RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin motion-reduce:animate-none")} /></button>
+				<div className="flex items-center gap-2">
+					{savedNotice && <span role="status" className="inline-flex items-center gap-1 text-[11px] text-success"><Check className="h-3 w-3" />{t("mainAgent.saved")}</span>}
+					<button className="rounded-md p-1.5 text-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" disabled={editingId !== null} aria-label={t("mainAgent.refresh")} title={editingId !== null ? t("mainAgent.refreshDisabledEditing") : t("mainAgent.refresh")} onClick={() => { void refresh(); if (sourceId) setDocumentVersion((v) => v + 1); }}><RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin motion-reduce:animate-none")} /></button>
+				</div>
 			</div>
 			{error && <div role="alert" className="mx-5 mb-3 rounded-lg border border-danger/20 bg-danger/5 p-3 text-[11px] text-danger"><p>{t("mainAgent.loadError")}</p><p className="mt-1 break-words opacity-80">{error}</p><button className="mt-2 underline" onClick={() => { void refresh(); }}>{t("mainAgent.retry")}</button></div>}
 			<div ref={scroll} className="scrollbar-hide min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6">
 				{sourceId ? <div>
-					<div className="mb-4 flex flex-wrap items-center gap-2"><span className="min-w-0 flex-1 break-all text-[10px] text-muted">{sourceId}</span>{document && editingId !== sourceId && <button className={action} onClick={() => setEditingId(sourceId)}><PenLine className="h-3 w-3" />{t("mainAgent.edit")}</button>}</div>
+					<div className="mb-4 space-y-1.5">
+						<div className="flex items-start justify-between gap-2">
+							<h3 className="min-w-0 break-words text-sm font-semibold text-fg">{documentHeading}</h3>
+							{document && editingId !== sourceId && <button className={cn(action, "shrink-0")} onClick={() => setEditingId(sourceId)}><PenLine className="h-3 w-3" />{t("mainAgent.edit")}</button>}
+						</div>
+						<div className="flex items-center gap-1.5 text-[10px] text-muted">
+							<span className="min-w-0 truncate font-mono" title={sourceId}>{sourceId}</span>
+							<button type="button" onClick={() => copySourcePath(sourceId)} className="shrink-0 rounded p-0.5 text-muted hover:bg-surface-2 hover:text-fg" title={t(copiedPath ? "common.copied" : "mainAgent.copyPath")} aria-label={t(copiedPath ? "common.copied" : "mainAgent.copyPath")}>
+								{copiedPath ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+							</button>
+						</div>
+					</div>
 					{editingId === sourceId ? editor(sourceId, t("mainAgent.documentContent")) : documentLoading ? <div className="flex justify-center py-10"><Spinner /></div> : documentError ? <div role="alert" className="break-words text-xs text-danger">{documentError}<button className="ml-2 underline" onClick={() => setDocumentVersion((v) => v + 1)}>{t("mainAgent.retry")}</button></div> : document && <div className="break-words text-xs"><Markdown>{document.content}</Markdown></div>}
 				</div> : !profile ? loading ? <div aria-label={t("mainAgent.loading")} className="animate-pulse space-y-6 motion-reduce:animate-none"><div className="h-20 rounded-xl bg-surface-2" /><div className="h-32 rounded-xl bg-surface-2" /><div className="h-40 rounded-xl bg-surface-2" /></div> : null : page === "memories" ? <div>
-					<h3 className="mb-4 text-sm font-semibold">{t("mainAgent.memories")}</h3><label className="mb-2 flex items-center gap-2 rounded-lg border border-border bg-bg px-3"><Search className="h-3.5 w-3.5 text-muted" /><input className="min-w-0 flex-1 bg-transparent py-2 text-xs outline-none" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("mainAgent.searchMemories")} aria-label={t("mainAgent.searchMemories")} /></label>
+					<div className="mb-4 flex items-baseline justify-between gap-2">
+						<h3 className="text-sm font-semibold">{t("mainAgent.memories")}</h3>
+						{query && <span className="font-mono text-[10px] text-muted">{memories.length + (userProfileRow ? 1 : 0)}/{(profile.memories?.length ?? 0) + (profile.userProfile ? 1 : 0)}</span>}
+					</div>
+					<label className="mb-2 flex items-center gap-2 rounded-lg border border-border bg-bg px-3">
+						<Search className="h-3.5 w-3.5 shrink-0 text-muted" />
+						<input className="min-w-0 flex-1 bg-transparent py-2 text-xs outline-none" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery(""); } }} placeholder={t("mainAgent.searchMemories")} aria-label={t("mainAgent.searchMemories")} />
+						{query && <button type="button" onClick={() => setQuery("")} aria-label={t("history.clearSearch")} className="rounded p-0.5 text-muted hover:bg-surface-2 hover:text-fg"><X className="h-3 w-3" /></button>}
+					</label>
 					{userProfileRow}{memories.length ? memoryRows(memories) : !userProfileRow && <p className="py-6 text-xs text-muted">{t(query ? "mainAgent.noMatches" : "mainAgent.noMemories")}</p>}{profile.memoriesTruncated && <p className="mt-3 text-[11px] text-muted">{t("mainAgent.memoryLimit")}</p>}
 				</div> : page === "journal" ? <div>
-					<h3 className="mb-3 text-sm font-semibold">{t("mainAgent.journal")}</h3>{journal.entries.length ? renderJournal(journal.entries) : empty(t("mainAgent.noJournal"), t("mainAgent.journalPrompt"))}
+					<h3 className="mb-3 text-sm font-semibold">{t("mainAgent.journal")}</h3>{journal.entries.length ? renderJournal(journal.entries, true) : empty(t("mainAgent.noJournal"), t("mainAgent.journalPrompt"))}
 					{journalError && <p role="alert" className="my-2 text-xs text-danger">{journalError}</p>}{journal.nextBefore && <button className={cn(action, "mt-4")} disabled={journalLoading} onClick={() => { void moreJournal(); }}>{t(journalLoading ? "mainAgent.loading" : "mainAgent.loadMore")}</button>}
 				</div> : <>
-					<section className="flex items-center gap-3 pb-5 pt-1">{avatar}<div className="min-w-0"><h3 className="truncate text-lg font-semibold">{name}</h3><p className="mt-1 flex items-center gap-1.5 text-[10px] text-muted"><span className={cn("h-1.5 w-1.5 rounded-full", connected ? "bg-success" : "bg-muted")} />{t(!connected ? "mainAgent.disconnected" : running ? "mainAgent.working" : "mainAgent.idle")}<span className="text-border">·</span>{t("layout.agentSubtitle")}</p></div></section>
+					<section className="flex items-center gap-3 pb-5 pt-1">{avatar}<div className="min-w-0"><h3 className="truncate text-lg font-semibold">{name}</h3><p className="mt-1 flex items-center gap-1.5 text-[10px] text-muted"><span className={cn("h-1.5 w-1.5 rounded-full", statusDotClass)} />{t(!connected ? "mainAgent.disconnected" : running ? "mainAgent.working" : "mainAgent.idle")}<span className="text-border">·</span>{t("layout.agentSubtitle")}</p></div></section>
 					<MainAgentDelegations />
 					<section className="border-t border-border py-5">
 						{sectionTitle(t("mainAgent.identity"), undefined, profile.soul.sourceId)}
@@ -135,9 +218,9 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 					</section>
 					<section className="border-t border-border py-5">
 						{sectionTitle(t("mainAgent.aboutYou"), undefined, profile.userProfile?.sourceId)}
-						{editingId === profile.userProfile?.sourceId ? editor(editingId!, t("mainAgent.aboutYou")) : <><div className="mb-3 flex items-center gap-2 text-[11px] text-muted"><UserRound className="h-3.5 w-3.5" />{t("mainAgent.preferencesHint")}</div>{profile.userProfile?.summary ? <p className="line-clamp-5 whitespace-pre-line text-xs leading-relaxed text-fg/80">{profile.userProfile.summary}</p> : empty(t("mainAgent.noPreferences"), t("mainAgent.preferencesPrompt"))}</>}
+						{profile.userProfile && editingId === profile.userProfile.sourceId ? editor(profile.userProfile.sourceId, t("mainAgent.aboutYou")) : <><div className="mb-3 flex items-center gap-2 text-[11px] text-muted"><UserRound className="h-3.5 w-3.5" />{t("mainAgent.preferencesHint")}</div>{profile.userProfile?.summary ? <p className="line-clamp-5 whitespace-pre-line text-xs leading-relaxed text-fg/80">{profile.userProfile.summary}</p> : empty(t("mainAgent.noPreferences"), t("mainAgent.preferencesPrompt"))}</>}
 					</section>
-					<section className="border-t border-border py-5">{sectionTitle(t("mainAgent.memories"), "memories")}{userProfileRow}{profile.memories.length ? memoryRows(profile.memories.slice(0, 3)) : !userProfileRow && empty(t("mainAgent.noMemories"), t("mainAgent.preferencesPrompt"))}<p className="mt-2 text-[10px] leading-relaxed text-muted">{t("mainAgent.memoryHint")}</p></section>
+					<section className="border-t border-border py-5">{sectionTitle(t("mainAgent.memories"), "memories")}{profile.memories.length ? memoryRows(profile.memories.slice(0, 3)) : empty(t("mainAgent.noMemories"), t("mainAgent.preferencesPrompt"))}<p className="mt-2 text-[10px] leading-relaxed text-muted">{t("mainAgent.memoryHint")}</p></section>
 					<section className="border-t border-border py-5">{sectionTitle(t("mainAgent.recentJournal"), "journal")}{profile.journal.entries.length ? renderJournal(profile.journal.entries.slice(0, 1)) : empty(t("mainAgent.noJournal"), t("mainAgent.journalPrompt"))}</section>
 				</>}
 			</div>
