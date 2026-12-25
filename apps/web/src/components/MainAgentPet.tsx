@@ -64,6 +64,11 @@ export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState,
 	}, [place]);
 	useEffect(() => { if (!floating && !drag.current) place(); }, [floating, place]);
 	useEffect(() => { if (floating) setMenu(null); }, [floating]);
+	useEffect(() => {
+		if (!error) return;
+		const timer = setTimeout(() => setError(""), 4000);
+		return () => clearTimeout(timer);
+	}, [error]);
 	const invoke = (command: string, args?: Record<string, unknown>) =>
 		import("@tauri-apps/api/core").then(({ invoke }) => invoke(command, args));
 	const down = (event: PointerEvent<HTMLDivElement>) => {
@@ -161,6 +166,17 @@ export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState,
 					<span className="truncate">{name}</span>
 					<button type="button" tabIndex={floating ? -1 : 0} onClick={onOpen} aria-label={t("mainAgent.openProfile")} className="rounded-full p-0.5 text-muted hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"><Info className="h-3 w-3" /></button>
 				</div>
+				{error && (
+					<button
+						type="button"
+						role="alert"
+						onClick={() => setError("")}
+						className="pointer-events-auto absolute top-full mt-5 max-w-[200px] truncate rounded-md border border-danger/30 bg-bg/95 px-2 py-1 text-[10px] text-danger shadow-sm backdrop-blur-sm"
+						title={error}
+					>
+						{error}
+					</button>
+				)}
 			</div>
 			{menu && <PetMenu x={menu.x} y={menu.y} title={name} level={pet?.level} items={items} onDismiss={() => setMenu(null)} />}
 		</div>

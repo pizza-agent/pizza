@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { Settings as SettingsIcon, Plus, Folder, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Puzzle, Server, ChevronRight } from "lucide-react";
-import { useState, useRef, useEffect, useCallback } from "react";
+import { Settings as SettingsIcon, Plus, Folder, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Puzzle, Server, ChevronRight, Pencil } from "lucide-react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StatusDot, ThemeToggle, Button, MoreMenu, type ContextMenuItem } from "./ui";
@@ -61,14 +61,43 @@ function workspaceDisplayName(ws: WorkspaceMeta): string {
 		}
 		return label;
 	}
-	return label ?? basename(ws.cwd);
+	return label || basename(ws.cwd);
 }
 
-function workspaceSubtitle(ws: WorkspaceMeta, t: TFunction): string {
+const GENERIC_PARENT_DIRS = new Set([
+	"apps",
+	"packages",
+	"services",
+	"crates",
+	"libs",
+	"modules",
+	"src",
+	"projects",
+	"workspaces",
+]);
+
+function disambiguatingParent(cwd: string): string {
+	const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
+	if (parts.length <= 1) return "";
+	const parent = parts[parts.length - 2] ?? "";
+	if (!parent) return "";
+	if (GENERIC_PARENT_DIRS.has(parent.toLowerCase()) && parts.length >= 3) {
+		const grandParent = parts[parts.length - 3];
+		if (grandParent) return `${grandParent}/${parent}`;
+	}
+	return parent;
+}
+
+function workspaceSubtitle(ws: WorkspaceMeta, t: TFunction, disambiguateLocal = false): string {
 	if (ws.kind === "remote" && ws.remote) {
 		return `${ws.remote.ssh_target}:${ws.remote.remote_path}`;
 	}
-	return timeAgo(ws.last_accessed_at, t);
+	const recency = timeAgo(ws.last_accessed_at, t);
+	if (disambiguateLocal) {
+		const parent = disambiguatingParent(ws.cwd);
+		if (parent) return `${parent} · ${recency}`;
+	}
+	return recency;
 }
 
 /** True when a `_cwd`-keyed streaming set contains `path` (separator-insensitive). */
@@ -87,7 +116,7 @@ export default function Layout({
 	workspaces,
 	onSelectWorkspace,
 	onNewWorkspace,
-	onNewRemoteWorkspace,
+	onRenameWorkspace,
 	onDeleteWorkspace,
 	streamingCwds,
 }: {
@@ -99,7 +128,7 @@ export default function Layout({
 	workspaces?: WorkspaceMeta[];
 	onSelectWorkspace?: (cwd: string) => void;
 	onNewWorkspace?: () => void;
-	onNewRemoteWorkspace?: () => void;
+	onRenameWorkspace?: (ws: WorkspaceMeta, displayName: string | null) => Promise<void> | void;
 	onDeleteWorkspace?: (workspaceId: string, phase?: "before" | "after" | "failed") => void;
 	streamingCwds?: Set<string>;
 }) {
@@ -137,6 +166,10 @@ export default function Layout({
 	} as Partial<Record<typeof agentMood, string>>)[agentMood] ?? (agentBusy ? "working" : "idle");
 	const [pinned, setPinned] = useState<Set<string>>(getPinnedWorkspaces);
 	const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+	const [renamingId, setRenamingId] = useState<string | null>(null);
+	const [renameDraft, setRenameDraft] = useState("");
+	const renameInputRef = useRef<HTMLInputElement | null>(null);
+	const renameCancelledRef = useRef(false);
 	const [collapsed, setCollapsed] = useState<boolean>(() => {
 		try { return localStorage.getItem(COLLAPSED_KEY) === "1"; } catch { return false; }
 	});
@@ -229,6 +262,49 @@ export default function Layout({
 		return ws.cwd;
 	}, []);
 
+	const startRename = useCallback((ws: WorkspaceMeta) => {
+		renameCancelledRef.current = false;
+		setMenuOpenId(null);
+		setRenamingId(ws.workspace_id);
+		setRenameDraft(workspaceDisplayName(ws));
+	}, []);
+
+	useEffect(() => {
+		if (!renamingId) return;
+		const id = requestAnimationFrame(() => {
+			renameInputRef.current?.focus();
+			renameInputRef.current?.select();
+		});
+		return () => cancelAnimationFrame(id);
+	}, [renamingId]);
+
+	const commitRename = useCallback(async (ws: WorkspaceMeta) => {
+		if (renameCancelledRef.current) {
+			renameCancelledRef.current = false;
+			setRenamingId(null);
+			return;
+		}
+		const trimmed = renameDraft.trim();
+		const fallback = ws.kind === "remote" && ws.remote
+			? basename(ws.remote.remote_path)
+			: basename(ws.cwd);
+		const currentLabel = workspaceDisplayName(ws);
+		setRenamingId(null);
+		if (!onRenameWorkspace) return;
+		if (trimmed === currentLabel) return;
+		const nextName = !trimmed || trimmed === fallback ? null : trimmed;
+		try {
+			await onRenameWorkspace(ws, nextName);
+		} catch (e) {
+			console.error("[workspace] rename error:", e);
+			void alertDialog({
+				title: t("common.error"),
+				message: t("layout.renameWorkspaceFailed", { error: e instanceof Error ? e.message : String(e) }),
+				danger: true,
+			});
+		}
+	}, [onRenameWorkspace, renameDraft, t]);
+
 	/** Menu entries for a workspace row — rendered by the shared MoreMenu
 	 *  (viewport clamping, Escape and outside-click dismissal built in). */
 	const workspaceMenuItems = useCallback((ws: WorkspaceMeta, isPinned: boolean): ContextMenuItem[] => [
@@ -237,6 +313,11 @@ export default function Layout({
 			label: isPinned ? t("layout.unpin") : t("layout.pinToTop"),
 			onClick: () => togglePin(ws),
 		},
+		...(onRenameWorkspace ? [{
+			icon: Pencil,
+			label: t("layout.rename"),
+			onClick: () => startRename(ws),
+		}] : []),
 		{
 			icon: FolderOpen,
 			label: t("layout.revealInFiles"),
@@ -251,16 +332,34 @@ export default function Layout({
 			danger: true,
 			onClick: () => void handleDelete(ws),
 		},
-	], [t, togglePin, handleDelete]);
+	], [t, togglePin, onRenameWorkspace, startRename, handleDelete]);
 
-	const sortedWorkspaces = workspaces
-		? [...workspaces].sort((a, b) => {
-			const aPinned = pinned.has(a.workspace_id);
-			const bPinned = pinned.has(b.workspace_id);
-			if (aPinned !== bPinned) return aPinned ? -1 : 1;
-			return b.last_accessed_at - a.last_accessed_at;
-		})
-		: [];
+	const sortedWorkspaces = useMemo(
+		() =>
+			workspaces
+				? [...workspaces].sort((a, b) => {
+						const aPinned = pinned.has(a.workspace_id);
+						const bPinned = pinned.has(b.workspace_id);
+						if (aPinned !== bPinned) return aPinned ? -1 : 1;
+						return b.last_accessed_at - a.last_accessed_at;
+					})
+				: [],
+		[workspaces, pinned],
+	);
+
+	const duplicateWorkspaceNames = useMemo(() => {
+		const counts = new Map<string, number>();
+		for (const ws of sortedWorkspaces) {
+			const key = workspaceDisplayName(ws).trim().toLowerCase();
+			if (!key) continue;
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		const dupes = new Set<string>();
+		for (const [key, count] of counts) {
+			if (count > 1) dupes.add(key);
+		}
+		return dupes;
+	}, [sortedWorkspaces]);
 
 	return (
 		<div className="relative flex h-full bg-bg">
@@ -349,22 +448,13 @@ export default function Layout({
 							{t("layout.workspaces")}
 						</span>
 							{isTauri() && (
-								<div className="flex items-center gap-1">
-									<button
-										onClick={() => onNewRemoteWorkspace?.()}
-										className="text-muted transition-colors hover:text-fg"
-										title={t("layout.newRemoteWorkspace")}
-									>
-										<Server className="h-3.5 w-3.5" />
-									</button>
-									<button
-										onClick={() => onNewWorkspace?.()}
-										className="text-muted transition-colors hover:text-fg"
-										title={t("layout.newWorkspaceTitle")}
-									>
-										<Plus className="h-3.5 w-3.5" />
-									</button>
-								</div>
+								<button
+									onClick={() => onNewWorkspace?.()}
+									className="text-muted transition-colors hover:text-fg"
+									title={t("layout.newWorkspaceTitle")}
+								>
+									<Plus className="h-3.5 w-3.5" />
+								</button>
 							)}
 					</div>
 					{sortedWorkspaces.length > 0 ? (
@@ -373,10 +463,12 @@ export default function Layout({
 								const isActive = samePath(highlightedWorkspace, ws.cwd);
 								const isPinned = pinned.has(ws.workspace_id);
 								const isMenuOpen = menuOpenId === ws.workspace_id;
+								const isRenaming = renamingId === ws.workspace_id;
 								return (
 									<div key={ws.workspace_id} className="group relative">
 										<div
 											onClick={() => {
+												if (isRenaming) return;
 												// Stale entry (project directory removed externally):
 												// switching would only produce init_sidecar's
 												// "Directory does not exist" error — offer removal
@@ -404,19 +496,55 @@ export default function Layout({
 												<Folder className={cn("h-3.5 w-3.5 shrink-0", isActive ? "text-accent" : "text-muted")} />
 											)}
 											<div className="min-w-0 flex-1">
-												<div
-													className={cn(
-														"truncate text-[13px]",
-														isActive ? "font-medium text-fg" : "text-fg/90",
-													)}
-												>
+												{isRenaming ? (
+													<input
+														ref={renameInputRef}
+														type="text"
+														value={renameDraft}
+														placeholder={
+															ws.kind === "remote" && ws.remote
+																? basename(ws.remote.remote_path) || t("layout.renamePlaceholder")
+																: basename(ws.cwd) || t("layout.renamePlaceholder")
+														}
+														onClick={(event) => event.stopPropagation()}
+														onChange={(event) => setRenameDraft(event.target.value)}
+														onBlur={() => void commitRename(ws)}
+														onKeyDown={(event) => {
+															if (event.key === "Enter") {
+																event.preventDefault();
+																event.currentTarget.blur();
+															} else if (event.key === "Escape") {
+																event.preventDefault();
+																renameCancelledRef.current = true;
+																setRenamingId(null);
+															}
+														}}
+														className="w-full rounded border border-accent bg-surface px-1.5 py-0.5 text-[13px] text-fg focus:outline-none"
+													/>
+												) : (
+													<div
+														onDoubleClick={(event) => {
+															if (!onRenameWorkspace) return;
+															event.stopPropagation();
+															startRename(ws);
+														}}
+														className={cn(
+															"truncate text-[13px]",
+															isActive ? "font-medium text-fg" : "text-fg/90",
+														)}
+													>
 														{workspaceDisplayName(ws)}
-													{ws.dir_exists === false && (
-														<span className="ml-1 text-[10px] font-medium text-warning">{t("layout.staleWorkspaceBadge")}</span>
-													)}
-												</div>
+														{ws.dir_exists === false && (
+															<span className="ml-1 text-[10px] font-medium text-warning">{t("layout.staleWorkspaceBadge")}</span>
+														)}
+													</div>
+												)}
 												<div className="truncate text-[11px] text-muted">
-													{workspaceSubtitle(ws, t)}
+													{workspaceSubtitle(
+														ws,
+														t,
+														duplicateWorkspaceNames.has(workspaceDisplayName(ws).trim().toLowerCase()),
+													)}
 												</div>
 											</div>
 											{online && (isActive || setHasPath(streamingCwds, ws.cwd)) && (
@@ -460,7 +588,7 @@ export default function Layout({
 				</div>
 
 				{isTauri() && (
-					<div className="mb-2 px-1">
+					<div className="mb-2 px-3">
 						<Button tone="neutral" size="sm" iconLeft={<Plus className="h-3.5 w-3.5" />} onClick={() => onNewWorkspace?.()} className="w-full">{t("layout.newWorkspace")}</Button>
 					</div>
 				)}

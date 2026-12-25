@@ -5,11 +5,11 @@ import { PxlKitSurfaceProvider } from "@pxlkit/ui-kit";
 import Layout from "@/components/Layout";
 import AgentView from "@/views/AgentView";
 import SettingsView from "@/views/SettingsView";
-import { subscribeSidecarExit, subscribeEvents, initSidecar, catchUpEvents, sendCommandAwait, listWorkspaces, deleteWorkspace, restartSidecar, stopMainAgent, setRpcWorkspace } from "@/lib/transport";
+import { subscribeSidecarExit, subscribeEvents, initSidecar, catchUpEvents, sendCommandAwait, listWorkspaces, deleteWorkspace, restartSidecar, stopMainAgent, setRpcWorkspace, setWorkspaceDisplayName } from "@/lib/transport";
 import { refreshCustomThemes } from "@/lib/theme";
 import { BrandIcon } from "@/components/BrandIcon";
 import { BootSplash } from "@/components/BootSplash";
-import { RemoteWorkspaceDialog } from "@/components/RemoteWorkspaceDialog";
+import { CreateWorkspaceDialog } from "@/components/CreateWorkspaceDialog";
 import { ConfirmHost } from "@/components/ui";
 import { alertDialog } from "@/lib/confirm";
 import { PET_SETTINGS_PATH } from "@/lib/pet";
@@ -38,7 +38,7 @@ function AppInner() {
 	const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
 	const [streamingCwds, setStreamingCwds] = useState<Set<string>>(new Set());
 	const [recoveringMainAgent, setRecoveringMainAgent] = useState(false);
-	const [remoteWorkspaceDialogOpen, setRemoteWorkspaceDialogOpen] = useState(false);
+	const [createWorkspaceDialogOpen, setCreateWorkspaceDialogOpen] = useState(false);
 	// Keep remote creation progress inside the dialog instead of replacing the
 	// entire application with the boot splash.
 	const [inlineWorkspaceInit, setInlineWorkspaceInit] = useState(false);
@@ -292,23 +292,32 @@ function AppInner() {
 		}
 	}, [startWithWorkspace]);
 
-	const handleNewWorkspace = useCallback(async () => {
+	const handleNewWorkspace = useCallback(() => {
 		if (!isTauri()) return;
+		setCreateWorkspaceDialogOpen(true);
+	}, []);
+
+	const handleOpenLocalWorkspace = useCallback(async (cwd: string, displayName?: string | null) => {
+		setInlineWorkspaceInit(true);
 		try {
-			const dialog = await import("@tauri-apps/plugin-dialog");
-			const selected = await dialog.open({ directory: true, multiple: false, title: t("layout.selectProjectDirectory") });
-			if (typeof selected === "string") {
-				// Spawning a brand-new sidecar takes seconds — show the
-				// full-screen waiting state (clears the old workspace's UI).
-				// Plain switches between running workspaces keep the UI
-				// mounted so AgentView's per-workspace caches survive.
-				setSidecarReady(false);
-				await startWithWorkspace(selected);
+			navigate("/");
+			const failure = await startWithWorkspace(cwd);
+			if (failure) {
+				setInitError(null);
+				throw new Error(failure);
 			}
-		} catch (e) {
-			console.error("[workspace] dialog error:", e);
+			if (displayName !== undefined) {
+				try {
+					await setWorkspaceDisplayName(cwd, displayName);
+				} catch (err) {
+					console.warn("[workspace] failed to save display_name:", err);
+				}
+			}
+			await refreshWorkspaces();
+		} finally {
+			setInlineWorkspaceInit(false);
 		}
-	}, [startWithWorkspace, t]);
+	}, [navigate, refreshWorkspaces, startWithWorkspace]);
 
 	const handleSelectWorkspace = useCallback(async (cwd: string) => {
 		const sameWorkspace = samePath(workspace, cwd) || (isMainChatCwd(workspace) && isMainChatCwd(cwd));
@@ -370,6 +379,11 @@ function AppInner() {
 			setInlineWorkspaceInit(false);
 		}
 	}, [navigate, refreshWorkspaces, startWithWorkspace]);
+
+	const handleRenameWorkspace = useCallback(async (ws: WorkspaceMeta, displayName: string | null) => {
+		await setWorkspaceDisplayName(ws.cwd, displayName);
+		await refreshWorkspaces();
+	}, [refreshWorkspaces]);
 
 	const handleDeleteWorkspace = useCallback((workspaceId: string, phase: "before" | "after" | "failed" = "after") => {
 		const removed = workspaces.find(ws => ws.workspace_id === workspaceId);
@@ -724,7 +738,7 @@ function AppInner() {
 								streamingCwds={streamingCwds}
 								onSelectWorkspace={handleSelectWorkspace}
 								onNewWorkspace={handleNewWorkspace}
-								onNewRemoteWorkspace={() => setRemoteWorkspaceDialogOpen(true)}
+								onRenameWorkspace={handleRenameWorkspace}
 							onDeleteWorkspace={handleDeleteWorkspace}
 							/>
 						}
@@ -775,10 +789,11 @@ function AppInner() {
 					<Route path="*" element={<Navigate to="/" replace />} />
 					</Route>
 			</Routes>}
-			<RemoteWorkspaceDialog
-				open={remoteWorkspaceDialogOpen}
-				onClose={() => setRemoteWorkspaceDialogOpen(false)}
-				onCreated={(created) => void handleRemoteWorkspaceCreated(created)}
+			<CreateWorkspaceDialog
+				open={createWorkspaceDialogOpen}
+				onClose={() => setCreateWorkspaceDialogOpen(false)}
+				onOpenLocalWorkspace={handleOpenLocalWorkspace}
+				onRemoteWorkspaceCreated={handleRemoteWorkspaceCreated}
 			/>
 		</PxlKitSurfaceProvider>
 	);
