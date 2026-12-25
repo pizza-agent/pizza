@@ -515,7 +515,6 @@ export default function AgentView({
 				const history = await adoptHistoryWindow(data, `inflight-${ws}`);
 				if (generation !== historyGenerationRef.current) return;
 				cancelAnchor();
-				pinnedToBottomRef.current = true;
 				setItems(history);
 				return;
 			}
@@ -559,12 +558,6 @@ export default function AgentView({
 	const loadEarlierRef = useRef(() => {});
 	loadEarlierRef.current = () => { void loadEarlierHistory(); };
 	const lastAutoLoadAtRef = useRef(0);
-
-	// Track whether the user is pinned to the bottom of the scroll area.
-	// Auto-scroll (on new items / streaming) only fires when the user is
-	// already at the bottom — if they've scrolled up to read earlier content,
-	// we don't yank them back down. Reset to true on workspace/session switch.
-	const pinnedToBottomRef = useRef(true);
 
 	// Per-workspace conversation persistence.
 	const itemsByWs = useRef<Map<string, TimelineItem[]>>(new Map());
@@ -645,7 +638,6 @@ export default function AgentView({
 		seenIdsRef.current = new Set();
 		activeAssistantRef.current = null;
 		setQueuedMsgs([]);
-		pinnedToBottomRef.current = true;
 		setError("");
 		// Re-fetch the new active session's messages.
 		setLoadingHistory(true);
@@ -735,36 +727,16 @@ export default function AgentView({
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- waitingForWorkspace intentionally gates WITHOUT re-triggering: silent reconnects must not reload history
 	}, [sidecarReady, workspace, switchEpoch, refreshQueued]);
 
-	// Track whether the user is pinned to the bottom of the scroll area.
-	// Key insight: we must distinguish "user actively scrolled up" from
-	// "content grew at the bottom while user was at bottom." A fixed px
-	// threshold fails because when content is prepended (progressive
-	// rendering) or appended (streaming), scrollHeight grows and the
-	// distanceFromBottom increases even though the user didn't scroll.
-	//
-	// Solution: compare scrollTop to its previous value. If scrollTop
-	// DECREASED, the user scrolled up → unpin. If scrollTop increased or
-	// stayed same (programmatic scroll or content growth), check distance
-	// from bottom with a tiny threshold to re-pin.
+	// Infinite-scroll history: scrolling up near the top with earlier pages
+	// still unloaded fetches the previous window automatically. The scroll
+	// anchor in `pendingScrollAnchorRef` shifts scrollTop down by the prepended
+	// height so this naturally re-arms instead of chain-firing. Bottom-follow
+	// behavior is owned exclusively by `Conversation`.
 	const lastScrollTopRef = useRef(0);
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el) return;
 		const onScroll = () => {
-			// User scrolled up (scrollTop decreased) → stop auto-scrolling.
-			// Small tolerance (2px) to avoid flapping from sub-pixel rounding.
-			if (el.scrollTop < lastScrollTopRef.current - 2) {
-				pinnedToBottomRef.current = false;
-			} else {
-				// User scrolled down or programmatic scroll — re-pin if
-				// close to bottom (within 10px).
-				const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-				pinnedToBottomRef.current = distanceFromBottom < 10;
-			}
-			// Infinite-scroll history: scrolling up near the top with earlier
-			// pages still unloaded fetches the previous window automatically.
-			// The scroll anchor then shifts scrollTop down by the prepended
-			// height, so this naturally re-arms instead of chain-firing.
 			const scrollingUp = el.scrollTop < lastScrollTopRef.current - 2;
 			if (scrollingUp && el.scrollTop < 200 && pageStateRef.current.start > 0) {
 				const now = Date.now();
@@ -779,26 +751,7 @@ export default function AgentView({
 		return () => el.removeEventListener("scroll", onScroll);
 	}, []);
 
-	// Auto-scroll to bottom when new items arrive — but only if the user is
-	// already pinned to the bottom. If they've scrolled up to read, leave
-	// them where they are. Uses scrollTop/scrollHeight (not scrollIntoView)
-	// here because this fires on streaming appends where the DOM is already
-	// laid out — the layout is stable, just taller.
-	useLayoutEffect(() => {
-		if (!pinnedToBottomRef.current) return;
-		const el = scrollRef.current;
-		if (el) {
-			el.scrollTop = el.scrollHeight;
-		}
-	}, [items]);
-
-	// Reset pin-to-bottom on workspace / session switch so the new conversation
-	// starts scrolled to the latest message. The actual scroll-to-bottom is
-	// handled by the Conversation component's progressive-render anchor, so
-	// here we only reset the pin state (not the scroll position, which would
-	// be wrong since items haven't loaded yet).
 	useEffect(() => {
-		pinnedToBottomRef.current = true;
 		lastScrollTopRef.current = 0;
 	}, [workspace]);
 
@@ -913,6 +866,7 @@ export default function AgentView({
 						streaming: !approval,
 						toolName,
 						toolArgs: argsStr,
+						...(!approval ? { toolStartedAt: Date.now() } : {}),
 						...(approval ? { pendingApproval: approval } : {}),
 					},
 				];
@@ -1788,6 +1742,7 @@ export default function AgentView({
 					onInteractionResponse={interactions.respond}
 					sidecarReady={sidecarReady}
 					sidecarExitCode={sidecarExitCode}
+					isStreaming={isRunning}
 					onResolveApproval={handleResolveApproval}
 					searchQuery={activeQuery}
 					activeMatchId={activeMatchId}

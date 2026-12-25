@@ -46,12 +46,14 @@ export function FileChangeCard({
 	if (changes.length === 0) return null;
 
 	return (
-		<div className={cn("overflow-hidden rounded-xl border border-border/70 bg-surface-2/30", className)}>
-			<div className="flex items-center gap-2 border-b border-border/60 px-3 py-2 text-xs font-medium text-fg">
-				<FileDiff className="h-3.5 w-3.5 text-muted" />
-				<span>{t("conversation.fileChanges.title", { count: changes.length })}</span>
+		<div className={cn("overflow-hidden rounded-xl border border-border/60 bg-surface/60", className)}>
+			<div className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5 text-[11px] font-medium text-muted">
+				<span className="flex items-center gap-1.5">
+					<FileDiff className="h-3.5 w-3.5 text-muted/80" />
+					<span>{t("conversation.fileChanges.title", { count: changes.length })}</span>
+				</span>
 			</div>
-			<div className="divide-y divide-border/50">
+			<div className="divide-y divide-border/40">
 				{changes.map((change, index) => {
 					const key = `${changeKey(change)}:${index}`;
 					const open = expanded === key;
