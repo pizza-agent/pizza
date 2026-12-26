@@ -3483,13 +3483,15 @@ pub async fn list_workspaces(state: tauri::State<'_, BridgeState>) -> Result<Vec
 				} else {
 					None
 				};
-				let is_managed_space =
-					meta.get("managed_space")
-						.and_then(|v| v.as_bool())
-						.unwrap_or(false) || cwd_str
-						.as_deref()
-						.map(|c| is_under_managed_spaces_root(std::path::Path::new(c)))
-						.unwrap_or(false);
+				let explicit_managed = meta
+					.get("managed_space")
+					.and_then(|v| v.as_bool())
+					.unwrap_or(false);
+				let under_spaces = cwd_str
+					.as_deref()
+					.map(|c| is_under_managed_spaces_root(std::path::Path::new(c)))
+					.unwrap_or(false);
+				let is_managed_space = explicit_managed || under_spaces;
 				if let Some(obj) = meta.as_object_mut() {
 					obj.insert("dir_exists".to_string(), Value::Bool(dir_exists));
 					obj.insert("kind".to_string(), Value::String("local".to_string()));
