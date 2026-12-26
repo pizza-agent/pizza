@@ -6,6 +6,8 @@ export interface KeyChord {
 	windowsVirtualKeyCode: number;
 	text?: string;
 	modifiers: number;
+	/** Optional macOS / Chromium editing commands (e.g. `selectAll` for Meta+A). */
+	commands?: string[];
 }
 
 const NAMED: Record<string, { key: string; code: string; vk: number; text?: string }> = {
@@ -33,17 +35,48 @@ const NAMED: Record<string, { key: string; code: string; vk: number; text?: stri
 	insert: { key: "Insert", code: "Insert", vk: 45 },
 };
 
-const MOD: Record<string, number> = {
-	alt: 1,
-	option: 1,
-	control: 2,
-	ctrl: 2,
-	meta: 4,
-	cmd: 4,
-	command: 4,
-	"meta left": 4,
-	shift: 8,
+function modifierBit(name: string, platform = process.platform): number | undefined {
+	switch (name.toLowerCase()) {
+		case "alt":
+		case "option":
+			return 1;
+		case "control":
+		case "ctrl":
+			return 2;
+		case "meta":
+		case "cmd":
+		case "command":
+		case "meta left":
+			return 4;
+		case "shift":
+			return 8;
+		case "controlormeta":
+		case "cmdorctrl":
+			return platform === "darwin" ? 4 : 2;
+		default:
+			return undefined;
+	}
+}
+
+const EDIT_COMMANDS: Record<string, string> = {
+	a: "selectAll",
+	c: "copy",
+	v: "paste",
+	x: "cut",
+	z: "undo",
 };
+
+function commandsFor(key: string, modifiers: number, platform = process.platform): string[] | undefined {
+	const primaryMod = platform === "darwin" ? 4 : 2;
+	if (modifiers === primaryMod) {
+		const cmd = EDIT_COMMANDS[key.toLowerCase()];
+		if (cmd) return [cmd];
+	}
+	if (modifiers === (primaryMod | 8) && key.toLowerCase() === "z") {
+		return ["redo"];
+	}
+	return undefined;
+}
 
 function letter(ch: string): { key: string; code: string; vk: number; text: string } {
 	const upper = ch.toUpperCase();
@@ -55,16 +88,16 @@ function digit(ch: string): { key: string; code: string; vk: number; text: strin
 	return { key: ch, code: `Digit${ch}`, vk: ch.charCodeAt(0), text: ch };
 }
 
-/** Parse `Enter`, `Tab`, `a`, or `Control+A` / `Shift+Tab`. */
-export function parseKeyChord(spec: string): KeyChord {
+/** Parse `Enter`, `Tab`, `a`, `Control+A`, `Shift+Tab`, or `ControlOrMeta+A`. */
+export function parseKeyChord(spec: string, platform = process.platform): KeyChord {
 	const raw = spec.trim();
-	if (!raw) throw new Error("key requires a key name, e.g. Enter, Tab, Escape, or Control+A");
+	if (!raw) throw new Error("key requires a key name, e.g. Enter, Tab, Escape, or ControlOrMeta+A");
 	const parts = raw.split("+").map(p => p.trim()).filter(Boolean);
 	if (!parts.length) throw new Error(`Unknown key: ${spec}`);
 	let modifiers = 0;
 	const keyPart = parts[parts.length - 1]!;
 	for (const part of parts.slice(0, -1)) {
-		const bit = MOD[part.toLowerCase()];
+		const bit = modifierBit(part, platform);
 		if (!bit) throw new Error(`Unknown modifier: ${part}`);
 		modifiers |= bit;
 	}
@@ -82,7 +115,9 @@ export function parseKeyChord(spec: string): KeyChord {
 			? letter(modifiers & 8 ? keyPart.toUpperCase() : keyPart.toLowerCase())
 			: { key: keyPart, code: keyPart, vk: keyPart.toUpperCase().charCodeAt(0), text: keyPart };
 		const text = modifiers & ~8 ? undefined : (modifiers & 8 && /[a-zA-Z]/.test(keyPart) ? keyPart.toUpperCase() : base.text);
-		return { key: modifiers & 8 && /[a-zA-Z]/.test(keyPart) ? keyPart.toUpperCase() : base.key, code: base.code, windowsVirtualKeyCode: base.vk, text, modifiers };
+		const key = modifiers & 8 && /[a-zA-Z]/.test(keyPart) ? keyPart.toUpperCase() : base.key;
+		const commands = commandsFor(key, modifiers, platform);
+		return { key, code: base.code, windowsVirtualKeyCode: base.vk, text, modifiers, ...(commands ? { commands } : {}) };
 	}
 	throw new Error(`Unknown key: ${spec}`);
 }

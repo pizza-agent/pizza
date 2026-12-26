@@ -97,8 +97,24 @@ describe("agent-desktop simulated CLI", () => {
 		const params = desktopBuiltinCommand.parseArguments!(args, undefined, { quoteDelimitersConsumed: 0 });
 		const result = await desktopBuiltinCommand.execute("call-1", params, undefined, undefined, ctx(cwd, threadId, events));
 		const text = result.content[0]?.text ?? "";
-		const body = text.trim().startsWith("{") ? JSON.parse(text) as Record<string, any> : {};
-		return { params, result, body };
+		const firstLine = text.split("\n")[0]?.trim() ?? "";
+		let body: Record<string, any> = {};
+		if (text.trim().startsWith("{")) {
+			try {
+				body = JSON.parse(text) as Record<string, any>;
+			} catch {
+				// Auto-observe actions emit JSON metadata on line 1 followed by compact tree diff text.
+				if (firstLine.startsWith("{")) body = JSON.parse(firstLine) as Record<string, any>;
+			}
+		}
+		return { params, result, text, body };
+	}
+
+	function refFor(text: string, label: string): string {
+		const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const match = new RegExp(`\\[(@s\\d+:e\\d+)\\][^\\n]*${escaped}`, "i").exec(text);
+		if (!match?.[1]) throw new Error(`Ref not found for "${label}" in:\n${text}`);
+		return match[1];
 	}
 
 	function installStubBinary() {
@@ -207,13 +223,19 @@ describe("agent-desktop simulated CLI", () => {
 		enable(workspaceA);
 		enable(workspaceB);
 		const first = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes", "--session", "evil"]);
-		expect(first.body.ok).toBe(true);
-		expect(first.body.snapshot_id).toMatch(/^s\d+$/);
+		expect(first.text).toContain("app: Notes");
+		expect(first.text).toMatch(/snapshot: s\d+/);
 		expect(sim.calls.some((call) => call.args.includes("evil"))).toBe(false);
 		const starts = () => sim.calls.filter((call) => call.args[0] === "session" && call.args[1] === "start");
 		expect(starts()).toHaveLength(1);
 		const sessionA = sim.sessionIds()[0]!;
 		expect(sim.calls.some((call) => call.args[0] === "snapshot" && call.args.includes(sessionA))).toBe(true);
+
+		// --json opt-in still returns structured JSON with both tree and elements.
+		const asJson = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes", "--json"]);
+		expect(asJson.body.ok).toBe(true);
+		expect(asJson.body.snapshot_id).toMatch(/^s\d+$/);
+		expect(typeof asJson.body.tree).toBe("string");
 
 		await run(workspaceA, "thread-a", ["list-apps"]);
 		expect(starts()).toHaveLength(1);
@@ -224,38 +246,53 @@ describe("agent-desktop simulated CLI", () => {
 		expect(new Set(sim.sessionIds()).size).toBe(2);
 	});
 
-	it("binds refs to the workspace and thread, and drops them after a mutation, invalidate, or vendor stale ref", async () => {
+	it("binds refs to the workspace and thread, auto-observes diffs, and drops old refs after mutation, invalidate, or vendor stale ref", async () => {
 		enable(workspaceA);
 		enable(workspaceB);
 		const snap = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes"]);
-		const ref = snap.body.elements.find((element: { name?: string }) => element.name === "Save").ref_id as string;
+		const ref = refFor(snap.text, "Save");
+		// Default click auto-observes and advances snapshot_id + returns verification.
 		const click = await run(workspaceA, "thread-a", ["click", ref]);
 		expect(click.body.ok).toBe(true);
-		expect(click.body.note).toContain("stale");
+		expect(click.body.snapshot_id).toMatch(/^s\d+$/);
+		expect(click.body.verification).toBe("unverified (suspected_noop)");
+		expect(click.text).toContain("No change in the accessibility tree");
 		const clicks = () => sim.calls.filter((call) => call.args[0] === "click").length;
 		const afterFirst = clicks();
 
-		const spent = await run(workspaceA, "thread-a", ["click", ref]);
+		// The old snapshot ref is rejected as STALE_REF even after auto-observe advanced to s2.
+		const oldRefReuse = await run(workspaceA, "thread-a", ["click", ref]);
+		expect(oldRefReuse.body.error.code).toBe("STALE_REF");
+		expect(clicks()).toBe(afterFirst);
+
+		// --no-observe skips auto-observe and marks the snapshot spent as before.
+		const snapNoObs = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes"]);
+		const refNoObs = refFor(snapNoObs.text, "Save");
+		const clickNoObs = await run(workspaceA, "thread-a", ["click", refNoObs, "--no-observe"]);
+		expect(clickNoObs.body.ok).toBe(true);
+		expect(clickNoObs.body.note).toContain("stale");
+		const afterNoObs = clicks();
+		const spent = await run(workspaceA, "thread-a", ["click", refNoObs]);
 		expect(spent.body.error.code).toBe("STALE_REF");
-		expect(clicks()).toBe(afterFirst);
+		expect(clicks()).toBe(afterNoObs);
 
-		const otherThread = await run(workspaceA, "thread-b", ["click", ref]);
+		const otherThread = await run(workspaceA, "thread-b", ["click", refNoObs]);
 		expect(otherThread.body.error.code).toBe("STALE_REF");
-		expect(clicks()).toBe(afterFirst);
+		expect(clicks()).toBe(afterNoObs);
 
-		const otherWorkspace = await run(workspaceB, "thread-a", ["click", ref]);
+		const otherWorkspace = await run(workspaceB, "thread-a", ["click", refNoObs]);
 		expect(otherWorkspace.body.error.code).toBe("STALE_REF");
 		expect(sim.calls.some((call) => call.cwd === workspaceB && call.args[0] === "click")).toBe(false);
 
 		const again = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes"]);
-		const fresh = again.body.elements.find((element: { name?: string }) => element.name === "Save").ref_id as string;
+		const fresh = refFor(again.text, "Save");
 		await run(workspaceA, "thread-a", ["invalidate"]);
 		const afterInvalidate = await run(workspaceA, "thread-a", ["click", fresh]);
 		expect(afterInvalidate.body.error.code).toBe("STALE_REF");
-		expect(clicks()).toBe(afterFirst);
+		expect(clicks()).toBe(afterNoObs);
 
 		const resnap = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes"]);
-		const live = resnap.body.elements.find((element: { name?: string }) => element.name === "Save").ref_id as string;
+		const live = refFor(resnap.text, "Save");
 		sim.dropElement("Notes", "Save");
 		const vendorStale = await run(workspaceA, "thread-a", ["click", live]);
 		expect(vendorStale.body.error.code).toBe("STALE_REF");
@@ -268,7 +305,7 @@ describe("agent-desktop simulated CLI", () => {
 	it("starts a new session after the vendor says the old one ended, and does not keep the old id", async () => {
 		enable(workspaceA);
 		const snap = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes"]);
-		const ref = snap.body.elements[0].ref_id as string;
+		const ref = refFor(snap.text, "Save");
 		const first = sim.sessionIds()[0]!;
 		sim.expireSessions();
 		const acted = await run(workspaceA, "thread-a", ["click", ref]);
@@ -284,7 +321,7 @@ describe("agent-desktop simulated CLI", () => {
 		const snap = await run(workspaceA, "thread-a", ["snapshot", "--app", "Mail"]);
 		const classifier = new IntentClassifier({ safe_mode: false });
 		for (const name of ["Send", "Pay", "Delete", "Account settings"]) {
-			const ref = snap.body.elements.find((element: { name?: string }) => element.name === name).ref_id as string;
+			const ref = refFor(snap.text, name);
 			const params = desktopBuiltinCommand.parseArguments!(["click", ref], undefined, { quoteDelimitersConsumed: 0 });
 			const intent = desktopBuiltinCommand.classify!(params);
 			expect(intent.forceApproval).toBe(true);
@@ -296,6 +333,14 @@ describe("agent-desktop simulated CLI", () => {
 			desktopBuiltinCommand.parseArguments!(["press", "cmd+q"], undefined, { quoteDelimitersConsumed: 0 }),
 		);
 		expect(quit.forceApproval).toBe(true);
+		const crossPlatformQuit = desktopBuiltinCommand.classify!(
+			desktopBuiltinCommand.parseArguments!(["press", "cmdorctrl+q"], undefined, { quoteDelimitersConsumed: 0 }),
+		);
+		expect(crossPlatformQuit.forceApproval).toBe(true);
+		const ctrlQuit = desktopBuiltinCommand.classify!(
+			desktopBuiltinCommand.parseArguments!(["press", "ctrl+q"], undefined, { quoteDelimitersConsumed: 0 }),
+		);
+		expect(ctrlQuit.forceApproval).toBe(true);
 		const closeApp = desktopBuiltinCommand.classify!(
 			desktopBuiltinCommand.parseArguments!(["close-app", "--app", "Mail"], undefined, { quoteDelimitersConsumed: 0 }),
 		);
@@ -317,35 +362,37 @@ describe("agent-desktop simulated CLI", () => {
 		expect(desktopBuiltinCommand.promptGuidelines?.join("\n")).toContain("_browser");
 		expect(desktopBuiltinCommand.promptGuidelines?.join("\n")).not.toMatch(/never drive page content/i);
 		const page = await run(workspaceA, "thread-a", ["snapshot", "--app", "Safari"]);
-		expect(page.body.ok).toBe(true);
+		expect(page.text).toContain("app: Safari");
 		expect(sim.calls.some((call) => call.args[0] === "snapshot" && call.args.includes("Safari"))).toBe(true);
-		const web = page.body.elements.find((element: { role?: string }) => element.role === "webarea");
-		expect(web.ref_id).toMatch(/^@s\d+:e\d+$/);
-		const clickedPage = await run(workspaceA, "thread-a", ["click", web.ref_id]);
+		const webRef = refFor(page.text, "Page");
+		expect(webRef).toMatch(/^@s\d+:e\d+$/);
+		const clickedPage = await run(workspaceA, "thread-a", ["click", webRef]);
 		expect(clickedPage.body.ok).toBe(true);
-		expect(sim.calls.some((call) => call.args[0] === "click" && call.args.includes(web.ref_id))).toBe(true);
+		expect(sim.calls.some((call) => call.args[0] === "click" && call.args.includes(webRef))).toBe(true);
 
 		const menu = await run(workspaceA, "thread-a", ["snapshot", "--app", "Safari", "--surface", "menubar"]);
-		expect(menu.body.ok).toBe(true);
-		const item = menu.body.elements.find((element: { name?: string }) => element.name === "New Window");
-		expect(item.ref_id).toMatch(/^@s\d+:e\d+$/);
-		const clicked = await run(workspaceA, "thread-a", ["click", item.ref_id]);
+		expect(menu.text).toContain("New Window");
+		const itemRef = refFor(menu.text, "New Window");
+		expect(itemRef).toMatch(/^@s\d+:e\d+$/);
+		const clicked = await run(workspaceA, "thread-a", ["click", itemRef]);
 		expect(clicked.body.ok).toBe(true);
-		expect(sim.calls.some((call) => call.args[0] === "click" && call.args.includes(item.ref_id))).toBe(true);
+		expect(sim.calls.some((call) => call.args[0] === "click" && call.args.includes(itemRef))).toBe(true);
 	});
 
-	it("redacts secrets from params, events, tool JSON, and snapshot artifacts", async () => {
+	it("redacts secrets from params, events, tool output, and snapshot artifacts", async () => {
 		enable(workspaceA);
 		const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
 		const snap = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes"], events);
-		expect(JSON.stringify(snap.body)).not.toContain("s3cret-token");
-		expect(snap.body.artifact).toBeTruthy();
-		expect(readFileSync(snap.body.artifact, "utf8")).not.toContain("s3cret-token");
-		const field = snap.body.elements.find((element: { role?: string }) => element.role === "textfield");
-		const typed = await run(workspaceA, "thread-a", ["type", field.ref_id, "hunter2"], events);
+		expect(snap.text).not.toContain("s3cret-token");
+		const artifactLine = snap.text.split("\n").find((l) => l.startsWith("artifact: "));
+		expect(artifactLine).toBeTruthy();
+		const artifactPath = artifactLine!.slice("artifact: ".length).trim();
+		expect(readFileSync(artifactPath, "utf8")).not.toContain("s3cret-token");
+		const fieldRef = refFor(snap.text, "Password");
+		const typed = await run(workspaceA, "thread-a", ["type", fieldRef, "hunter2"], events);
 		expect(JSON.stringify(typed.params)).not.toContain("hunter2");
 		expect(JSON.stringify(typed.result.details)).not.toContain("hunter2");
-		expect(typed.result.content[0]?.text).not.toContain("hunter2");
+		expect(typed.text).not.toContain("hunter2");
 		expect(JSON.stringify(events)).not.toContain("hunter2");
 		expect(sim.calls.some((call) => call.args[0] === "type" && call.input === "hunter2" && call.args.includes("--stdin"))).toBe(true);
 		expect(sim.calls.some((call) => call.args.includes("hunter2"))).toBe(false);
@@ -388,22 +435,28 @@ describe("agent-desktop simulated CLI", () => {
 		expect(binaryFromPackageRoot(join(root, "empty"))).toBeUndefined();
 	});
 
-	it("surfaces find matches, get/is values, list-* items, status data, and error suggestions", async () => {
+	it("surfaces find matches, query filtering, get/is values, list-* items, status data, and error suggestions", async () => {
 		enable(workspaceA);
 		// The real CLI answers find with a flat matches array, not a tree.
 		const find = await run(workspaceA, "thread-a", ["find", "--app", "Notes", "--role", "textfield"]);
-		expect(find.body.ok).toBe(true);
-		const field = find.body.elements.find((element: { role?: string }) => element.role === "textfield");
-		expect(field?.name).toBe("Password");
-		expect(find.body.ref_count).toBeGreaterThanOrEqual(1);
+		expect(find.text).toContain("command: find");
+		expect(find.text).toContain("Password");
+		const fieldRef = refFor(find.text, "Password");
 
-		const got = await run(workspaceA, "thread-a", ["get", field.ref_id, "--property", "role"]);
+		const queried = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes", "--query", "Save"]);
+		expect(queried.text).toContain("Save");
+		expect(queried.text).not.toContain("Password");
+
+		const snap = await run(workspaceA, "thread-a", ["snapshot", "--app", "Notes"]);
+		const liveFieldRef = refFor(snap.text, "Password");
+		const got = await run(workspaceA, "thread-a", ["get", liveFieldRef, "--property", "role"]);
 		expect(got.body.ok).toBe(true);
 		expect(got.body.value).toBe("textfield");
-		const secretValue = await run(workspaceA, "thread-a", ["get", field.ref_id, "--property", "value"]);
+		const secretValue = await run(workspaceA, "thread-a", ["get", liveFieldRef, "--property", "value"]);
 		expect(secretValue.body.value).toBe("[redacted]");
-		const visible = await run(workspaceA, "thread-a", ["is", field.ref_id, "--property", "visible"]);
+		const visible = await run(workspaceA, "thread-a", ["is", liveFieldRef, "--property", "visible"]);
 		expect(visible.body.result).toBe(true);
+		expect(fieldRef).toMatch(/^@s\d+:e\d+$/);
 
 		const apps = await run(workspaceA, "thread-a", ["list-apps"]);
 		expect(apps.body.apps.some((app: { name: string }) => app.name === "Notes")).toBe(true);
@@ -420,11 +473,12 @@ describe("agent-desktop simulated CLI", () => {
 
 		// A failed mutation does not spend the snapshot; the vendor's retry
 		// suggestion reaches the model, and the same ref may be retried.
-		const failed = await run(workspaceA, "thread-a", ["type", field.ref_id, "__action_failed__"]);
+		const failed = await run(workspaceA, "thread-a", ["type", liveFieldRef, "__action_failed__"]);
 		expect(failed.body.error.code).toBe("ACTION_FAILED");
 		expect(failed.body.error.suggestion).toContain("set-value");
-		const retry = await run(workspaceA, "thread-a", ["type", field.ref_id, "plain text"]);
+		const retry = await run(workspaceA, "thread-a", ["type", liveFieldRef, "plain text"]);
 		expect(retry.body.ok).toBe(true);
+		expect(retry.body.verification).toBe("verified");
 	});
 
 	it("states that Windows and Linux are not the primary path", async () => {

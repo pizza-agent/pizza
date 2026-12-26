@@ -43,6 +43,7 @@ const PLAIN_ACTIONS = new Set([
 	"double-click",
 	"right-click",
 	"triple-click",
+	"focus",
 	"set-focus",
 	"expand",
 	"collapse",
@@ -51,6 +52,23 @@ const PLAIN_ACTIONS = new Set([
 	"uncheck",
 	"clear",
 	"hover",
+	"scroll-to",
+]);
+
+/** Boolean flags that never consume the following token as a value. */
+const BOOLEAN_FLAGS = new Set([
+	"interactive-only",
+	"compact",
+	"skeleton",
+	"headed",
+	"force",
+	"stdin",
+	"verbose",
+	"debug",
+	"include-bounds",
+	"force-electron-a11y",
+	"all",
+	"foreground",
 ]);
 
 interface ParsedArgs {
@@ -65,14 +83,22 @@ function parseArgs(tokens: string[]): ParsedArgs {
 		const token = tokens[i];
 		if (token === "-i") {
 			flags.set("interactive-only", true);
+		} else if (token === "-w") {
+			if (i + 1 < tokens.length) flags.set("wait-for", tokens[++i]);
+			else flags.set("wait-for", true);
 		} else if (token.startsWith("--")) {
 			const eq = token.indexOf("=");
 			if (eq > 0) {
 				flags.set(token.slice(2, eq), token.slice(eq + 1));
-			} else if (i + 1 < tokens.length && !tokens[i + 1].startsWith("-")) {
-				flags.set(token.slice(2), tokens[++i]);
 			} else {
-				flags.set(token.slice(2), true);
+				const name = token.slice(2);
+				if (BOOLEAN_FLAGS.has(name)) {
+					flags.set(name, true);
+				} else if (i + 1 < tokens.length && !tokens[i + 1].startsWith("-")) {
+					flags.set(name, tokens[++i]);
+				} else {
+					flags.set(name, true);
+				}
 			}
 		} else {
 			positionals.push(token);
@@ -171,6 +197,24 @@ export function dispatchViaFfi(ffi: FfiAdapter, argv: string[], stdin?: string):
 			return ok(normalizeReadEnvelope(ffi.version()));
 		}
 
+		if (subcommand === "permissions") {
+			// `--guide` opens OS settings — let the CLI handle it.
+			if (parsed.flags.has("guide")) return null;
+			const rawStatus = ffi.status();
+			try {
+				const statusObj = JSON.parse(rawStatus) as {
+					ok?: boolean;
+					data?: { permissions?: Record<string, unknown> };
+				};
+				if (statusObj.ok === true && statusObj.data?.permissions) {
+					return envelope("permissions", statusObj.data.permissions);
+				}
+			} catch {
+				// fall through to CLI
+			}
+			return null;
+		}
+
 		// Clipboard goes to the CLI: the FFI adapter's clipboard read/write
 		// returns ACTION_NOT_SUPPORTED on macOS where the CLI uses a working
 		// path (verified against the live binary).
@@ -179,7 +223,14 @@ export function dispatchViaFfi(ffi: FfiAdapter, argv: string[], stdin?: string):
 		}
 
 		if (subcommand === "list-apps") {
-			const apps = ffi.listApps().map((app) => ({ name: app.name, pid: app.pid, bundle_id: app.bundleId }));
+			// CLI includes `presentation: foreground|background`; fall back when
+			// callers ask for foreground filtering so background daemons stay hidden.
+			if (parsed.flags.has("foreground")) return null;
+			const appFilter = typeof parsed.flags.get("app") === "string" ? (parsed.flags.get("app") as string).toLowerCase() : undefined;
+			const apps = ffi
+				.listApps()
+				.filter((app) => !appFilter || (app.name ?? "").toLowerCase().includes(appFilter) || (app.bundleId ?? "").toLowerCase() === appFilter)
+				.map((app) => ({ name: app.name, pid: app.pid, bundle_id: app.bundleId }));
 			return envelope("list-apps", { apps });
 		}
 
@@ -191,8 +242,20 @@ export function dispatchViaFfi(ffi: FfiAdapter, argv: string[], stdin?: string):
 		}
 
 		if (subcommand === "snapshot") {
-			// --root has no FFI equivalent; subtree snapshots go to the CLI.
-			if (parsed.flags.has("root") || parsed.flags.has("window-id")) return null;
+			// Flags without an ad_snapshot FFI equivalent must go to the CLI
+			// instead of being silently ignored.
+			if (
+				parsed.flags.has("root") ||
+				parsed.flags.has("window-id") ||
+				parsed.flags.has("skeleton") ||
+				parsed.flags.has("include-bounds") ||
+				parsed.flags.has("wait-for") ||
+				parsed.flags.has("wait-for-gone") ||
+				parsed.flags.has("force-electron-a11y") ||
+				parsed.flags.has("timeout-ms")
+			) {
+				return null;
+			}
 			const surfaceFlag = parsed.flags.get("surface");
 			const surface = typeof surfaceFlag === "string" ? SURFACES[surfaceFlag] : SURFACES.window;
 			if (surface === undefined) return null;
@@ -215,18 +278,23 @@ export function dispatchViaFfi(ffi: FfiAdapter, argv: string[], stdin?: string):
 			);
 		}
 
-		const kind = FFI_ACTION_KIND[subcommand];
-		if (kind === undefined) return null;
+		// Wait flags on ref actions have no ad_execute_by_ref equivalent.
+		if (parsed.flags.has("wait-for") || parsed.flags.has("wait-for-gone") || parsed.flags.has("timeout-ms")) {
+			return null;
+		}
+		const mappedKind = subcommand === "focus" ? FFI_ACTION_KIND["set-focus"] : FFI_ACTION_KIND[subcommand];
+		if (mappedKind === undefined) return null;
 		const ref = parsed.positionals.find((token) => token.startsWith("@"));
 		if (!ref) return null;
+		const policy = parsed.flags.has("headed") ? 2 : 0;
 
 		if (PLAIN_ACTIONS.has(subcommand)) {
-			return ok(ffi.executeRef(ref, buildAction({ kind }), sessionId));
+			return ok(ffi.executeRef(ref, buildAction({ kind: mappedKind }), sessionId, policy));
 		}
 		if (TEXT_ACTIONS.has(subcommand)) {
 			const text = parsed.flags.has("stdin") ? stdin : parsed.positionals.find((token) => !token.startsWith("@"));
 			if (text === undefined) return null;
-			return ok(ffi.executeRef(ref, buildAction({ kind, text }), sessionId));
+			return ok(ffi.executeRef(ref, buildAction({ kind: mappedKind, text }), sessionId, policy));
 		}
 		if (subcommand === "scroll") {
 			const dirFlag = parsed.flags.get("direction");
@@ -234,7 +302,7 @@ export function dispatchViaFfi(ffi: FfiAdapter, argv: string[], stdin?: string):
 			if (direction === undefined) return null;
 			const amountFlag = parsed.flags.get("amount");
 			const amount = typeof amountFlag === "string" ? Number.parseInt(amountFlag, 10) : 1;
-			return ok(ffi.executeRef(ref, buildAction({ kind, direction, amount }), sessionId));
+			return ok(ffi.executeRef(ref, buildAction({ kind: mappedKind, direction, amount }), sessionId, policy));
 		}
 		return null;
 	} catch (error) {

@@ -2138,7 +2138,7 @@ export async function runRpcModeWithFacade(
 
 			case "browser_get_state": {
 				const session = facade.getProjection().getDescriptor().session_id;
-				const supported = process.platform === "darwin" || process.platform === "linux";
+				const supported = process.platform === "darwin" || process.platform === "linux" || process.platform === "win32";
 				const backend = chromeFor(session);
 				return success(id, "browser_get_state", {
 					session, supported,

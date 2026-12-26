@@ -177,11 +177,12 @@ const PROMPT_HINT = `## desktop automation (agent-desktop)
 
 Native desktop apps, through the \`_desktop\` cli command. Prefer \`_browser\` (agent-browser) for web pages; \`_desktop\` may also drive a browser window when needed.
 
-  _desktop snapshot --app Notes -i --compact
+  _desktop snapshot --app Notes -i --compact [--skeleton | --query Save]
   _desktop click @<snapshot>:eN
   _desktop type @<snapshot>:eN "text"
+  _desktop screenshot --app Notes   (returns inline image + artifact)
 
-Refs are bound to this workspace and thread. After any action, or if the user uses the computer, snapshot again — never reuse a stale ref. Send, pay, delete, quit, and account changes wait for runtime approval. \`/desktop status\` shows permissions. macOS Accessibility is the supported path.`;
+Refs are bound to this workspace and thread. Successful actions automatically return a compact tree diff, verification status, and fresh refs for the next step (pass \`--no-observe\` to skip). If the user uses the computer, snapshot again — never reuse an old snapshot's ref. Check \`verification\` before repeating an action (\`unverified (suspected_noop)\` means the UI did not change). Send, pay, delete, quit, and account changes wait for runtime approval. \`/desktop status\` shows permissions. macOS Accessibility is the supported path.`;
 
 export const createAgentDesktopExtension: ExtensionFactory = (pizza: ExtensionAPI) => {
 	if (!redactorRegistered) {

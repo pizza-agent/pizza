@@ -102,7 +102,7 @@ export interface FfiAdapter {
 	/** JSON envelope string, identical in shape to the CLI output. */
 	snapshot(options: FfiSnapshotOptions, sessionId?: string): string;
 	status(): string;
-	executeRef(ref: string, actionBytes: ArrayBuffer, sessionId?: string): string;
+	executeRef(ref: string, actionBytes: ArrayBuffer, sessionId?: string, policy?: number): string;
 	/** Raw AdResult codes; 0 = OK. */
 	checkPermissions(): number;
 	version(): string;
@@ -243,10 +243,10 @@ export async function loadDesktopFfi(): Promise<FfiAdapter | undefined> {
 			);
 			return takeString(out);
 		},
-		executeRef(ref, actionBytes, sessionId) {
+		executeRef(ref, actionBytes, sessionId, policy = 0) {
 			const out = new BigUint64Array(1);
 			try {
-				symbols.ad_execute_by_ref(adapterFor(sessionId), ptr(encodeCString(ref)), ptr(actionBytes), 0, ptr(out));
+				symbols.ad_execute_by_ref(adapterFor(sessionId), ptr(encodeCString(ref)), ptr(actionBytes), policy, ptr(out));
 			} finally {
 				actionKeepalive.length = 0;
 			}
