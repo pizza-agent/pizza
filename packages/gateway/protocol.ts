@@ -104,11 +104,29 @@ export interface GatewayTellRequest extends GatewayMessageBase {
 	 */
 	relay?: boolean;
 	/**
+	 * Internal (gateway use only): correlation id of the originating tell that
+	 * this synthesized reply answers. Rendered as `inReplyTo="..."` on the
+	 * inbound `<message>` envelope so both the receiving agent and UI can link
+	 * the reply back to its delegation.
+	 */
+	inReplyTo?: string;
+	/**
+	 * Internal (gateway use only): outcome status of a synthesized relay reply.
+	 */
+	replyStatus?: "ok" | "error" | "timeout";
+	/**
 		 * Sender provenance. The gateway attaches this to the delivered prompt so
 		 * the receiving agent knows who messaged it (and can reply). Optional for
 		 * back-compat with older clients; absent means "unknown sender".
 		 */
 	from?: MessageSource;
+}
+
+/** `cancel_tell` — cancel a queued or in-flight delegation by `messageId`. */
+export interface GatewayCancelTellRequest extends GatewayMessageBase {
+	type: "cancel_tell";
+	id: string;
+	messageId: string;
 }
 
 /** `ping` — health check; the gateway replies with `{ type: "pong" }`. */
@@ -130,6 +148,7 @@ export interface GatewayShutdownRequest extends GatewayMessageBase {
 
 export type GatewayRequest =
 	| GatewayTellRequest
+	| GatewayCancelTellRequest
 	| GatewayPingRequest
 	| GatewayStatusRequest
 	| GatewayShutdownRequest
@@ -177,21 +196,42 @@ export interface GatewayTellState {
 	messageId: string;
 	/** Serialized sender provenance (e.g. "agent:/a/b/web"), when known. */
 	from?: string;
+	/** Friendly sender workspace label when available. */
+	fromDisplayName?: string;
 	/** Destination workspace cwd. */
 	to: string;
-	/** First ~120 chars of the delegated message, for list rendering. */
+	/** Friendly destination workspace label when available. */
+	toDisplayName?: string;
+	/** First ~160 chars of the delegated message, for list rendering. */
 	preview: string;
 	/**
-	 * delivered  — the target agent accepted the prompt (in flight)
-	 * queued     — handed to the target's follow-up queue behind a foreign turn
-	 * failed     — never accepted (spawn/serialization failure)
-	 * replied    — the auto-relayed reply was delivered back to the sender
+	 * delivering    — actively handing the prompt to the target agent
+	 * delivered     — the target agent accepted the prompt (in flight)
+	 * queued        — waiting behind another turn (gateway queue or follow-up queue)
+	 * failed        — never accepted or target failed before answering
+	 * replied       — the auto-relayed reply was delivered back to the sender
 	 * reply_timeout — the target never settled within the relay window
+	 * cancelled     — explicitly aborted by the user before completion
 	 */
-	state: "delivering" | "delivered" | "queued" | "failed" | "replied" | "reply_timeout";
+	state: "delivering" | "delivered" | "queued" | "failed" | "replied" | "reply_timeout" | "cancelled";
+	/** Correlation id of the relayed reply message, when `state === "replied"`. */
+	replyMessageId?: string;
+	/** Short preview of the relayed reply text, when available. */
+	replyPreview?: string;
+	/** End-to-end duration in ms once settled. */
+	durationMs?: number;
 	error?: string;
 	createdAt: number;
 	updatedAt: number;
+}
+
+/** Reply to {@link GatewayCancelTellRequest}. */
+export interface GatewayCancelTellResult extends GatewayMessageBase {
+	type: "cancel_tell_result";
+	id: string;
+	ok: boolean;
+	error?: string;
+	tell?: GatewayTellState;
 }
 
 /** Reply to {@link GatewayStatusRequest}: pool info. */
@@ -231,6 +271,7 @@ export interface GatewayError extends GatewayMessageBase {
 
 export type GatewayResponse =
 	| GatewayTellResult
+	| GatewayCancelTellResult
 	| GatewayPong
 	| GatewayStatusResult
 	| GatewayShutdownResult
@@ -243,14 +284,14 @@ export type GatewayResponse =
 export function isGatewayRequest(value: unknown): value is GatewayRequest {
 	if (typeof value !== "object" || value === null) return false;
 	const type = (value as { type?: unknown }).type;
-	return type === "tell" || type === "ping" || type === "status" || type === "shutdown" || type === "attach" || type === "detach" || type === "rpc" || type === "list" || type === "channel_op" || type === "stop_workspace";
+	return type === "tell" || type === "cancel_tell" || type === "ping" || type === "status" || type === "shutdown" || type === "attach" || type === "detach" || type === "rpc" || type === "list" || type === "channel_op" || type === "stop_workspace";
 }
 
 /** Is the value a valid {@link GatewayResponse}? Structural check. */
 export function isGatewayResponse(value: unknown): value is GatewayResponse {
 	if (typeof value !== "object" || value === null) return false;
 	const type = (value as { type?: unknown }).type;
-	return type === "tell_result" || type === "pong" || type === "status_result" || type === "shutdown_ok" || type === "error" || type === "attach_ok" || type === "rpc" || type === "list_result" || type === "channel_op_result" || type === "workspace_stop_result";
+	return type === "tell_result" || type === "cancel_tell_result" || type === "pong" || type === "status_result" || type === "shutdown_ok" || type === "error" || type === "attach_ok" || type === "rpc" || type === "list_result" || type === "channel_op_result" || type === "workspace_stop_result";
 }
 
 /** Default tell timeout (ms) when the client omits one. */
@@ -383,6 +424,7 @@ export interface GatewayWorkspaceInfo {
 	workspace_id: string;
 	cwd: string;
 	name: string;
+	display_name?: string;
 	last_accessed_at: number;
 }
 

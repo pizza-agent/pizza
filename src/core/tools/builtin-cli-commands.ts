@@ -17,6 +17,7 @@ import { createReadToolDefinition, type ReadToolOptions } from "./read.js";
 import { createSessionSplitToolDefinition } from "./session-split.js";
 import { createSkillToolDefinition, type SkillToolOptions } from "./skill.js";
 import { createTellToolDefinition, type TellToolOptions } from "./tell.js";
+import { createWorktreeToolDefinition, type WorktreeToolOptions } from "./worktree.js";
 import { createWriteToolDefinition, type WriteToolOptions } from "./write.js";
 import { validateToolArguments } from "./argument-validation.js";
 
@@ -32,6 +33,8 @@ export interface BuiltinCliCommandOptions {
 	cron?: CronToolOptions;
 	/** Enables `_tell` (needs the agent dir to reach the gateway). */
 	tell?: TellToolOptions;
+	/** Enables `_worktree` (git worktree management). */
+	worktree?: WorktreeToolOptions;
 }
 
 export function isBuiltinCommandName(name: string): name is BuiltinCommand {
@@ -93,6 +96,14 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 			description: p.action === "list" ? "List workspaces" : p.action === "status" ? "Check delegation status" : `Tell ${p.to ?? ""}`,
 		}),
 	},
+	_worktree: {
+		description: "Manage Git worktrees as isolated Pizza workspaces: list, create, status, remove",
+		usage: "_worktree <action> [target] [--repo <repo>] [--from <ref>]",
+		classify: (p) => ({
+			category: p.action === "list" || p.action === "status" ? "shell_safe" : "shell_moderate",
+			description: `Worktree ${p.action ?? ""}${p.target ? ` ${p.target}` : ""}`.trim(),
+		}),
+	},
 };
 
 const UNAVAILABLE: Partial<Record<BuiltinCommand, string>> = {
@@ -149,5 +160,10 @@ export function createBuiltinCliCommands(cwd: string, options: BuiltinCliCommand
 		),
 		toCliCommand("_cron", options.cron ? createCronToolDefinition(options.cron) : undefined, always),
 		toCliCommand("_tell", options.tell ? createTellToolDefinition(options.tell) : undefined, always),
+		toCliCommand(
+			"_worktree",
+			createWorktreeToolDefinition(options.worktree ?? { cwd, agentDir: options.tell?.agentDir }),
+			always,
+		),
 	];
 }

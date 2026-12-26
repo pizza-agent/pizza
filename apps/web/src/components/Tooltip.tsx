@@ -29,7 +29,7 @@ export function Tooltip({
 	/** Which side of the trigger the bubble appears on. */
 	side?: "top" | "bottom";
 	/** Horizontal anchor of the bubble relative to the trigger. */
-	align?: "center" | "start";
+	align?: "center" | "start" | "end";
 	/** Extra classes for the outer wrapper. */
 	className?: string;
 }) {
@@ -41,6 +41,8 @@ export function Tooltip({
 			ref={anchorRef}
 			onMouseEnter={() => setRect(anchorRef.current?.getBoundingClientRect() ?? null)}
 			onMouseLeave={() => setRect(null)}
+			onFocus={() => setRect(anchorRef.current?.getBoundingClientRect() ?? null)}
+			onBlur={() => setRect(null)}
 			className={cn("relative inline-flex", className)}
 		>
 			{children}
@@ -53,19 +55,25 @@ export function Tooltip({
 							left:
 								align === "center"
 									? rect.left + rect.width / 2
-									: rect.left,
+									: align === "end"
+										? rect.right
+										: rect.left,
 							top: side === "bottom" ? rect.bottom + 6 : undefined,
 							bottom:
 								side === "top"
 									? window.innerHeight - rect.top + 6
 									: undefined,
 							transform:
-								align === "center" ? "translateX(-50%)" : undefined,
-							maxWidth: "min(70ch, 90vw)",
+								align === "center"
+									? "translateX(-50%)"
+									: align === "end"
+										? "translateX(-100%)"
+										: undefined,
+							maxWidth: "min(36ch, 86vw)",
 						}}
 						className={cn(
-							"pointer-events-none whitespace-normal break-words rounded-md border border-border bg-surface-2 px-2 py-1 text-xs font-medium text-fg shadow-md",
-							Z.menu,
+							"pointer-events-none whitespace-normal break-words rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-xs font-normal leading-relaxed text-fg shadow-md",
+							Z.tooltip,
 						)}
 					>
 						{label}

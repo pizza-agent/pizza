@@ -1,21 +1,19 @@
 /**
- * Unified workspace addition dialog.
- *
- * Puts the high-frequency flow (open an existing local folder) front-and-center
- * on the initial screen, with compact secondary entries for creating a new local
- * directory, cloning a Git repository, or connecting a remote SSH server.
- *
- * All modes support an optional workspace name that defaults to the selected
- * folder or repository name when left blank.
+ * Unified workspace creation dialog with inline top tabs:
+ *   1. Local directory — optional folder (blank auto-creates ~/.pizza/spaces/<slug>),
+ *      inline "Create new folder" toggle, and inline "Git Worktree" toggle shown
+ *      automatically when the selected folder is a Git repository.
+ *   2. Git clone — clone a repository URL into a local folder.
+ *   3. Remote host — connect to an SSH workspace via RemoteWorkspaceForm.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	AlertTriangle,
-	ArrowLeft,
-	FolderPlus,
+	FolderOpen,
 	FolderSearch,
 	GitBranch,
+	GitFork,
 	Info,
 	Loader2,
 	Server,
@@ -26,7 +24,11 @@ import {
 	cancelGitClone,
 	cloneGitWorkspace,
 	createLocalWorkspaceDir,
+	createManagedSpace,
+	gitBranches,
+	gitWorktreeCreate,
 	inspectWorkspaceDir,
+	type GitBranchEntry,
 	type WorkspaceDirInspection,
 } from "@/lib/transport";
 import type { WorkspaceMeta } from "@/lib/types";
@@ -34,15 +36,50 @@ import { Button, ErrorBanner, Modal } from "@/components/ui";
 import { RemoteWorkspaceForm } from "@/components/RemoteWorkspaceDialog";
 import { cn, pathBasename } from "@/lib/utils";
 
-export type CreateWorkspaceMode = "choose" | "open" | "create" | "clone" | "remote";
-type ActiveWorkspaceMode = Exclude<CreateWorkspaceMode, "choose">;
+export type CreateWorkspaceMode = "choose" | "open" | "local" | "create" | "clone" | "worktree" | "remote";
+type WorkspaceTab = "local" | "clone" | "remote";
+
+function modeToTab(mode?: CreateWorkspaceMode): WorkspaceTab {
+	if (mode === "clone") return "clone";
+	if (mode === "remote") return "remote";
+	return "local";
+}
+
+function slugifyBranchPreview(raw: string): string {
+	const cleaned = raw
+		.trim()
+		.toLowerCase()
+		.replace(/^refs\/heads\//, "")
+		.replace(/[^a-z0-9._-]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.replace(/-{2,}/g, "-");
+	return cleaned.slice(0, 64) || "task";
+}
+
+function slugifySpacePreview(raw: string): string {
+	const cleaned = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9._-]+/g, "-")
+		.replace(/^[-.]+|[-.]+$/g, "")
+		.replace(/-{2,}/g, "-");
+	if (!cleaned || cleaned === "." || cleaned === "..") return "space-…";
+	if (/^\d+$/.test(cleaned)) return `space-${cleaned}`;
+	return cleaned.slice(0, 48);
+}
+
+function nextDefaultSpaceName(workspaces: WorkspaceMeta[], prefix: string): string {
+	const used = new Set(
+		workspaces.map((ws) => (ws.display_name?.trim() || pathBasename(ws.cwd)).toLowerCase()),
+	);
+	for (let i = 1; i <= 999; i++) {
+		const candidate = `${prefix} ${i}`;
+		if (!used.has(candidate.toLowerCase())) return candidate;
+	}
+	return `${prefix} ${Date.now().toString(36).slice(-4)}`;
+}
 
 const LAST_PARENT_DIR_KEY = "pizza:last-workspace-parent-dir";
-
-function normalizeMode(mode?: CreateWorkspaceMode): ActiveWorkspaceMode {
-	if (!mode || mode === "choose") return "open";
-	return mode;
-}
 
 function readLastParentDir(): string {
 	try {
@@ -71,6 +108,16 @@ function joinPreviewPath(parent: string, name: string): string {
 	return `${p}${sep}${n}`;
 }
 
+function splitParentAndName(rawPath: string): { parent: string; name: string } | null {
+	const cleaned = rawPath.trim().replace(/[\\/]+$/, "");
+	const sepIdx = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
+	if (sepIdx <= 0) return null;
+	const parent = cleaned.slice(0, sepIdx) || "/";
+	const name = cleaned.slice(sepIdx + 1);
+	if (!name || name === "." || name === "..") return null;
+	return { parent, name };
+}
+
 function validateProjectName(name: string): "empty" | "invalid" | null {
 	const trimmed = name.trim();
 	if (!trimmed) return "empty";
@@ -95,6 +142,7 @@ function OptionalWorkspaceNameField({
 	defaultName,
 	fallbackPlaceholder,
 	disabled,
+	autoFocus,
 	onSubmit,
 }: {
 	id: string;
@@ -103,6 +151,7 @@ function OptionalWorkspaceNameField({
 	defaultName: string;
 	fallbackPlaceholder: string;
 	disabled?: boolean;
+	autoFocus?: boolean;
 	onSubmit?: () => void;
 }) {
 	const { t } = useTranslation();
@@ -125,6 +174,7 @@ function OptionalWorkspaceNameField({
 					id={id}
 					type="text"
 					value={value}
+					autoFocus={autoFocus}
 					disabled={disabled}
 					onChange={(event) => onChange(event.target.value)}
 					onKeyDown={(event) => {
@@ -158,6 +208,8 @@ function OptionalWorkspaceNameField({
 interface CreateWorkspaceDialogProps {
 	open: boolean;
 	initialMode?: CreateWorkspaceMode;
+	initialRepoCwd?: string | null;
+	workspaces?: WorkspaceMeta[];
 	onClose: () => void;
 	onOpenLocalWorkspace: (cwd: string, displayName?: string | null) => Promise<void>;
 	onRemoteWorkspaceCreated: (workspace: WorkspaceMeta) => Promise<void>;
@@ -165,19 +217,21 @@ interface CreateWorkspaceDialogProps {
 
 export function CreateWorkspaceDialog({
 	open,
-	initialMode = "open",
+	initialMode = "local",
+	initialRepoCwd,
+	workspaces = [],
 	onClose,
 	onOpenLocalWorkspace,
 	onRemoteWorkspaceCreated,
 }: CreateWorkspaceDialogProps) {
 	const { t } = useTranslation();
-	const [mode, setMode] = useState<ActiveWorkspaceMode>(() => normalizeMode(initialMode));
+	const [tab, setTab] = useState<WorkspaceTab>(() => modeToTab(initialMode));
 	const [error, setError] = useState<string | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [remoteBusy, setRemoteBusy] = useState(false);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-	// Open local folder state (primary high-frequency view)
+	// Local tab state (unified: blank -> built-in space, existing dir -> open / new subfolder / worktree)
 	const [selectedPath, setSelectedPath] = useState("");
 	const [displayName, setDisplayName] = useState("");
 	const [inspection, setInspection] = useState<WorkspaceDirInspection | null>(null);
@@ -187,52 +241,28 @@ export function CreateWorkspaceDialog({
 	const lastInspectedInputRef = useRef("");
 	const inspectSeqRef = useRef(0);
 
-	// Create new folder state
-	const [projectName, setProjectName] = useState("");
-	const [parentDir, setParentDir] = useState("");
-	const [newDisplayName, setNewDisplayName] = useState("");
+	// Inline "create new folder" option inside Local tab
+	const [createNewDir, setCreateNewDir] = useState(false);
+	const [newFolderName, setNewFolderName] = useState("");
 	const [initGit, setInitGit] = useState(true);
 
-	// Git clone state
+	// Inline "Git Worktree" option inside Local tab (shown when selected dir is a Git repo)
+	const [asWorktree, setAsWorktree] = useState(false);
+	const [wtBranch, setWtBranch] = useState("");
+	const [wtBaseRef, setWtBaseRef] = useState("");
+	const [wtRunSetup, setWtRunSetup] = useState(true);
+	const [wtBranches, setWtBranches] = useState<GitBranchEntry[]>([]);
+
+	// Git clone tab state
 	const [repoUrl, setRepoUrl] = useState("");
 	const [cloneParentDir, setCloneParentDir] = useState("");
 	const [cloneDirName, setCloneDirName] = useState("");
 	const [cloneBranch, setCloneBranch] = useState("");
-	const [cloneDisplayName, setCloneDisplayName] = useState("");
 	const [cloning, setCloning] = useState(false);
 	const activeCloneIdRef = useRef<string | null>(null);
 
-	useEffect(() => {
-		if (!open) return;
-		setMode(normalizeMode(initialMode));
-		setError(null);
-		setSubmitting(false);
-		setRemoteBusy(false);
-		setStatusMessage(null);
-
-		setSelectedPath("");
-		setDisplayName("");
-		setInspection(null);
-		setInspecting(false);
-		displayNameEditedRef.current = false;
-		prefilledExistingRef.current = "";
-		lastInspectedInputRef.current = "";
-		inspectSeqRef.current += 1;
-
-		const lastParent = readLastParentDir();
-		setProjectName("");
-		setParentDir(lastParent);
-		setNewDisplayName("");
-		setInitGit(true);
-
-		setRepoUrl("");
-		setCloneParentDir(lastParent);
-		setCloneDirName("");
-		setCloneBranch("");
-		setCloneDisplayName("");
-		setCloning(false);
-		activeCloneIdRef.current = null;
-	}, [open, initialMode]);
+	// Remote tab inferred default name for the shared top workspace-name input
+	const [remoteDefaultName, setRemoteDefaultName] = useState("");
 
 	const syncExistingDisplayName = useCallback((existingName?: string | null) => {
 		const nextExisting = existingName?.trim() ?? "";
@@ -242,13 +272,17 @@ export function CreateWorkspaceDialog({
 		}
 	}, []);
 
-	const runInspection = useCallback(async (rawPath: string) => {
+	const runInspection = useCallback(async (
+		rawPath: string,
+		options?: { preserveWorktree?: boolean; preserveDisplayName?: boolean },
+	) => {
 		const trimmed = rawPath.trim();
 		const seq = ++inspectSeqRef.current;
 		if (!trimmed) {
 			lastInspectedInputRef.current = "";
 			setInspection(null);
 			setInspecting(false);
+			setAsWorktree(false);
 			syncExistingDisplayName(null);
 			return;
 		}
@@ -259,7 +293,15 @@ export function CreateWorkspaceDialog({
 			const result = await inspectWorkspaceDir(trimmed);
 			if (seq !== inspectSeqRef.current) return;
 			setInspection(result);
-			syncExistingDisplayName(result.existingDisplayName);
+			if (!options?.preserveDisplayName) {
+				syncExistingDisplayName(result.existingDisplayName);
+			}
+			if (!result.exists) {
+				setAsWorktree(false);
+				setCreateNewDir(true);
+			} else if (!result.isGitRepo && !options?.preserveWorktree) {
+				setAsWorktree(false);
+			}
 		} catch (cause) {
 			if (seq !== inspectSeqRef.current) return;
 			setInspection(null);
@@ -271,71 +313,188 @@ export function CreateWorkspaceDialog({
 		}
 	}, [syncExistingDisplayName]);
 
-	const pickFolderForOpen = useCallback(async () => {
+	useEffect(() => {
+		if (!open) return;
+		const nextTab = modeToTab(initialMode);
+		const lastParent = readLastParentDir();
+		setTab(nextTab);
+		setError(null);
+		setSubmitting(false);
+		setRemoteBusy(false);
+		setStatusMessage(null);
+
+		setDisplayName("");
+		setInspection(null);
+		setInspecting(false);
+		displayNameEditedRef.current = false;
+		prefilledExistingRef.current = "";
+		lastInspectedInputRef.current = "";
+		inspectSeqRef.current += 1;
+
+		setNewFolderName("");
+		setInitGit(true);
+		setWtBranch("");
+		setWtBaseRef("");
+		setWtRunSetup(true);
+		setWtBranches([]);
+
+		setRepoUrl("");
+		setCloneParentDir(lastParent);
+		setCloneDirName("");
+		setCloneBranch("");
+		setCloning(false);
+		activeCloneIdRef.current = null;
+		setRemoteDefaultName("");
+
+		if (initialMode === "worktree" && initialRepoCwd?.trim()) {
+			const repo = initialRepoCwd.trim();
+			setSelectedPath(repo);
+			setCreateNewDir(false);
+			setAsWorktree(true);
+			void runInspection(repo, { preserveWorktree: true, preserveDisplayName: true });
+		} else if (initialMode === "create") {
+			setSelectedPath(lastParent);
+			setCreateNewDir(true);
+			setAsWorktree(false);
+			if (lastParent) void runInspection(lastParent, { preserveDisplayName: true });
+		} else {
+			setSelectedPath("");
+			setCreateNewDir(false);
+			setAsWorktree(false);
+		}
+	}, [open, initialMode, initialRepoCwd, runInspection]);
+
+	// Auto-inspect typed/pasted local paths after a short pause so Git badges,
+	// inline Worktree options, and subfolder prompts appear without needing blur.
+	useEffect(() => {
+		if (!open || tab !== "local") return;
+		const trimmed = selectedPath.trim();
+		if (!trimmed || trimmed === lastInspectedInputRef.current) return;
+		const timer = window.setTimeout(() => {
+			if (trimmed !== lastInspectedInputRef.current) {
+				void runInspection(trimmed, { preserveDisplayName: createNewDir || asWorktree });
+			}
+		}, 280);
+		return () => window.clearTimeout(timer);
+	}, [open, tab, selectedPath, createNewDir, asWorktree, runInspection]);
+
+	// Fetch repo branches whenever the inline Worktree section is active on a Git repo.
+	const worktreeRepoPath = selectedPath.trim();
+	const isGitRepoSelected = Boolean(inspection?.exists && inspection.isDir && inspection.isGitRepo);
+	useEffect(() => {
+		if (!open || tab !== "local" || !asWorktree || !worktreeRepoPath) return;
+		let cancelled = false;
+		void gitBranches(worktreeRepoPath)
+			.then((list) => {
+				if (cancelled) return;
+				setWtBranches(list);
+				const current = list.find((b) => b.is_current)?.name;
+				if (current) setWtBaseRef((prev) => prev || current);
+			})
+			.catch(() => {
+				if (!cancelled) setWtBranches([]);
+			});
+		return () => { cancelled = true; };
+	}, [open, tab, asWorktree, worktreeRepoPath]);
+
+	const pickFolderForLocal = useCallback(async () => {
 		try {
 			const dialog = await import("@tauri-apps/plugin-dialog");
 			const selected = await dialog.open({
 				directory: true,
 				multiple: false,
-				title: t("layout.selectProjectDirectory"),
+				defaultPath: selectedPath.trim() || readLastParentDir() || undefined,
+				title: createNewDir
+					? t("createWorkspace.selectParentDirectory")
+					: t("layout.selectProjectDirectory"),
 			});
 			if (typeof selected === "string") {
 				setSelectedPath(selected);
+				setWtBaseRef("");
 				if (!displayNameEditedRef.current && prefilledExistingRef.current) {
 					prefilledExistingRef.current = "";
 					setDisplayName("");
 				}
-				await runInspection(selected);
+				await runInspection(selected, { preserveDisplayName: createNewDir || asWorktree });
 			}
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		}
-	}, [runInspection, t]);
+	}, [selectedPath, createNewDir, asWorktree, runInspection, t]);
 
-	const pickParentDir = useCallback(async (target: "create" | "clone") => {
-		const currentDefault = (target === "clone" ? cloneParentDir : parentDir).trim() || undefined;
+	const pickCloneParentDir = useCallback(async () => {
 		try {
 			const dialog = await import("@tauri-apps/plugin-dialog");
 			const selected = await dialog.open({
 				directory: true,
 				multiple: false,
-				defaultPath: currentDefault,
+				defaultPath: cloneParentDir.trim() || undefined,
 				title: t("createWorkspace.selectParentDirectory"),
 			});
 			if (typeof selected === "string") {
-				if (target === "clone") {
-					setCloneParentDir(selected);
-				} else {
-					setParentDir(selected);
-				}
+				setCloneParentDir(selected);
 				saveLastParentDir(selected);
 				setError(null);
 			}
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		}
-	}, [cloneParentDir, parentDir, t]);
+	}, [cloneParentDir, t]);
 
-	// Cmd+O / Ctrl+O opens the native folder picker directly on the primary Open screen.
+	// Cmd+O / Ctrl+O opens the native folder picker directly on the Local tab.
 	useEffect(() => {
-		if (!open || mode !== "open" || submitting) return;
+		if (!open || tab !== "local" || submitting) return;
 		const onKeyDown = (event: KeyboardEvent) => {
 			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o") {
 				event.preventDefault();
-				void pickFolderForOpen();
+				void pickFolderForLocal();
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [open, mode, submitting, pickFolderForOpen]);
+	}, [open, tab, submitting, pickFolderForLocal]);
 
-	const defaultOpenName = useMemo(
-		() => (inspection?.suggestedName || pathBasename(selectedPath.trim())).trim(),
-		[inspection?.suggestedName, selectedPath],
+	const hasSelectedPath = Boolean(selectedPath.trim());
+	const isMissingPath = Boolean(hasSelectedPath && inspection && !inspection.exists);
+	const isExistingDir = Boolean(hasSelectedPath && inspection && inspection.exists && inspection.isDir);
+	// When the typed path doesn't exist yet, checking `createNewDir` creates that exact path.
+	// When the path is an existing folder (or blank parent), checking `createNewDir` creates a named subfolder inside it.
+	const isSubfolderCreateMode = createNewDir && !isMissingPath;
+	const subfolderValidation = useMemo(() => validateProjectName(newFolderName), [newFolderName]);
+	const subfolderPreviewPath = useMemo(
+		() => joinPreviewPath(selectedPath, newFolderName),
+		[selectedPath, newFolderName],
+	);
+	const missingPathParts = useMemo(
+		() => (isMissingPath ? splitParentAndName(selectedPath) : null),
+		[isMissingPath, selectedPath],
 	);
 
-	const nameValidation = useMemo(() => validateProjectName(projectName), [projectName]);
-	const previewPath = useMemo(() => joinPreviewPath(parentDir, projectName), [parentDir, projectName]);
+	const effectiveWorktreeMode = Boolean(asWorktree && hasSelectedPath && !createNewDir && (isGitRepoSelected || initialMode === "worktree"));
+
+	const defaultLocalName = useMemo(() => {
+		if (effectiveWorktreeMode) {
+			return wtBranch.trim() || "task";
+		}
+		if (isSubfolderCreateMode) {
+			return newFolderName.trim();
+		}
+		if (isMissingPath && missingPathParts) {
+			return missingPathParts.name;
+		}
+		if (!hasSelectedPath) return "";
+		return (inspection?.suggestedName || pathBasename(selectedPath.trim())).trim();
+	}, [
+		effectiveWorktreeMode,
+		wtBranch,
+		isSubfolderCreateMode,
+		newFolderName,
+		isMissingPath,
+		missingPathParts,
+		hasSelectedPath,
+		inspection?.suggestedName,
+		selectedPath,
+	]);
 
 	const inferredRepoName = useMemo(() => inferRepoDirName(repoUrl), [repoUrl]);
 	const effectiveCloneDirName = cloneDirName.trim() || inferredRepoName;
@@ -370,20 +529,111 @@ export function CreateWorkspaceDialog({
 		if (!busy) onClose();
 	};
 
-	const handleBackToOpen = () => {
-		if (busy) return;
-		setError(null);
-		setStatusMessage(null);
-		setMode("open");
-	};
-
-	const submitOpenLocal = async () => {
+	const submitLocal = async () => {
 		if (submitting || inspecting) return;
 		const trimmed = selectedPath.trim();
-		if (!trimmed) {
-			setError(t("createWorkspace.pathRequired"));
+
+		// 1) No directory chosen & not creating a custom local folder -> built-in managed space (~/.pizza/spaces/<slug>)
+		if (!trimmed && !createNewDir) {
+			setError(null);
+			setSubmitting(true);
+			setStatusMessage(t("createWorkspace.creatingManagedSpace"));
+			const effectiveName =
+				displayName.trim() || nextDefaultSpaceName(workspaces, t("createWorkspace.defaultSpaceNamePrefix"));
+			let createdPath: string;
+			let createdLabel: string | undefined = effectiveName;
+			try {
+				const created = await createManagedSpace(effectiveName);
+				createdPath = created.path;
+				createdLabel = created.displayName?.trim() || effectiveName;
+			} catch (cause) {
+				setError(cause instanceof Error ? cause.message : String(cause));
+				setSubmitting(false);
+				setStatusMessage(null);
+				return;
+			}
+
+			setStatusMessage(t("createWorkspace.startingLocal"));
+			try {
+				await onOpenLocalWorkspace(createdPath, createdLabel);
+				onClose();
+			} catch (cause) {
+				setSelectedPath(createdPath);
+				setError(cause instanceof Error ? cause.message : String(cause));
+			} finally {
+				setSubmitting(false);
+				setStatusMessage(null);
+			}
 			return;
 		}
+
+		// 2) Creating a new folder inside `selectedPath` (or creating `selectedPath` directly if it does not exist yet)
+		if (createNewDir) {
+			let parentToCreateIn: string;
+			let folderToCreate: string;
+			if (isMissingPath) {
+				if (!missingPathParts) {
+					setError(t("createWorkspace.projectNameInvalid"));
+					return;
+				}
+				parentToCreateIn = missingPathParts.parent;
+				folderToCreate = missingPathParts.name;
+			} else {
+				if (!trimmed) {
+					setError(t("createWorkspace.parentDirRequired"));
+					return;
+				}
+				if (subfolderValidation === "empty") {
+					setError(t("createWorkspace.projectNameRequired"));
+					return;
+				}
+				if (subfolderValidation === "invalid") {
+					setError(t("createWorkspace.projectNameInvalid"));
+					return;
+				}
+				parentToCreateIn = trimmed;
+				folderToCreate = newFolderName.trim();
+			}
+
+			const trimmedLabel = displayName.trim();
+			const customLabel = trimmedLabel && trimmedLabel !== folderToCreate ? trimmedLabel : undefined;
+
+			setError(null);
+			setSubmitting(true);
+			setStatusMessage(t("createWorkspace.creatingDir"));
+			let createdPath: string;
+			try {
+				createdPath = await createLocalWorkspaceDir({
+					parentDir: parentToCreateIn,
+					name: folderToCreate,
+					initGit,
+					createAgentsMd: false,
+				});
+				saveLastParentDir(parentToCreateIn);
+			} catch (cause) {
+				setError(cause instanceof Error ? cause.message : String(cause));
+				setSubmitting(false);
+				setStatusMessage(null);
+				return;
+			}
+
+			setStatusMessage(t("createWorkspace.startingLocal"));
+			try {
+				await onOpenLocalWorkspace(createdPath, customLabel);
+				onClose();
+			} catch (cause) {
+				setSelectedPath(createdPath);
+				setCreateNewDir(false);
+				setNewFolderName("");
+				setError(cause instanceof Error ? cause.message : String(cause));
+			} finally {
+				setSubmitting(false);
+				setStatusMessage(null);
+			}
+			return;
+		}
+
+		// Ensure path inspection is up to date before opening or creating a worktree.
 		setError(null);
 		let current = inspection;
 		if (!current || (current.path !== trimmed && lastInspectedInputRef.current !== trimmed)) {
@@ -400,8 +650,10 @@ export function CreateWorkspaceDialog({
 				setInspecting(false);
 			}
 		}
+
 		if (!current.exists) {
-			setError(t("createWorkspace.dirMissing"));
+			setCreateNewDir(true);
+			setError(t("createWorkspace.dirMissingCreateHint"));
 			return;
 		}
 		if (!current.isDir) {
@@ -413,6 +665,44 @@ export function CreateWorkspaceDialog({
 			return;
 		}
 
+		// 3) Inline Git Worktree mode on a detected Git repo
+		if (asWorktree && current.isGitRepo) {
+			setSubmitting(true);
+			setStatusMessage(t("createWorkspace.worktreeCreating"));
+			const trimmedLabel = displayName.trim();
+			let createdPath: string;
+			try {
+				const created = await gitWorktreeCreate({
+					repoCwd: current.path,
+					branch: wtBranch.trim() || undefined,
+					baseRef: wtBaseRef.trim() || undefined,
+					displayName: trimmedLabel || undefined,
+					runSetup: wtRunSetup,
+				});
+				createdPath = created.path;
+			} catch (cause) {
+				setError(cause instanceof Error ? cause.message : String(cause));
+				setSubmitting(false);
+				setStatusMessage(null);
+				return;
+			}
+
+			setStatusMessage(t("createWorkspace.startingLocal"));
+			try {
+				await onOpenLocalWorkspace(createdPath, trimmedLabel || undefined);
+				onClose();
+			} catch (cause) {
+				setSelectedPath(createdPath);
+				setAsWorktree(false);
+				setError(cause instanceof Error ? cause.message : String(cause));
+			} finally {
+				setSubmitting(false);
+				setStatusMessage(null);
+			}
+			return;
+		}
+
+		// 4) Open existing local directory directly
 		const trimmedLabel = displayName.trim();
 		const fallbackName = current.suggestedName || pathBasename(current.path);
 		const existingCustom = current.existingDisplayName?.trim() || null;
@@ -420,9 +710,6 @@ export function CreateWorkspaceDialog({
 		if (trimmedLabel && trimmedLabel !== fallbackName) {
 			customLabel = trimmedLabel === existingCustom ? undefined : trimmedLabel;
 		} else if (existingCustom) {
-			// If the user explicitly cleared an existing custom name (or typed the folder basename),
-			// clear display_name back to default; if inspection was just fetched inline and the user
-			// never touched an empty input, preserve the existing custom name.
 			customLabel = displayNameEditedRef.current ? null : undefined;
 		} else {
 			customLabel = undefined;
@@ -434,62 +721,6 @@ export function CreateWorkspaceDialog({
 			await onOpenLocalWorkspace(current.path, customLabel);
 			onClose();
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
-		} finally {
-			setSubmitting(false);
-			setStatusMessage(null);
-		}
-	};
-
-	const submitCreateLocal = async () => {
-		if (submitting) return;
-		if (!parentDir.trim()) {
-			setError(t("createWorkspace.parentDirRequired"));
-			return;
-		}
-		if (nameValidation === "empty") {
-			setError(t("createWorkspace.projectNameRequired"));
-			return;
-		}
-		if (nameValidation === "invalid") {
-			setError(t("createWorkspace.projectNameInvalid"));
-			return;
-		}
-
-		const folderName = projectName.trim();
-		const trimmedLabel = newDisplayName.trim();
-		const customLabel = trimmedLabel && trimmedLabel !== folderName ? trimmedLabel : undefined;
-
-		setError(null);
-		setSubmitting(true);
-		setStatusMessage(t("createWorkspace.creatingDir"));
-		let createdPath: string;
-		try {
-			createdPath = await createLocalWorkspaceDir({
-				parentDir: parentDir.trim(),
-				name: folderName,
-				initGit,
-				createAgentsMd: false,
-			});
-			saveLastParentDir(parentDir.trim());
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
-			setSubmitting(false);
-			setStatusMessage(null);
-			return;
-		}
-
-		setStatusMessage(t("createWorkspace.startingLocal"));
-		try {
-			await onOpenLocalWorkspace(createdPath, customLabel);
-			onClose();
-		} catch (cause) {
-			// Directory exists now; switch to Open mode so retry opens it instead of hitting "already exists".
-			setSelectedPath(createdPath);
-			displayNameEditedRef.current = Boolean(customLabel);
-			prefilledExistingRef.current = "";
-			setDisplayName(customLabel ?? "");
-			setMode("open");
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
 			setSubmitting(false);
@@ -518,7 +749,7 @@ export function CreateWorkspaceDialog({
 		}
 
 		const targetDirName = effectiveCloneDirName;
-		const trimmedLabel = cloneDisplayName.trim();
+		const trimmedLabel = displayName.trim();
 		const cloneId = `clone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 		activeCloneIdRef.current = cloneId;
 		setError(null);
@@ -555,12 +786,11 @@ export function CreateWorkspaceDialog({
 			await onOpenLocalWorkspace(clonedPath, customLabel);
 			onClose();
 		} catch (cause) {
-			// Clone succeeded; switch to Open mode so retry opens the cloned folder directly.
 			setSelectedPath(clonedPath);
 			displayNameEditedRef.current = Boolean(customLabel);
 			prefilledExistingRef.current = "";
 			setDisplayName(customLabel ?? "");
-			setMode("open");
+			setTab("local");
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
 			setSubmitting(false);
@@ -568,22 +798,30 @@ export function CreateWorkspaceDialog({
 		}
 	};
 
-	const title =
-		mode === "create"
-			? t("createWorkspace.createTitle")
-			: mode === "clone"
-				? t("createWorkspace.cloneTitle")
-				: mode === "remote"
-					? t("remoteWorkspace.title")
-					: t("createWorkspace.title");
+	const canSubmitLocal = useMemo(() => {
+		if (submitting || inspecting) return false;
+		if (!hasSelectedPath) {
+			return !createNewDir;
+		}
+		if (createNewDir) {
+			if (isMissingPath) return Boolean(missingPathParts);
+			return subfolderValidation === null;
+		}
+		if (inspection && (!inspection.exists || !inspection.isDir || !inspection.readable)) {
+			return false;
+		}
+		return true;
+	}, [
+		submitting,
+		inspecting,
+		hasSelectedPath,
+		createNewDir,
+		isMissingPath,
+		missingPathParts,
+		subfolderValidation,
+		inspection,
+	]);
 
-	const canOpenLocal =
-		!submitting &&
-		!inspecting &&
-		Boolean(selectedPath.trim()) &&
-		!(inspection !== null && (!inspection.exists || !inspection.isDir || !inspection.readable));
-
-	const canCreateLocal = !submitting && Boolean(parentDir.trim()) && nameValidation === null;
 	const canCloneGit =
 		!submitting &&
 		!cloning &&
@@ -591,8 +829,16 @@ export function CreateWorkspaceDialog({
 		Boolean(cloneParentDir.trim()) &&
 		cloneDirValidation === null;
 
+	const localSubmitLabel = effectiveWorktreeMode
+		? t("createWorkspace.worktreeCreateAction")
+		: !hasSelectedPath || createNewDir
+			? t("createWorkspace.createAction")
+			: inspection?.alreadyAdded
+				? t("createWorkspace.openExistingAction")
+				: t("createWorkspace.openAction");
+
 	const footer =
-		mode === "remote" ? undefined : (
+		tab === "remote" ? undefined : (
 			<div className="flex w-full flex-col gap-2.5">
 				{statusMessage && (
 					<div
@@ -615,178 +861,262 @@ export function CreateWorkspaceDialog({
 						)}
 					</div>
 				)}
-				<div className="flex w-full items-center justify-between gap-2">
-					<div>
-						{mode !== "open" && (
-							<Button
-								tone="neutral"
-								variant="ghost"
-								size="sm"
-								iconLeft={<ArrowLeft className="h-3.5 w-3.5" />}
-								disabled={submitting || cloning}
-								onClick={handleBackToOpen}
-							>
-								{t("createWorkspace.back")}
-							</Button>
-						)}
-					</div>
-					<div className="flex items-center gap-2">
-						{!cloning && (
-							<Button tone="neutral" variant="ghost" size="sm" disabled={submitting} onClick={handleClose}>
-								{t("common.cancel")}
-							</Button>
-						)}
-						{mode === "open" ? (
-							<Button
-								tone="accent"
-								variant="solid"
-								size="sm"
-								loading={submitting}
-								disabled={!canOpenLocal}
-								onClick={() => void submitOpenLocal()}
-							>
-								{inspection?.alreadyAdded
-									? t("createWorkspace.openExistingAction")
-									: t("createWorkspace.openAction")}
-							</Button>
-						) : mode === "clone" ? (
-							<Button
-								tone="accent"
-								variant="solid"
-								size="sm"
-								loading={submitting || cloning}
-								disabled={!canCloneGit}
-								onClick={() => void submitCloneGit()}
-							>
-								{cloning ? t("createWorkspace.cloningAction") : t("createWorkspace.cloneAction")}
-							</Button>
-						) : (
-							<Button
-								tone="accent"
-								variant="solid"
-								size="sm"
-								loading={submitting}
-								disabled={!canCreateLocal}
-								onClick={() => void submitCreateLocal()}
-							>
-								{t("createWorkspace.createAction")}
-							</Button>
-						)}
-					</div>
+				<div className="flex w-full items-center justify-end gap-2">
+					{!cloning && (
+						<Button tone="neutral" variant="ghost" size="sm" disabled={submitting} onClick={handleClose}>
+							{t("common.cancel")}
+						</Button>
+					)}
+					{tab === "local" ? (
+						<Button
+							tone="accent"
+							variant="solid"
+							size="sm"
+							loading={submitting}
+							disabled={!canSubmitLocal}
+							onClick={() => void submitLocal()}
+						>
+							{localSubmitLabel}
+						</Button>
+					) : (
+						<Button
+							tone="accent"
+							variant="solid"
+							size="sm"
+							loading={submitting || cloning}
+							disabled={!canCloneGit}
+							onClick={() => void submitCloneGit()}
+						>
+							{cloning ? t("createWorkspace.cloningAction") : t("createWorkspace.cloneAction")}
+						</Button>
+					)}
 				</div>
 			</div>
 		);
 
-	const secondaryModes: Array<{
-		id: Exclude<ActiveWorkspaceMode, "open">;
-		icon: typeof FolderPlus;
-		label: string;
-	}> = [
-		{ id: "create", icon: FolderPlus, label: t("createWorkspace.modeCreateShort") },
-		{ id: "clone", icon: GitBranch, label: t("createWorkspace.modeCloneShort") },
-		{ id: "remote", icon: Server, label: t("createWorkspace.modeRemoteShort") },
+	const tabs: Array<{ id: WorkspaceTab; icon: typeof FolderOpen; label: string }> = [
+		{ id: "local", icon: FolderOpen, label: t("createWorkspace.tabLocal") },
+		{ id: "clone", icon: GitBranch, label: t("createWorkspace.tabClone") },
+		{ id: "remote", icon: Server, label: t("createWorkspace.tabRemote") },
 	];
 
 	const showInspectionNotice =
 		inspecting ||
 		(inspection !== null &&
-			(!inspection.exists ||
-				!inspection.isDir ||
-				!inspection.readable ||
+			((!inspection.exists && !createNewDir) ||
+				(inspection.exists && !inspection.isDir) ||
+				(inspection.exists && !inspection.readable) ||
 				inspection.isGitRepo ||
-				!inspection.writable ||
-				inspection.alreadyAdded));
+				(inspection.exists && !inspection.writable) ||
+				(inspection.alreadyAdded && !createNewDir && !asWorktree)));
+
+	const sharedDefaultName =
+		tab === "clone"
+			? effectiveCloneDirName
+			: tab === "remote"
+				? remoteDefaultName
+				: defaultLocalName;
+	const sharedFallbackPlaceholder =
+		tab === "clone"
+			? t("createWorkspace.workspaceNameRepoFallback")
+			: tab === "remote"
+				? t("createWorkspace.workspaceNameFolderFallback")
+				: t("createWorkspace.workspaceNameStandalonePlaceholder");
+	const sharedNameSubmit =
+		tab === "local" && canSubmitLocal
+			? () => void submitLocal()
+			: tab === "clone" && canCloneGit
+				? () => void submitCloneGit()
+				: undefined;
 
 	return (
-		<Modal open={open} onClose={handleClose} size="md" backdrop={false} title={title} footer={footer}>
-			{mode === "remote" ? (
+		<Modal
+			open={open}
+			onClose={handleClose}
+			size="md"
+			backdrop={false}
+			title={t("createWorkspace.title")}
+			footer={footer}
+		>
+			<div className="mb-3.5">
+				<OptionalWorkspaceNameField
+					id="ws-shared-name"
+					value={displayName}
+					onChange={handleDisplayNameChange}
+					defaultName={sharedDefaultName}
+					fallbackPlaceholder={sharedFallbackPlaceholder}
+					disabled={busy}
+					autoFocus={initialMode !== "worktree"}
+					onSubmit={sharedNameSubmit}
+				/>
+			</div>
+
+			<div
+				role="tablist"
+				aria-label={t("createWorkspace.title")}
+				className="mb-4 grid grid-cols-3 gap-1 rounded-lg bg-surface-2/80 p-1"
+			>
+				{tabs.map((item) => {
+					const Icon = item.icon;
+					const active = tab === item.id;
+					return (
+						<button
+							key={item.id}
+							type="button"
+							role="tab"
+							aria-selected={active}
+							disabled={busy}
+							onClick={() => {
+								setError(null);
+								setStatusMessage(null);
+								setTab(item.id);
+							}}
+							className={cn(
+								"inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-all disabled:opacity-50",
+								active
+									? "bg-surface font-medium text-fg shadow-xs"
+									: "text-muted hover:text-fg",
+							)}
+						>
+							<Icon className={cn("h-3.5 w-3.5 shrink-0", active ? "text-accent" : "text-muted")} />
+							<span className="truncate">{item.label}</span>
+						</button>
+					);
+				})}
+			</div>
+
+			{tab === "remote" ? (
 				<RemoteWorkspaceForm
 					open={open}
 					onClose={onClose}
-					onBack={handleBackToOpen}
 					onCreated={onRemoteWorkspaceCreated}
 					onBusyChange={setRemoteBusy}
+					externalLabel={displayName}
+					hideLabelField
+					onDefaultLabelChange={setRemoteDefaultName}
 				/>
-			) : mode === "open" ? (
-				<div className="space-y-3.5">
+			) : tab === "local" ? (
+				<div className="max-h-[54vh] space-y-3.5 overflow-y-auto pb-1 pr-0.5">
 					{error && <ErrorBanner message={error} />}
 
 					<div className="space-y-1.5">
-						<label htmlFor="ws-open-path" className="block text-xs font-medium text-muted">
-							{t("createWorkspace.directoryLabel")}
-						</label>
+						<div className="flex items-center justify-between gap-2">
+							<label htmlFor="ws-open-path" className="text-xs font-medium text-muted">
+								{isSubfolderCreateMode
+									? t("createWorkspace.parentDirLabel")
+									: t("createWorkspace.directoryLabel")}
+							</label>
+							<span className="text-[11px] leading-4 text-muted">
+								{isSubfolderCreateMode ? "" : t("createWorkspace.optional")}
+							</span>
+						</div>
 						<div className="flex gap-2">
-							<input
-								id="ws-open-path"
-								type="text"
-								value={selectedPath}
-								autoFocus
-								onChange={(event) => {
-									setSelectedPath(event.target.value);
-									lastInspectedInputRef.current = "";
-									setInspection(null);
-									if (!displayNameEditedRef.current && prefilledExistingRef.current) {
-										prefilledExistingRef.current = "";
-										setDisplayName("");
+							<div className="relative min-w-0 flex-1">
+								<input
+									id="ws-open-path"
+									type="text"
+									value={selectedPath}
+									disabled={submitting}
+									onChange={(event) => {
+										const nextVal = event.target.value;
+										setSelectedPath(nextVal);
+										lastInspectedInputRef.current = "";
+										setInspection(null);
+										setWtBaseRef("");
+										if (!nextVal.trim()) {
+											setAsWorktree(false);
+										}
+										if (!displayNameEditedRef.current && prefilledExistingRef.current) {
+											prefilledExistingRef.current = "";
+											setDisplayName("");
+										}
+									}}
+									onBlur={() => {
+										const trimmed = selectedPath.trim();
+										if (trimmed && trimmed !== lastInspectedInputRef.current) {
+											void runInspection(trimmed, { preserveDisplayName: createNewDir || asWorktree });
+										}
+									}}
+									onKeyDown={(event) => {
+										if (event.key !== "Enter") return;
+										event.preventDefault();
+										const trimmed = selectedPath.trim();
+										if (!trimmed) {
+											if (canSubmitLocal) void submitLocal();
+											return;
+										}
+										if (lastInspectedInputRef.current !== trimmed) {
+											void runInspection(trimmed, { preserveDisplayName: createNewDir || asWorktree });
+										} else if (canSubmitLocal) {
+											void submitLocal();
+										}
+									}}
+									placeholder={
+										isSubfolderCreateMode
+											? t("createWorkspace.parentDirPlaceholder")
+											: t("createWorkspace.directoryOptionalPlaceholder")
 									}
-								}}
-								onBlur={() => {
-									const trimmed = selectedPath.trim();
-									if (trimmed && trimmed !== lastInspectedInputRef.current) {
-										void runInspection(trimmed);
-									}
-								}}
-								onKeyDown={(event) => {
-									if (event.key !== "Enter") return;
-									event.preventDefault();
-									const trimmed = selectedPath.trim();
-									if (!trimmed) return;
-									if (
-										inspection &&
-										lastInspectedInputRef.current === trimmed &&
-										inspection.exists &&
-										inspection.isDir &&
-										inspection.readable
-									) {
-										void submitOpenLocal();
-									} else {
-										void runInspection(trimmed);
-									}
-								}}
-								placeholder={t("createWorkspace.directoryPlaceholder")}
-								className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 font-mono text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-							/>
+									className={cn(
+										"h-9 w-full rounded-lg border border-border bg-surface px-3 font-mono text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-60",
+										selectedPath && "pr-8",
+									)}
+								/>
+								{selectedPath && !submitting && (
+									<button
+										type="button"
+										onClick={() => {
+											setSelectedPath("");
+											lastInspectedInputRef.current = "";
+											setInspection(null);
+											setAsWorktree(false);
+											if (isMissingPath) setCreateNewDir(false);
+											setError(null);
+										}}
+										title={t("createWorkspace.clearDirectory")}
+										aria-label={t("createWorkspace.clearDirectory")}
+										className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+									>
+										<X className="h-3.5 w-3.5" />
+									</button>
+								)}
+							</div>
 							<Button
 								tone="accent"
 								variant="soft"
 								size="sm"
 								iconLeft={<FolderSearch className="h-3.5 w-3.5" />}
 								disabled={submitting}
-								onClick={() => void pickFolderForOpen()}
+								onClick={() => void pickFolderForLocal()}
 								className="h-9 shrink-0"
 							>
 								{t("createWorkspace.browse")}
 							</Button>
 						</div>
 
-						{showInspectionNotice && (
+						{!hasSelectedPath && !createNewDir ? (
+							<p className="truncate font-mono text-[11px] text-muted">
+								{t("createWorkspace.managedSpacePathHint", {
+									slug: slugifySpacePreview(displayName),
+								})}
+							</p>
+						) : showInspectionNotice ? (
 							<div className="pt-0.5 text-[11px]">
 								{inspecting ? (
 									<div className="flex items-center gap-1.5 text-muted">
 										<Loader2 className="h-3 w-3 animate-spin" />
 										<span>{t("createWorkspace.inspecting")}</span>
 									</div>
-								) : inspection && !inspection.exists ? (
+								) : inspection && !inspection.exists && !createNewDir ? (
 									<div className="flex items-center gap-1.5 text-danger">
 										<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
 										<span>{t("createWorkspace.dirMissing")}</span>
 									</div>
-								) : inspection && !inspection.isDir ? (
+								) : inspection && inspection.exists && !inspection.isDir ? (
 									<div className="flex items-center gap-1.5 text-danger">
 										<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
 										<span>{t("createWorkspace.notADirectory")}</span>
 									</div>
-								) : inspection && !inspection.readable ? (
+								) : inspection && inspection.exists && !inspection.readable ? (
 									<div className="flex items-center gap-1.5 text-danger">
 										<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
 										<span>{t("createWorkspace.dirUnreadable")}</span>
@@ -803,10 +1133,10 @@ export function CreateWorkspaceDialog({
 												</span>
 											</span>
 										)}
-										{!inspection.writable && (
+										{inspection.exists && !inspection.writable && (
 											<span className="text-warning">{t("createWorkspace.badgeReadOnly")}</span>
 										)}
-										{inspection.alreadyAdded && (
+										{inspection.alreadyAdded && !createNewDir && !asWorktree && (
 											<span className="inline-flex items-center gap-1 text-accent">
 												<Info className="h-3 w-3 shrink-0" />
 												<span>{t("createWorkspace.alreadyAddedShort")}</span>
@@ -815,133 +1145,191 @@ export function CreateWorkspaceDialog({
 									</div>
 								) : null}
 							</div>
-						)}
-					</div>
-
-					<OptionalWorkspaceNameField
-						id="ws-open-name"
-						value={displayName}
-						onChange={handleDisplayNameChange}
-						defaultName={defaultOpenName}
-						fallbackPlaceholder={t("createWorkspace.workspaceNameFolderFallback")}
-						disabled={submitting}
-						onSubmit={canOpenLocal ? () => void submitOpenLocal() : undefined}
-					/>
-
-					<div className="border-t border-border/70 pt-3">
-						<div className="mb-1.5 text-[11px] text-muted">
-							{t("createWorkspace.otherWays")}
-						</div>
-						<div className="grid grid-cols-3 gap-1.5">
-							{secondaryModes.map((item) => {
-								const Icon = item.icon;
-								return (
-									<button
-										key={item.id}
-										type="button"
-										disabled={submitting}
-										onClick={() => {
-											setError(null);
-											setMode(item.id);
-										}}
-										className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border/80 bg-surface-2/35 px-2 py-1.5 text-xs text-fg/85 transition-colors hover:border-accent/40 hover:bg-surface-2 hover:text-fg disabled:opacity-50"
-									>
-										<Icon className="h-3.5 w-3.5 shrink-0 text-muted" />
-										<span className="truncate">{item.label}</span>
-									</button>
-								);
-							})}
-						</div>
-					</div>
-				</div>
-			) : mode === "create" ? (
-				<div className="max-h-[56vh] space-y-3 overflow-y-auto pb-1 pr-1">
-					{error && <ErrorBanner message={error} />}
-
-					<div className="space-y-1.5">
-						<label htmlFor="ws-create-parent" className="block text-xs font-medium text-muted">
-							{t("createWorkspace.parentDirLabel")}
-						</label>
-						<div className="flex gap-2">
-							<input
-								id="ws-create-parent"
-								type="text"
-								value={parentDir}
-								onChange={(event) => setParentDir(event.target.value)}
-								placeholder={t("createWorkspace.parentDirPlaceholder")}
-								disabled={submitting}
-								className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 font-mono text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-60"
-							/>
-							<Button
-								tone="neutral"
-								size="sm"
-								iconLeft={<FolderSearch className="h-3.5 w-3.5" />}
-								disabled={submitting}
-								onClick={() => void pickParentDir("create")}
-								className="h-9 shrink-0"
-							>
-								{t("createWorkspace.browse")}
-							</Button>
-						</div>
-					</div>
-
-					<div className="space-y-1.5">
-						<label htmlFor="ws-create-folder" className="block text-xs font-medium text-muted">
-							{t("createWorkspace.folderNameLabel")}
-						</label>
-						<input
-							id="ws-create-folder"
-							type="text"
-							value={projectName}
-							onChange={(event) => setProjectName(event.target.value)}
-							onKeyDown={(event) => {
-								if (event.key === "Enter" && canCreateLocal) {
-									event.preventDefault();
-									void submitCreateLocal();
-								}
-							}}
-							placeholder={t("createWorkspace.projectNamePlaceholder")}
-							disabled={submitting}
-							autoFocus
-							className={cn(
-								"h-9 w-full rounded-lg border bg-surface px-3 font-mono text-sm text-fg placeholder:text-muted focus:outline-none disabled:opacity-60",
-								nameValidation === "invalid"
-									? "border-danger focus:border-danger"
-									: "border-border focus:border-accent",
-							)}
-						/>
-						{nameValidation === "invalid" ? (
-							<p className="text-[11px] text-danger">{t("createWorkspace.projectNameInvalid")}</p>
-						) : parentDir.trim() && projectName.trim() ? (
-							<p className="truncate font-mono text-[11px] text-muted" title={previewPath}>
-								{previewPath}
-							</p>
 						) : null}
 					</div>
 
-					<OptionalWorkspaceNameField
-						id="ws-create-name"
-						value={newDisplayName}
-						onChange={setNewDisplayName}
-						defaultName={projectName.trim()}
-						fallbackPlaceholder={t("createWorkspace.workspaceNameFolderFallback")}
-						disabled={submitting}
-						onSubmit={canCreateLocal ? () => void submitCreateLocal() : undefined}
-					/>
+					{/* Inline options inside Local tab: Create new directory & Git Worktree */}
+					<div className="space-y-2.5 border-t border-border/60 pt-3">
+						<label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-fg/90">
+							<input
+								type="checkbox"
+								checked={createNewDir}
+								disabled={submitting}
+								onChange={(event) => {
+									const checked = event.target.checked;
+									setCreateNewDir(checked);
+									setError(null);
+									if (checked) {
+										setAsWorktree(false);
+										if (!selectedPath.trim()) {
+											const last = readLastParentDir();
+											if (last) {
+												setSelectedPath(last);
+												void runInspection(last, { preserveDisplayName: true });
+											}
+										}
+									}
+								}}
+								className="accent-accent"
+							/>
+							<span>
+								{isMissingPath
+									? t("createWorkspace.createMissingDirOption")
+									: isExistingDir
+										? t("createWorkspace.createSubfolderOption")
+										: t("createWorkspace.createNewDirOption")}
+							</span>
+						</label>
 
-					<label className="inline-flex cursor-pointer select-none items-center gap-2 pt-0.5 text-xs text-fg/90">
-						<input
-							type="checkbox"
-							checked={initGit}
-							disabled={submitting}
-							onChange={(event) => setInitGit(event.target.checked)}
-							className="accent-accent"
-						/>
-						<span>{t("createWorkspace.initGitLabel")}</span>
-					</label>
+						{createNewDir && (
+							<div className="space-y-2.5 rounded-lg border border-border/70 bg-surface-2/30 p-3">
+								{isSubfolderCreateMode && (
+									<div className="space-y-1.5">
+										<label htmlFor="ws-new-folder" className="block text-xs font-medium text-muted">
+											{t("createWorkspace.folderNameLabel")}
+										</label>
+										<input
+											id="ws-new-folder"
+											type="text"
+											value={newFolderName}
+											onChange={(event) => setNewFolderName(event.target.value)}
+											onKeyDown={(event) => {
+												if (event.key === "Enter" && canSubmitLocal) {
+													event.preventDefault();
+													void submitLocal();
+												}
+											}}
+											placeholder={t("createWorkspace.projectNamePlaceholder")}
+											disabled={submitting}
+											className={cn(
+												"h-9 w-full rounded-lg border bg-surface px-3 font-mono text-sm text-fg placeholder:text-muted focus:outline-none disabled:opacity-60",
+												subfolderValidation === "invalid"
+													? "border-danger focus:border-danger"
+													: "border-border focus:border-accent",
+											)}
+										/>
+										{subfolderValidation === "invalid" ? (
+											<p className="text-[11px] text-danger">{t("createWorkspace.projectNameInvalid")}</p>
+										) : selectedPath.trim() && newFolderName.trim() ? (
+											<p className="truncate font-mono text-[11px] text-muted" title={subfolderPreviewPath}>
+												{subfolderPreviewPath}
+											</p>
+										) : null}
+									</div>
+								)}
+
+								<label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-fg/90">
+									<input
+										type="checkbox"
+										checked={initGit}
+										disabled={submitting}
+										onChange={(event) => setInitGit(event.target.checked)}
+										className="accent-accent"
+									/>
+									<span>{t("createWorkspace.initGitLabel")}</span>
+								</label>
+							</div>
+						)}
+
+						{/* Shown automatically when the selected directory is a Git repository */}
+						{!createNewDir && (isGitRepoSelected || (asWorktree && hasSelectedPath)) && (
+							<div className="space-y-2.5">
+								<label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-fg/90">
+									<input
+										type="checkbox"
+										checked={asWorktree}
+										disabled={submitting}
+										onChange={(event) => {
+											const checked = event.target.checked;
+											setAsWorktree(checked);
+											setError(null);
+											if (checked) {
+												setCreateNewDir(false);
+												if (!displayNameEditedRef.current && prefilledExistingRef.current) {
+													prefilledExistingRef.current = "";
+													setDisplayName("");
+												}
+											}
+										}}
+										className="accent-accent"
+									/>
+									<GitFork className="h-3.5 w-3.5 text-accent" />
+									<span>{t("createWorkspace.worktreeToggleOption")}</span>
+								</label>
+
+								{asWorktree && (
+									<div className="space-y-2.5 rounded-lg border border-border/70 bg-surface-2/30 p-3">
+										<div className="grid grid-cols-[minmax(0,1fr)_132px] gap-2">
+											<div className="space-y-1.5">
+												<label htmlFor="ws-wt-branch" className="block text-xs font-medium text-muted">
+													{t("createWorkspace.worktreeBranchLabel")}
+												</label>
+												<input
+													id="ws-wt-branch"
+													type="text"
+													value={wtBranch}
+													autoFocus={initialMode === "worktree"}
+													onChange={(event) => setWtBranch(event.target.value)}
+													onKeyDown={(event) => {
+														if (event.key === "Enter" && canSubmitLocal) {
+															event.preventDefault();
+															void submitLocal();
+														}
+													}}
+													placeholder={t("createWorkspace.worktreeBranchPlaceholder")}
+													disabled={submitting}
+													className="h-9 w-full rounded-lg border border-border bg-surface px-3 font-mono text-[13px] text-fg placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-60"
+												/>
+											</div>
+											<div className="space-y-1.5">
+												<label htmlFor="ws-wt-base" className="block text-xs font-medium text-muted">
+													{t("createWorkspace.worktreeBaseLabel")}
+												</label>
+												<input
+													id="ws-wt-base"
+													type="text"
+													list="ws-wt-base-branches"
+													value={wtBaseRef}
+													onChange={(event) => setWtBaseRef(event.target.value)}
+													placeholder={t("createWorkspace.worktreeBasePlaceholder")}
+													disabled={submitting}
+													className="h-9 w-full rounded-lg border border-border bg-surface px-2.5 font-mono text-[13px] text-fg placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-60"
+												/>
+												<datalist id="ws-wt-base-branches">
+													{wtBranches.slice(0, 40).map((b) => (
+														<option key={b.name} value={b.name} />
+													))}
+												</datalist>
+											</div>
+										</div>
+
+										{worktreeRepoPath && (
+											<p className="truncate font-mono text-[11px] text-muted">
+												{t("createWorkspace.worktreeManagedPathHint", {
+													repo: slugifyBranchPreview(pathBasename(worktreeRepoPath)),
+													slug: slugifyBranchPreview(wtBranch || displayName || "task"),
+												})}
+											</p>
+										)}
+
+										<label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-fg/90">
+											<input
+												type="checkbox"
+												checked={wtRunSetup}
+												disabled={submitting}
+												onChange={(event) => setWtRunSetup(event.target.checked)}
+												className="accent-accent"
+											/>
+											<span>{t("createWorkspace.worktreeRunSetupLabel")}</span>
+										</label>
+									</div>
+								)}
+							</div>
+						)}
+					</div>
 				</div>
 			) : (
-				<div className="max-h-[56vh] space-y-3 overflow-y-auto pb-1 pr-1">
+				<div className="max-h-[58vh] space-y-3 overflow-y-auto pb-1 pr-0.5">
 					{error && <ErrorBanner message={error} />}
 
 					<div className="space-y-1.5">
@@ -985,7 +1373,7 @@ export function CreateWorkspaceDialog({
 								size="sm"
 								iconLeft={<FolderSearch className="h-3.5 w-3.5" />}
 								disabled={cloning || submitting}
-								onClick={() => void pickParentDir("clone")}
+								onClick={() => void pickCloneParentDir()}
 								className="h-9 shrink-0"
 							>
 								{t("createWorkspace.browse")}
@@ -1052,16 +1440,6 @@ export function CreateWorkspaceDialog({
 							</p>
 						) : null}
 					</div>
-
-					<OptionalWorkspaceNameField
-						id="ws-clone-name"
-						value={cloneDisplayName}
-						onChange={setCloneDisplayName}
-						defaultName={effectiveCloneDirName}
-						fallbackPlaceholder={t("createWorkspace.workspaceNameRepoFallback")}
-						disabled={cloning || submitting}
-						onSubmit={canCloneGit ? () => void submitCloneGit() : undefined}
-					/>
 				</div>
 			)}
 		</Modal>

@@ -16,7 +16,8 @@ import type { MainGreetResult } from "@tomsun28/pizza-protocol";
 import { Conversation, type TimelineItem } from "@/components/Conversation";
 import { Tooltip } from "@/components/Tooltip";
 import { ChatSearch } from "@/components/ChatSearch";
-import { ArrowUp, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Search, X } from "lucide-react";
+import { ActiveDelegationsBar } from "@/components/ActiveDelegationsBar";
 import { textMatches } from "@/lib/highlight";
 import { Composer, type ComposerImage, type LoadedFileAttachment } from "@/components/Composer";
 import { ContextInspector } from "@/components/ContextInspector";
@@ -430,6 +431,9 @@ export default function AgentView({
 	waitingForWorkspace,
 	switchEpoch,
 	onRefreshState,
+	returnWorkspace,
+	onReturnWorkspace,
+	onDismissReturn,
 }: {
 	state: RpcSessionState | null;
 	sidecarReady: boolean;
@@ -440,6 +444,9 @@ export default function AgentView({
 	/** Bumped once per COMPLETED user-visible workspace switch. */
 	switchEpoch?: number;
 	onRefreshState?: () => void;
+	returnWorkspace?: { cwd: string; label: string } | null;
+	onReturnWorkspace?: () => void;
+	onDismissReturn?: () => void;
 }) {
 	const interactions = useInteractions(workspace, state?.sessionId, sidecarReady && !!state?.capabilities?.interactions);
 	const { sidebarCollapsed, isMainAgent = false } = useOutletContext<LayoutOutletContext>() ?? { sidebarCollapsed: false };
@@ -1548,7 +1555,8 @@ export default function AgentView({
 	// compaction, session trims and workspace-switch caching, so the header
 	// and sidebar ended up showing different titles for one session.
 	// Fall back to the first chat item only for older backends without the field.
-	const backendTitle = (state?.sessionTitle ?? "").trim();
+	const rawBackendTitle = (state?.sessionTitle ?? "").trim();
+	const backendTitle = rawBackendTitle.startsWith("<message ") ? "" : rawBackendTitle;
 	const firstUser = items.find((it) => it.role === "user" && it.text.trim());
 	const firstUserText = (firstUser?.agentMessage?.body ?? firstUser?.text ?? "").trim();
 	const fallbackTitle = firstUserText
@@ -1696,6 +1704,37 @@ export default function AgentView({
 					/>
 				)}
 			</div>
+			{returnWorkspace && onReturnWorkspace && (
+				<div className="shrink-0 border-b border-border/60 bg-surface/60 px-4 py-1.5">
+					<div className="mx-auto flex max-w-3xl items-center justify-between gap-2 text-xs">
+						<div className="flex min-w-0 items-center gap-2">
+							<button
+								type="button"
+								onClick={onReturnWorkspace}
+								className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-accent transition-colors hover:bg-accent/10"
+							>
+								<ArrowLeft className="h-3.5 w-3.5" />
+								<span>{t("mainAgent.delegationReturnTo", { name: returnWorkspace.label })}</span>
+							</button>
+							<span className="truncate text-[11px] text-muted">
+								· {t("mainAgent.delegationViewingHint")}
+							</span>
+						</div>
+						{onDismissReturn && (
+							<button
+								type="button"
+								onClick={onDismissReturn}
+								className="rounded p-0.5 text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+								aria-label={t("common.dismiss")}
+								title={t("common.dismiss")}
+							>
+								<X className="h-3.5 w-3.5" />
+							</button>
+						)}
+					</div>
+				</div>
+			)}
+			<ActiveDelegationsBar workspace={workspace} isMainAgent={isMainAgent} />
 			{remoteProviderMissing && (
 				<div className="border-b border-warning/30 bg-warning/10 px-6 py-2 text-xs leading-relaxed text-warning">
 					{t("agent.remoteProviderMissing")}

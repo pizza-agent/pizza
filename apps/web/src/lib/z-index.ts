@@ -21,4 +21,5 @@ export const Z = {
 	chrome: "z-40",
 	menu: "z-50",
 	modal: "z-[80]",
+	tooltip: "z-[95]",
 } as const;

@@ -945,6 +945,18 @@ pub async fn list_gateway_tells() -> Vec<serde_json::Value> {
 	.unwrap_or_default()
 }
 
+/// Cancel an active or queued delegation by `message_id` via the running gateway.
+#[tauri::command]
+pub async fn cancel_gateway_tell(message_id: String) -> Result<serde_json::Value, String> {
+	tauri::async_runtime::spawn_blocking(move || {
+		let socket = gateway_channel::current_gateway_socket()
+			.ok_or_else(|| "Gateway is not running".to_string())?;
+		gateway_channel::cancel_gateway_tell(&socket, &message_id)
+	})
+	.await
+	.map_err(|e| format!("cancel_gateway_tell task error: {e}"))?
+}
+
 /// Wait up to ~3s for `pid` to exit, then drop its lock if it left one.
 async fn wait_for_main_agent_exit(lock_path: &Path, pid: u32) -> bool {
 	for _ in 0..30 {
@@ -3456,14 +3468,68 @@ pub async fn list_workspaces(state: tauri::State<'_, BridgeState>) -> Result<Vec
 					Ok(v) => v,
 					Err(_) => continue,
 				};
-				let dir_exists = meta
+				let cwd_str = meta
 					.get("cwd")
 					.and_then(|v| v.as_str())
+					.map(|s| s.to_string());
+				let dir_exists = cwd_str
+					.as_deref()
 					.map(|cwd| std::path::Path::new(cwd).is_dir())
 					.unwrap_or(false);
+				let fast_git = if dir_exists {
+					cwd_str.as_deref().and_then(|cwd| {
+						crate::worktree::inspect_git_fast(std::path::Path::new(cwd))
+					})
+				} else {
+					None
+				};
+				let is_managed_space =
+					meta.get("managed_space")
+						.and_then(|v| v.as_bool())
+						.unwrap_or(false) || cwd_str
+						.as_deref()
+						.map(|c| is_under_managed_spaces_root(std::path::Path::new(c)))
+						.unwrap_or(false);
 				if let Some(obj) = meta.as_object_mut() {
 					obj.insert("dir_exists".to_string(), Value::Bool(dir_exists));
 					obj.insert("kind".to_string(), Value::String("local".to_string()));
+					if is_managed_space {
+						obj.insert("managed_space".to_string(), Value::Bool(true));
+					}
+					if let Some(git) = fast_git {
+						obj.insert("is_git_repo".to_string(), Value::Bool(true));
+						obj.insert("is_worktree".to_string(), Value::Bool(git.is_worktree));
+						obj.insert(
+							"git_repo_id".to_string(),
+							Value::String(git.repo_id.clone()),
+						);
+						obj.insert(
+							"git_repo_root".to_string(),
+							Value::String(git.repo_root.clone()),
+						);
+						if let Some(ref b) = git.branch {
+							obj.insert("git_branch".to_string(), Value::String(b.clone()));
+						}
+						// Synthesize worktree linkage for externally created linked worktrees
+						// so sidebar grouping works even when not created by Pizza.
+						if git.is_worktree && !obj.contains_key("worktree") {
+							let managed = cwd_str
+								.as_deref()
+								.map(|c| {
+									crate::worktree::is_under_managed_root(std::path::Path::new(c))
+								})
+								.unwrap_or(false);
+							obj.insert(
+								"worktree".to_string(),
+								serde_json::json!({
+									"repo_root": git.repo_root,
+									"repo_id": git.repo_id,
+									"branch": git.branch,
+									"managed": managed,
+								}),
+							);
+						}
+					}
 				}
 				workspaces.push(meta);
 			}
@@ -3498,6 +3564,8 @@ pub struct WorkspaceDirInspection {
 	pub readable: bool,
 	pub writable: bool,
 	pub is_git_repo: bool,
+	pub is_worktree: bool,
+	pub main_worktree_path: Option<String>,
 	pub git_branch: Option<String>,
 	pub has_agents_md: bool,
 	pub has_readme: bool,
@@ -3612,6 +3680,8 @@ pub async fn inspect_workspace_dir(path: String) -> Result<WorkspaceDirInspectio
 				readable: false,
 				writable: false,
 				is_git_repo: false,
+				is_worktree: false,
+				main_worktree_path: None,
 				git_branch: None,
 				has_agents_md: false,
 				has_readme: false,
@@ -3625,12 +3695,20 @@ pub async fn inspect_workspace_dir(path: String) -> Result<WorkspaceDirInspectio
 
 		let readable = std::fs::read_dir(&target).is_ok();
 		let writable = readable && is_dir_writable(&target);
-		let is_git_repo = target.join(".git").exists();
-		let git_branch = if is_git_repo {
-			read_git_branch(&target)
-		} else {
-			None
-		};
+		let fast_git = crate::worktree::inspect_git_fast(&target);
+		let is_git_repo = fast_git.is_some() || target.join(".git").exists();
+		let is_worktree = fast_git.as_ref().map(|g| g.is_worktree).unwrap_or(false);
+		let main_worktree_path = fast_git
+			.as_ref()
+			.filter(|g| g.is_worktree)
+			.map(|g| g.repo_root.clone());
+		let git_branch = fast_git.and_then(|g| g.branch).or_else(|| {
+			if is_git_repo {
+				read_git_branch(&target)
+			} else {
+				None
+			}
+		});
 		let has_agents_md = target.join("AGENTS.md").is_file();
 		let has_readme = target.join("README.md").is_file()
 			|| target.join("readme.md").is_file()
@@ -3659,6 +3737,8 @@ pub async fn inspect_workspace_dir(path: String) -> Result<WorkspaceDirInspectio
 			readable,
 			writable,
 			is_git_repo,
+			is_worktree,
+			main_worktree_path,
 			git_branch,
 			has_agents_md,
 			has_readme,
@@ -3684,6 +3764,241 @@ fn validate_project_dir_name(name: &str) -> Result<String, String> {
 		return Err("Project name cannot contain path separators".to_string());
 	}
 	Ok(trimmed.to_string())
+}
+
+/// Root directory for Pizza-managed standalone workspaces (`~/.pizza/spaces/`),
+/// overridable via `PIZZA_SPACES_DIR` for tests.
+fn managed_spaces_root() -> Option<PathBuf> {
+	if let Ok(override_dir) = std::env::var("PIZZA_SPACES_DIR") {
+		let trimmed = override_dir.trim();
+		if !trimmed.is_empty() {
+			return Some(PathBuf::from(expand_tilde(trimmed)));
+		}
+	}
+	let home = std::env::var("HOME")
+		.or_else(|_| std::env::var("USERPROFILE"))
+		.ok()?;
+	Some(PathBuf::from(home).join(".pizza").join("spaces"))
+}
+
+fn canonical_forward_slash_path(p: &Path) -> String {
+	let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+	let s = resolved.to_string_lossy().replace('\\', "/");
+	s.strip_prefix("//?/").unwrap_or(&s).to_string()
+}
+
+/// Returns true ONLY when `path` is strictly nested inside `~/.pizza/spaces/`
+/// (never the root itself, never an external user folder).
+fn is_under_managed_spaces_root(path: &Path) -> bool {
+	let Some(root) = managed_spaces_root() else {
+		return false;
+	};
+	let root_norm = canonical_forward_slash_path(&root)
+		.trim_end_matches('/')
+		.to_string();
+	if root_norm.is_empty() {
+		return false;
+	}
+	let target_norm = canonical_forward_slash_path(path)
+		.trim_end_matches('/')
+		.to_string();
+	target_norm.starts_with(&format!("{root_norm}/"))
+}
+
+fn slugify_space_name(raw: Option<&str>) -> String {
+	let cleaned = raw
+		.map(|s| {
+			let mut out = String::new();
+			let mut prev_dash = false;
+			for ch in s.trim().chars() {
+				let lower = ch.to_ascii_lowercase();
+				if lower.is_ascii_alphanumeric() || lower == '.' || lower == '_' {
+					out.push(lower);
+					prev_dash = false;
+				} else if !prev_dash && !out.is_empty() {
+					out.push('-');
+					prev_dash = true;
+				}
+			}
+			out.trim_matches(|c| c == '-' || c == '.')
+				.chars()
+				.take(48)
+				.collect::<String>()
+		})
+		.unwrap_or_default();
+	if !cleaned.is_empty() && cleaned != "." && cleaned != ".." {
+		if cleaned.chars().all(|c| c.is_ascii_digit()) {
+			return format!("space-{cleaned}");
+		}
+		return cleaned;
+	}
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.unwrap_or_default();
+	let secs = now.as_secs();
+	let sub = (now.subsec_millis() % 1296) as u32;
+	format!("space-{:x}-{:02x}", secs, sub)
+}
+
+fn pick_unique_space_dir(root: &Path, base_slug: &str) -> PathBuf {
+	let first = root.join(base_slug);
+	if !first.exists() {
+		return first;
+	}
+	for idx in 2..=999 {
+		let candidate = root.join(format!("{base_slug}-{idx}"));
+		if !candidate.exists() {
+			return candidate;
+		}
+	}
+	let secs = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0);
+	root.join(format!("{base_slug}-{secs}"))
+}
+
+fn count_managed_space_files(dir: &Path, max_files: u32) -> (u32, bool) {
+	if !dir.is_dir() {
+		return (0, false);
+	}
+	let mut count = 0u32;
+	let mut truncated = false;
+	let mut stack = vec![dir.to_path_buf()];
+	while let Some(current) = stack.pop() {
+		let Ok(entries) = std::fs::read_dir(&current) else {
+			continue;
+		};
+		for entry in entries.flatten() {
+			let name = entry.file_name();
+			let name_str = name.to_string_lossy();
+			if name_str == ".DS_Store" || name_str == "Thumbs.db" || name_str == "desktop.ini" {
+				continue;
+			}
+			let path = entry.path();
+			let Ok(ft) = entry.file_type() else {
+				continue;
+			};
+			if ft.is_dir() {
+				if name_str == ".git" {
+					continue;
+				}
+				stack.push(path);
+			} else {
+				count += 1;
+				if count >= max_files {
+					truncated = true;
+					return (count, truncated);
+				}
+			}
+		}
+	}
+	(count, truncated)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateManagedSpaceResponse {
+	pub path: String,
+	pub workspace_id: String,
+	pub display_name: Option<String>,
+	pub managed_space: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSpaceFileSummary {
+	pub is_managed_space: bool,
+	pub exists: bool,
+	pub file_count: u32,
+	pub truncated: bool,
+}
+
+/// Create a Pizza-managed standalone workspace under `~/.pizza/spaces/<slug>`
+/// so users can start a workspace with just a name (or even zero input) without
+/// picking a local folder.
+#[tauri::command]
+pub async fn create_managed_space(
+	display_name: Option<String>,
+) -> Result<CreateManagedSpaceResponse, String> {
+	let trimmed_name = display_name
+		.as_deref()
+		.map(|s| s.trim())
+		.filter(|s| !s.is_empty())
+		.map(|s| s.to_string());
+	run_blocking(move || {
+		let spaces_root = managed_spaces_root()
+			.ok_or_else(|| "could not determine home directory".to_string())?;
+		std::fs::create_dir_all(&spaces_root)
+			.map_err(|e| format!("Failed to create spaces directory: {e}"))?;
+		let slug = slugify_space_name(trimmed_name.as_deref());
+		let target_path = pick_unique_space_dir(&spaces_root, &slug);
+		std::fs::create_dir_all(&target_path)
+			.map_err(|e| format!("Failed to create managed workspace directory: {e}"))?;
+
+		let canonical_target = canonical_forward_slash_path(&target_path);
+		let workspace_id = crate::worktree::derive_workspace_id(Path::new(&canonical_target));
+		let ws_root = workspace_meta_root()
+			.ok_or_else(|| "could not determine home directory".to_string())?;
+		let ws_dir = ws_root.join(&workspace_id);
+		std::fs::create_dir_all(&ws_dir)
+			.map_err(|e| format!("Failed to create workspace metadata dir: {e}"))?;
+		let now = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map(|d| d.as_millis() as i64)
+			.unwrap_or(0);
+		let mut meta = serde_json::json!({
+			"workspace_id": workspace_id,
+			"cwd": canonical_target,
+			"created_at": now,
+			"last_accessed_at": now,
+			"managed_space": true,
+		});
+		if let Some(ref name) = trimmed_name {
+			if let Some(obj) = meta.as_object_mut() {
+				obj.insert("display_name".to_string(), Value::String(name.clone()));
+			}
+		}
+		let meta_bytes =
+			serde_json::to_vec_pretty(&meta).map_err(|e| format!("serialize meta.json: {e}"))?;
+		std::fs::write(ws_dir.join("meta.json"), meta_bytes)
+			.map_err(|e| format!("write meta.json: {e}"))?;
+
+		Ok(CreateManagedSpaceResponse {
+			path: canonical_target,
+			workspace_id,
+			display_name: trimmed_name,
+			managed_space: true,
+		})
+	})
+	.await
+}
+
+/// Inspect whether a managed space directory contains user/agent files before
+/// deleting it, so empty spaces clean up silently while non-empty ones warn.
+#[tauri::command]
+pub async fn inspect_managed_space_files(cwd: String) -> Result<ManagedSpaceFileSummary, String> {
+	let expanded = expand_tilde(&cwd);
+	run_blocking(move || {
+		let path = PathBuf::from(&expanded);
+		let is_managed = is_under_managed_spaces_root(&path);
+		if !is_managed || !path.is_dir() {
+			return Ok(ManagedSpaceFileSummary {
+				is_managed_space: is_managed,
+				exists: path.is_dir(),
+				file_count: 0,
+				truncated: false,
+			});
+		}
+		let (file_count, truncated) = count_managed_space_files(&path, 200);
+		Ok(ManagedSpaceFileSummary {
+			is_managed_space: true,
+			exists: true,
+			file_count,
+			truncated,
+		})
+	})
+	.await
 }
 
 /// Create a new local project directory (optionally running `git init` and creating `AGENTS.md`).
@@ -4078,14 +4393,65 @@ mod workspace_creation_tests {
 		assert_eq!(dir_basename(Path::new("/Users/tom/code/pizza")), "pizza");
 		assert_eq!(dir_basename(Path::new("/Users/tom/code/pizza/")), "pizza");
 	}
+
+	#[test]
+	fn slugify_space_name_handles_ascii_unicode_and_empty() {
+		assert_eq!(slugify_space_name(Some("My AI Demo")), "my-ai-demo");
+		assert_eq!(
+			slugify_space_name(Some("  hello_world.v2  ")),
+			"hello_world.v2"
+		);
+		let zh = slugify_space_name(Some("Q4 财报分析"));
+		assert_eq!(zh, "q4");
+		assert_eq!(slugify_space_name(Some("工作区 1")), "space-1");
+		let pure_zh = slugify_space_name(Some("竞品调研"));
+		assert!(pure_zh.starts_with("space-"), "got {pure_zh}");
+		let empty = slugify_space_name(None);
+		assert!(empty.starts_with("space-"), "got {empty}");
+	}
+
+	#[test]
+	fn managed_space_containment_and_file_count_work() {
+		let tmp = std::env::temp_dir().join(format!(
+			"pizza-spaces-test-{}",
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap()
+				.as_nanos()
+		));
+		let spaces_root = tmp.join("spaces");
+		let child = spaces_root.join("my-space");
+		let outside = tmp.join("outside");
+		std::fs::create_dir_all(&child).unwrap();
+		std::fs::create_dir_all(&outside).unwrap();
+		std::env::set_var("PIZZA_SPACES_DIR", &spaces_root);
+
+		assert!(is_under_managed_spaces_root(&child));
+		assert!(!is_under_managed_spaces_root(&spaces_root));
+		assert!(!is_under_managed_spaces_root(&outside));
+
+		assert_eq!(count_managed_space_files(&child, 200), (0, false));
+		std::fs::write(child.join(".DS_Store"), b"ignore").unwrap();
+		assert_eq!(count_managed_space_files(&child, 200), (0, false));
+		std::fs::write(child.join("notes.md"), b"hello").unwrap();
+		std::fs::create_dir_all(child.join("sub")).unwrap();
+		std::fs::write(child.join("sub/data.csv"), b"a,b").unwrap();
+		assert_eq!(count_managed_space_files(&child, 200), (2, false));
+
+		std::env::remove_var("PIZZA_SPACES_DIR");
+		let _ = std::fs::remove_dir_all(&tmp);
+	}
 }
 
 /// Delete a workspace by its workspace_id — removes the workspace meta directory
-/// and kills any running sidecar for that workspace's cwd.
+/// and kills any running sidecar for that workspace's cwd. When
+/// `delete_managed_dir` is true, also removes the workspace directory ONLY if
+/// it resides strictly inside `~/.pizza/spaces/`.
 #[tauri::command]
 pub async fn delete_workspace(
 	state: tauri::State<'_, BridgeState>,
 	workspace_id: String,
+	delete_managed_dir: Option<bool>,
 ) -> Result<(), String> {
 	if let Some(remote_id) = workspace_id.strip_prefix("remote_") {
 		let cwd = remote::workspace_key(remote_id);
@@ -4158,8 +4524,20 @@ pub async fn delete_workspace(
 		}
 	}
 
-	// Remove the workspace directory.
+	// Remove the workspace metadata directory.
 	std::fs::remove_dir_all(&ws_dir).map_err(|e| format!("Failed to delete workspace: {e}"))?;
+
+	// Optionally remove the built-in managed space directory on disk, strictly
+	// guarded so external user folders can never be touched.
+	if delete_managed_dir == Some(true) {
+		if let Some(ref cwd_str) = cwd {
+			let dir_path = PathBuf::from(cwd_str);
+			if is_under_managed_spaces_root(&dir_path) && dir_path.is_dir() {
+				std::fs::remove_dir_all(&dir_path)
+					.map_err(|e| format!("Failed to delete managed space directory: {e}"))?;
+			}
+		}
+	}
 
 	log_file(&format!("delete_workspace: deleted {}", workspace_id));
 	Ok(())
@@ -6182,6 +6560,154 @@ pub async fn git_show(
 			&hash,
 		],
 	)
+}
+
+/// List all git worktrees belonging to `cwd`'s repository.
+#[tauri::command]
+pub async fn git_worktree_list(
+	cwd: String,
+) -> Result<Vec<crate::worktree::GitWorktreeItem>, String> {
+	let expanded = expand_tilde(&cwd);
+	run_blocking(move || {
+		let mut known_cwds = Vec::new();
+		if let Some(root) = workspace_meta_root() {
+			if let Ok(entries) = std::fs::read_dir(&root) {
+				for entry in entries.flatten() {
+					let meta_path = entry.path().join("meta.json");
+					if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+						if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+							if let Some(c) = val.get("cwd").and_then(|v| v.as_str()) {
+								known_cwds.push(c.to_string());
+							}
+						}
+					}
+				}
+			}
+		}
+		crate::worktree::list_git_worktrees(&expanded, &known_cwds)
+	})
+	.await
+}
+
+/// Inspect safety status of a worktree before removal (dirty files, unpushed/unmerged commits).
+#[tauri::command]
+pub async fn git_worktree_status(
+	cwd: String,
+	base_ref: Option<String>,
+) -> Result<crate::worktree::GitWorktreeStatus, String> {
+	let expanded = expand_tilde(&cwd);
+	run_blocking(move || crate::worktree::get_worktree_status(&expanded, base_ref.as_deref())).await
+}
+
+/// Create a managed Git worktree under `~/.pizza/worktrees/<repo>/<slug>` and register its workspace.
+#[tauri::command]
+pub async fn git_worktree_create(
+	mut request: crate::worktree::CreateWorktreeRequest,
+) -> Result<crate::worktree::CreateWorktreeResponse, String> {
+	request.repo_cwd = expand_tilde(&request.repo_cwd);
+	if let Some(ref td) = request.target_dir {
+		if !td.trim().is_empty() {
+			request.target_dir = Some(expand_tilde(td));
+		}
+	}
+	run_blocking(move || {
+		let ws_root = workspace_meta_root()
+			.ok_or_else(|| "could not determine home directory".to_string())?;
+		crate::worktree::create_git_worktree(request, &ws_root)
+	})
+	.await
+}
+
+/// Stop the worktree's agent, remove the git worktree (and optionally branch),
+/// and delete its Pizza workspace directory & conversation history.
+#[tauri::command]
+pub async fn git_worktree_remove(
+	state: tauri::State<'_, BridgeState>,
+	request: crate::worktree::RemoveWorktreeRequest,
+) -> Result<crate::worktree::RemoveWorktreeResponse, String> {
+	let target_cwd = expand_tilde(&request.worktree_cwd);
+	let delete_branch = request.delete_branch.unwrap_or(false);
+	let force = request.force.unwrap_or(false);
+	let remove_files = request.remove_files.unwrap_or(true);
+
+	// Stop the pooled gateway agent and any legacy sidecar BEFORE removing files.
+	let existing = lock_ok(&state.channels).get(&target_cwd).cloned();
+	let socket = gateway_channel::current_gateway_socket();
+	let stop_target = target_cwd.clone();
+	let _ = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+		if let Some(channel) = existing {
+			return channel.stop_workspace(&stop_target);
+		}
+		if let Some(socket) = socket {
+			if let Ok(channel) = gateway_channel::GatewayChannel::connect(&socket) {
+				let res = channel.stop_workspace(&stop_target);
+				channel.close();
+				return res;
+			}
+		}
+		Ok(())
+	})
+	.await;
+	kill_sidecar_for_cwd(state.inner(), &target_cwd);
+	if let Some(channel) = lock_ok(&state.channels).remove(&target_cwd) {
+		channel.close();
+	}
+
+	let cwd_for_git = target_cwd.clone();
+	let base_ref_req = request.base_ref.clone();
+	let (repo_root, branch, branch_deleted, worktree_removed) = run_blocking(move || {
+		let stored_base_ref = base_ref_req.or_else(|| {
+			find_local_workspace_meta_by_cwd(&cwd_for_git).and_then(|(_, meta)| {
+				meta.get("worktree")
+					.and_then(|w| w.get("base_ref"))
+					.and_then(|v| v.as_str())
+					.map(|s| s.to_string())
+			})
+		});
+		crate::worktree::remove_git_worktree_disk(
+			&cwd_for_git,
+			stored_base_ref.as_deref(),
+			delete_branch,
+			force,
+			remove_files,
+		)
+	})
+	.await?;
+
+	// Delete the workspace data directory (events.sqlite + meta.json) along with the worktree.
+	let cwd_for_ws = target_cwd.clone();
+	let workspace_data_removed = run_blocking(move || -> Result<bool, String> {
+		if let Some((meta_path, _)) = find_local_workspace_meta_by_cwd(&cwd_for_ws) {
+			if let Some(ws_dir) = meta_path.parent() {
+				if ws_dir.exists() {
+					std::fs::remove_dir_all(ws_dir)
+						.map_err(|e| format!("Failed to delete workspace history: {e}"))?;
+					return Ok(true);
+				}
+			}
+		}
+		// Fallback by derived workspace_id.
+		if let Some(ws_root) = workspace_meta_root() {
+			let ws_id = crate::worktree::derive_workspace_id(std::path::Path::new(&cwd_for_ws));
+			let ws_dir = ws_root.join(ws_id);
+			if ws_dir.exists() {
+				std::fs::remove_dir_all(&ws_dir)
+					.map_err(|e| format!("Failed to delete workspace history: {e}"))?;
+				return Ok(true);
+			}
+		}
+		Ok(false)
+	})
+	.await?;
+
+	Ok(crate::worktree::RemoveWorktreeResponse {
+		path: target_cwd,
+		repo_root,
+		branch,
+		branch_deleted,
+		worktree_removed,
+		workspace_data_removed,
+	})
 }
 
 /// Fetch the skills.sh leaderboard HTML page via Rust (bypasses CORS).

@@ -344,6 +344,8 @@ export async function createSessionFacade(
 		// `_tell` (agent-to-agent messaging via the gateway) needs the agent dir
 		// to ensure/start the gateway and discover workspaces.
 		tell: agentDir ? { agentDir, mainDir } : undefined,
+		// `_worktree` manages isolated git worktrees as first-class workspaces.
+		worktree: { cwd, agentDir },
 	}).filter((command) => toolsOption.builtins.has(command.name as never));
 	const commandRegistry = new CommandRegistry({
 		builtins: builtinCommands,

@@ -8,6 +8,7 @@ mod pid_lock;
 mod remote;
 mod remote_deploy;
 mod updater;
+mod worktree;
 
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 
@@ -22,6 +23,7 @@ fn main() {
 			bridge::init_sidecar,
 			bridge::main_agent_status,
 			bridge::list_gateway_tells,
+			bridge::cancel_gateway_tell,
 			bridge::stop_main_agent,
 			bridge::stop_sidecar,
 			bridge::rpc_command,
@@ -39,6 +41,8 @@ fn main() {
 			bridge::list_workspaces,
 			bridge::inspect_workspace_dir,
 			bridge::create_local_workspace_dir,
+			bridge::create_managed_space,
+			bridge::inspect_managed_space_files,
 			bridge::set_workspace_display_name,
 			bridge::clone_git_workspace,
 			bridge::cancel_git_clone,
@@ -69,6 +73,10 @@ fn main() {
 			bridge::git_branches,
 			bridge::git_log,
 			bridge::git_show,
+			bridge::git_worktree_list,
+			bridge::git_worktree_status,
+			bridge::git_worktree_create,
+			bridge::git_worktree_remove,
 			bridge::fetch_skills_sh,
 			bridge::fetch_pi_packages,
 			bridge::oauth_login,

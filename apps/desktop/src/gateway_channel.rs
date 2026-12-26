@@ -1021,6 +1021,51 @@ pub fn query_gateway_tells(socket_path: &PathBuf) -> Vec<Value> {
 		.unwrap_or_default()
 }
 
+/// Ask the gateway to cancel an active or queued delegation by `message_id`.
+pub fn cancel_gateway_tell(socket_path: &PathBuf, message_id: &str) -> Result<Value, String> {
+	let path = socket_path.clone();
+	let msg_id = message_id.to_string();
+	let (tx, rx) = std::sync::mpsc::channel();
+	thread::spawn(move || {
+		let result = (|| -> Result<Value, String> {
+			let mut stream = open_gateway_stream(&path)?;
+			let req_id = format!("cancel_{}", uuid::Uuid::new_v4());
+			let payload = serde_json::to_string(&json!({
+				"type": "cancel_tell",
+				"id": req_id,
+				"messageId": msg_id,
+			}))
+			.map_err(|e| e.to_string())?;
+			stream
+				.write_all(payload.as_bytes())
+				.map_err(|e| e.to_string())?;
+			stream.write_all(b"\n").map_err(|e| e.to_string())?;
+			stream.flush().map_err(|e| e.to_string())?;
+			let mut reader = BufReader::new(stream);
+			let mut line = String::new();
+			reader.read_line(&mut line).map_err(|e| e.to_string())?;
+			let parsed: Value = serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
+			if parsed.get("type").and_then(|t| t.as_str()) != Some("cancel_tell_result") {
+				return Err("unexpected gateway response".into());
+			}
+			if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+				let err = parsed
+					.get("error")
+					.and_then(|e| e.as_str())
+					.unwrap_or("failed to cancel delegation")
+					.to_string();
+				return Err(err);
+			}
+			Ok(parsed.get("tell").cloned().unwrap_or(Value::Null))
+		})();
+		let _ = tx.send(result);
+	});
+	match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+		Ok(res) => res,
+		Err(_) => Err("gateway did not respond in time".into()),
+	}
+}
+
 /// True if any agent in the status is currently busy (mid-turn).
 fn status_has_busy_agents(status: &GatewayStatus) -> bool {
 	status.agents.iter().any(|&busy| busy)

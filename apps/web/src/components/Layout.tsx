@@ -1,16 +1,18 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { Settings as SettingsIcon, Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Server, Pencil, Search, X } from "lucide-react";
+import { Settings as SettingsIcon, Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Server, Pencil, Search, X, GitBranch, GitFork, ChevronRight, ChevronDown } from "lucide-react";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ThemeToggle, Button, MoreMenu, type ContextMenuItem } from "./ui";
+import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
+import { DeleteManagedSpaceDialog } from "./DeleteManagedSpaceDialog";
 import { confirmDialog, alertDialog } from "@/lib/confirm";
 import { PetFigure } from "./PetFigure";
 import { usePet } from "@/lib/pet";
 import WorkspacePane from "./WorkspacePane";
 import { UpdateBanner } from "./UpdateBanner";
 import { cn, isTauri, hasMacTrafficLights, isMainChatCwd, samePath, MAIN_CHAT_CWD, pathBasename } from "@/lib/utils";
-import { deleteWorkspace, revealWorkspace } from "@/lib/transport";
+import { deleteWorkspace, inspectManagedSpaceFiles, revealWorkspace, type ManagedSpaceFileSummary } from "@/lib/transport";
 import { useCustomThemes, useThemeId } from "@/lib/theme";
 import { clearComposerDraft } from "@/lib/composer-drafts";
 import { Z } from "@/lib/z-index";
@@ -137,6 +139,7 @@ export default function Layout({
 	workspaces,
 	onSelectWorkspace,
 	onNewWorkspace,
+	onNewWorktree,
 	onRenameWorkspace,
 	onDeleteWorkspace,
 	streamingCwds,
@@ -149,6 +152,7 @@ export default function Layout({
 	workspaces?: WorkspaceMeta[];
 	onSelectWorkspace?: (cwd: string) => void;
 	onNewWorkspace?: () => void;
+	onNewWorktree?: (repoCwd: string) => void;
 	onRenameWorkspace?: (ws: WorkspaceMeta, displayName: string | null) => Promise<void> | void;
 	onDeleteWorkspace?: (workspaceId: string, phase?: "before" | "after" | "failed") => void;
 	streamingCwds?: Set<string>;
@@ -195,6 +199,20 @@ export default function Layout({
 	const [searchOpen, setSearchOpen] = useState(false);
 	const [searchQuery, setSearchQuery] = useState("");
 	const searchInputRef = useRef<HTMLInputElement | null>(null);
+	const [removingWorktree, setRemovingWorktree] = useState<WorkspaceMeta | null>(null);
+	const [deletingManagedSpace, setDeletingManagedSpace] = useState<{
+		workspace: WorkspaceMeta;
+		summary: ManagedSpaceFileSummary;
+	} | null>(null);
+	const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(() => new Set());
+	const toggleRepoCollapsed = useCallback((repoId: string) => {
+		setCollapsedRepos((prev) => {
+			const next = new Set(prev);
+			if (next.has(repoId)) next.delete(repoId);
+			else next.add(repoId);
+			return next;
+		});
+	}, []);
 	const [collapsed, setCollapsed] = useState<boolean>(() => {
 		try { return localStorage.getItem(COLLAPSED_KEY) === "1"; } catch { return false; }
 	});
@@ -233,18 +251,35 @@ export default function Layout({
 	const handleDelete = useCallback(async (ws: WorkspaceMeta) => {
 		const name = workspaceDisplayName(ws);
 		const stale = ws.dir_exists === false;
+
+		let deleteManagedDir = false;
+		if (ws.managed_space && !stale && isTauri()) {
+			try {
+				const summary = await inspectManagedSpaceFiles(ws.cwd);
+				if (summary.isManagedSpace && summary.exists && summary.fileCount > 0) {
+					setDeletingManagedSpace({ workspace: ws, summary });
+					return;
+				}
+				deleteManagedDir = summary.isManagedSpace && summary.exists;
+			} catch (e) {
+				console.error("[workspace] inspect managed space failed:", e);
+			}
+		}
+
 		const ok = await confirmDialog({
 			title: t("common.delete"),
 			message: stale
 				? t("layout.deleteStaleWorkspaceConfirm", { name, cwd: ws.cwd })
-				: t("layout.deleteWorkspaceConfirm", { name }),
+				: deleteManagedDir
+					? t("layout.deleteEmptyManagedSpaceConfirm", { name })
+					: t("layout.deleteWorkspaceConfirm", { name }),
 			confirmLabel: t("common.delete"),
 			danger: true,
 		});
 		if (!ok) return;
 		try {
 			onDeleteWorkspace?.(ws.workspace_id, "before");
-			await deleteWorkspace(ws.workspace_id);
+			await deleteWorkspace(ws.workspace_id, { deleteManagedDir });
 			clearComposerDraft(ws.cwd);
 			onDeleteWorkspace?.(ws.workspace_id);
 		} catch (e) {
@@ -340,32 +375,49 @@ export default function Layout({
 
 	/** Menu entries for a workspace row — rendered by the shared MoreMenu
 	 *  (viewport clamping, Escape and outside-click dismissal built in). */
-	const workspaceMenuItems = useCallback((ws: WorkspaceMeta, isPinned: boolean): ContextMenuItem[] => [
-		{
-			icon: Pin,
-			label: isPinned ? t("layout.unpin") : t("layout.pinToTop"),
-			onClick: () => togglePin(ws),
-		},
-		...(onRenameWorkspace ? [{
-			icon: Pencil,
-			label: t("layout.rename"),
-			onClick: () => startRename(ws),
-		}] : []),
-		{
-			icon: FolderOpen,
-			label: t("layout.revealInFiles"),
+	const workspaceMenuItems = useCallback((ws: WorkspaceMeta, isPinned: boolean): ContextMenuItem[] => {
+		const isLinkedWorktree = Boolean(ws.is_worktree || ws.worktree);
+		const repoRoot = ws.git_repo_root || ws.worktree?.repo_root || ws.cwd;
+		return [
+			{
+				icon: Pin,
+				label: isPinned ? t("layout.unpin") : t("layout.pinToTop"),
+				onClick: () => togglePin(ws),
+			},
+			...(onNewWorktree && isTauri() && ws.kind !== "remote" && ws.is_git_repo && ws.dir_exists !== false
+				? [{
+					icon: GitFork,
+					label: t("layout.newWorktree"),
+					onClick: () => onNewWorktree(repoRoot),
+				}]
+				: []),
+			...(onRenameWorkspace ? [{
+				icon: Pencil,
+				label: t("layout.rename"),
+				onClick: () => startRename(ws),
+			}] : []),
+			{
+				icon: FolderOpen,
+				label: t("layout.revealInFiles"),
 				disabled: ws.kind === "remote",
 				hint: ws.kind === "remote" ? t("layout.remoteRevealUnavailable") : undefined,
-			onClick: () => void revealWorkspace(ws.cwd),
-		},
-		{ divider: true },
-		{
-			icon: Trash2,
-			label: t("common.delete"),
-			danger: true,
-			onClick: () => void handleDelete(ws),
-		},
-	], [t, togglePin, onRenameWorkspace, startRename, handleDelete]);
+				onClick: () => void revealWorkspace(ws.cwd),
+			},
+			{ divider: true },
+			{
+				icon: Trash2,
+				label: isLinkedWorktree && ws.dir_exists !== false ? t("layout.removeWorktree") : t("common.delete"),
+				danger: true,
+				onClick: () => {
+					if (isLinkedWorktree && isTauri() && ws.dir_exists !== false) {
+						setRemovingWorktree(ws);
+					} else {
+						void handleDelete(ws);
+					}
+				},
+			},
+		];
+	}, [t, togglePin, onNewWorktree, onRenameWorkspace, startRename, handleDelete]);
 
 	const sortedWorkspaces = useMemo(
 		() =>
@@ -399,14 +451,224 @@ export default function Layout({
 		if (!q) return sortedWorkspaces;
 		return sortedWorkspaces.filter((ws) => {
 			const name = workspaceDisplayName(ws).toLowerCase();
+			const branch = (ws.git_branch ?? ws.worktree?.branch ?? "").toLowerCase();
 			const path = (
 				ws.kind === "remote" && ws.remote
 					? `${ws.remote.ssh_target}:${ws.remote.remote_path}`
 					: ws.cwd
 			).toLowerCase();
-			return name.includes(q) || path.includes(q);
+			return name.includes(q) || branch.includes(q) || path.includes(q);
 		});
 	}, [sortedWorkspaces, searchQuery]);
+
+	// Group linked worktrees directly beneath their parent repository row
+	// whenever both share the same `git_repo_id` (or `worktree.repo_id`).
+	const workspaceTree = useMemo(() => {
+		const mainByRepoId = new Map<string, WorkspaceMeta>();
+		for (const ws of filteredWorkspaces) {
+			const repoId = ws.git_repo_id || ws.worktree?.repo_id;
+			if (!repoId) continue;
+			const isLinked = Boolean(ws.is_worktree || ws.worktree);
+			if (!isLinked) {
+				mainByRepoId.set(repoId, ws);
+			}
+		}
+		const childrenByParentId = new Map<string, WorkspaceMeta[]>();
+		const attachedChildIds = new Set<string>();
+		for (const ws of filteredWorkspaces) {
+			const repoId = ws.git_repo_id || ws.worktree?.repo_id;
+			const isLinked = Boolean(ws.is_worktree || ws.worktree);
+			if (!repoId || !isLinked) continue;
+			const parent = mainByRepoId.get(repoId);
+			if (parent && parent.workspace_id !== ws.workspace_id) {
+				const list = childrenByParentId.get(parent.workspace_id) ?? [];
+				list.push(ws);
+				childrenByParentId.set(parent.workspace_id, list);
+				attachedChildIds.add(ws.workspace_id);
+			}
+		}
+		return filteredWorkspaces
+			.filter((ws) => !attachedChildIds.has(ws.workspace_id))
+			.map((ws) => ({
+				ws,
+				children: childrenByParentId.get(ws.workspace_id) ?? [],
+			}))
+			.sort((a, b) => {
+				const aPinned = pinned.has(a.ws.workspace_id) || a.children.some((c) => pinned.has(c.workspace_id));
+				const bPinned = pinned.has(b.ws.workspace_id) || b.children.some((c) => pinned.has(c.workspace_id));
+				if (aPinned !== bPinned) return aPinned ? -1 : 1;
+				const aRecent = Math.max(a.ws.last_accessed_at, ...a.children.map((c) => c.last_accessed_at));
+				const bRecent = Math.max(b.ws.last_accessed_at, ...b.children.map((c) => c.last_accessed_at));
+				return bRecent - aRecent;
+			});
+	}, [filteredWorkspaces, pinned]);
+
+	const renderWorkspaceRow = (ws: WorkspaceMeta, options?: { isChild?: boolean; childCount?: number; repoCollapsed?: boolean; onToggleChildren?: () => void }) => {
+		const isChild = options?.isChild === true;
+		const childCount = options?.childCount ?? 0;
+		const isActive = samePath(highlightedWorkspace, ws.cwd);
+		const isPinned = pinned.has(ws.workspace_id);
+		const isMenuOpen = menuOpenId === ws.workspace_id;
+		const isRenaming = renamingId === ws.workspace_id;
+		const isLinkedWorktree = Boolean(ws.is_worktree || ws.worktree);
+		const branchName = ws.git_branch || ws.worktree?.branch;
+		const isWorkspaceStreaming =
+			online && (isActive ? Boolean(state?.isStreaming) : setHasPath(streamingCwds, ws.cwd));
+		const displayLabel = isChild
+			? (ws.display_name?.trim() || branchName || basename(ws.cwd))
+			: workspaceDisplayName(ws);
+		const repoRoot = ws.git_repo_root || ws.worktree?.repo_root || ws.cwd;
+
+		return (
+			<div key={ws.workspace_id} className="group relative">
+				<div
+					onClick={() => {
+						if (isRenaming) return;
+						if (ws.dir_exists === false) {
+							void handleDelete(ws);
+							return;
+						}
+						onSelectWorkspace?.(ws.cwd);
+					}}
+					className={cn(
+						"flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors",
+						isChild ? "py-1" : "px-2.5",
+						isActive
+							? "bg-surface-2"
+							: "hover:bg-surface-2/60",
+						ws.dir_exists === false && "opacity-60",
+					)}
+					title={ws.dir_exists === false ? t("layout.staleWorkspaceTitle", { cwd: ws.cwd }) : workspaceTitle(ws)}
+				>
+					{childCount > 0 && options?.onToggleChildren && (
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								options.onToggleChildren?.();
+							}}
+							className="-ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+							title={t("layout.toggleWorktrees")}
+							aria-label={t("layout.toggleWorktrees")}
+						>
+							{options.repoCollapsed ? (
+								<ChevronRight className="h-3 w-3" />
+							) : (
+								<ChevronDown className="h-3 w-3" />
+							)}
+						</button>
+					)}
+					<div className="min-w-0 flex-1">
+						{isRenaming ? (
+							<input
+								ref={renameInputRef}
+								type="text"
+								value={renameDraft}
+								placeholder={
+									ws.kind === "remote" && ws.remote
+										? basename(ws.remote.remote_path) || t("layout.renamePlaceholder")
+										: basename(ws.cwd) || t("layout.renamePlaceholder")
+								}
+								onClick={(event) => event.stopPropagation()}
+								onChange={(event) => setRenameDraft(event.target.value)}
+								onBlur={() => void commitRename(ws)}
+								onKeyDown={(event) => {
+									if (event.key === "Enter") {
+										event.preventDefault();
+										event.currentTarget.blur();
+									} else if (event.key === "Escape") {
+										event.preventDefault();
+										renameCancelledRef.current = true;
+										setRenamingId(null);
+									}
+								}}
+								className="w-full rounded border border-accent bg-surface px-1.5 py-0.5 text-[13px] text-fg focus:outline-none"
+							/>
+						) : (
+							<div
+								onDoubleClick={(event) => {
+									if (!onRenameWorkspace) return;
+									event.stopPropagation();
+									startRename(ws);
+								}}
+								className="flex min-w-0 items-center gap-1.5"
+							>
+								{isPinned && (
+									<Pin className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted")} />
+								)}
+								{ws.kind === "remote" && (
+									<Server className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted")} />
+								)}
+								{isChild ? (
+									<GitBranch className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted/80")} />
+								) : isLinkedWorktree ? (
+									<GitFork className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted/80")} />
+								) : null}
+								<span
+									className={cn(
+										"truncate",
+										isChild ? "font-mono text-[12px]" : "text-[13px]",
+										isActive ? "font-medium text-fg" : "text-fg/90",
+									)}
+								>
+									{displayLabel}
+								</span>
+								{!isChild && isLinkedWorktree && (
+									<span className="shrink-0 rounded bg-surface-2 px-1 py-0.5 text-[9px] font-medium leading-none text-muted">
+										{t("layout.worktreeBadge")}
+									</span>
+								)}
+								{ws.dir_exists === false && (
+									<span className="shrink-0 rounded bg-warning/10 px-1 py-0.5 text-[10px] font-medium leading-none text-warning">
+										{t("layout.staleWorkspaceBadge")}
+									</span>
+								)}
+							</div>
+						)}
+						{!isChild && (
+							<div className="truncate text-[11px] text-muted">
+								{isLinkedWorktree && branchName
+									? `${branchName} · ${timeAgo(ws.last_accessed_at, t)}`
+									: workspaceSubtitle(
+										ws,
+										t,
+										!ws.managed_space && duplicateWorkspaceNames.has(workspaceDisplayName(ws).trim().toLowerCase()),
+									)}
+							</div>
+						)}
+					</div>
+					{isWorkspaceStreaming && (
+						<span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent animate-pulse motion-reduce:animate-none" />
+					)}
+					{!isChild && onNewWorktree && isTauri() && ws.kind !== "remote" && ws.is_git_repo && ws.dir_exists !== false && (
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								onNewWorktree(repoRoot);
+							}}
+							title={t("layout.newWorktree")}
+							aria-label={t("layout.newWorktree")}
+							className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted opacity-0 transition-opacity hover:bg-surface-2 hover:text-fg group-hover:opacity-100"
+						>
+							<Plus className="h-3 w-3" />
+						</button>
+					)}
+					<MoreMenu
+						title={t("layout.moreActions")}
+						icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+						triggerClassName={cn(
+							"flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-opacity hover:bg-surface-2 hover:text-fg group-hover:opacity-100",
+							isMenuOpen ? "opacity-100" : "opacity-0",
+						)}
+						open={isMenuOpen}
+						onOpenChange={(open) => setMenuOpenId(open ? ws.workspace_id : null)}
+						items={workspaceMenuItems(ws, isPinned)}
+					/>
+				</div>
+			</div>
+		);
+	};
 
 	return (
 		<div className="relative flex h-full bg-bg">
@@ -578,118 +840,23 @@ export default function Layout({
 						</div>
 					)}
 
-					{filteredWorkspaces.length > 0 ? (
+					{workspaceTree.length > 0 ? (
 						<div className="space-y-0.5">
-							{filteredWorkspaces.map((ws) => {
-								const isActive = samePath(highlightedWorkspace, ws.cwd);
-								const isPinned = pinned.has(ws.workspace_id);
-								const isMenuOpen = menuOpenId === ws.workspace_id;
-								const isRenaming = renamingId === ws.workspace_id;
-								const isWorkspaceStreaming =
-									online && (isActive ? Boolean(state?.isStreaming) : setHasPath(streamingCwds, ws.cwd));
+							{workspaceTree.map(({ ws, children }) => {
+								const repoKey = ws.git_repo_id || ws.workspace_id;
+								const isRepoCollapsed = collapsedRepos.has(repoKey);
 								return (
-									<div key={ws.workspace_id} className="group relative">
-										<div
-											onClick={() => {
-												if (isRenaming) return;
-												// Stale entry (project directory removed externally):
-												// switching would only produce init_sidecar's
-												// "Directory does not exist" error — offer removal
-												// instead of a doomed switch.
-												if (ws.dir_exists === false) {
-													void handleDelete(ws);
-													return;
-												}
-												onSelectWorkspace?.(ws.cwd);
-											}}
-											className={cn(
-												"flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors",
-												isActive
-													? "bg-surface-2"
-													: "hover:bg-surface-2/60",
-												ws.dir_exists === false && "opacity-60",
-											)}
-											title={ws.dir_exists === false ? t("layout.staleWorkspaceTitle", { cwd: ws.cwd }) : workspaceTitle(ws)}
-										>
-											<div className="min-w-0 flex-1">
-												{isRenaming ? (
-													<input
-														ref={renameInputRef}
-														type="text"
-														value={renameDraft}
-														placeholder={
-															ws.kind === "remote" && ws.remote
-																? basename(ws.remote.remote_path) || t("layout.renamePlaceholder")
-																: basename(ws.cwd) || t("layout.renamePlaceholder")
-														}
-														onClick={(event) => event.stopPropagation()}
-														onChange={(event) => setRenameDraft(event.target.value)}
-														onBlur={() => void commitRename(ws)}
-														onKeyDown={(event) => {
-															if (event.key === "Enter") {
-																event.preventDefault();
-																event.currentTarget.blur();
-															} else if (event.key === "Escape") {
-																event.preventDefault();
-																renameCancelledRef.current = true;
-																setRenamingId(null);
-															}
-														}}
-														className="w-full rounded border border-accent bg-surface px-1.5 py-0.5 text-[13px] text-fg focus:outline-none"
-													/>
-												) : (
-													<div
-														onDoubleClick={(event) => {
-															if (!onRenameWorkspace) return;
-															event.stopPropagation();
-															startRename(ws);
-														}}
-														className="flex min-w-0 items-center gap-1.5"
-													>
-														{isPinned && (
-															<Pin className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted")} />
-														)}
-														{ws.kind === "remote" && (
-															<Server className={cn("h-3 w-3 shrink-0", isActive ? "text-accent" : "text-muted")} />
-														)}
-														<span
-															className={cn(
-																"truncate text-[13px]",
-																isActive ? "font-medium text-fg" : "text-fg/90",
-															)}
-														>
-															{workspaceDisplayName(ws)}
-														</span>
-														{ws.dir_exists === false && (
-															<span className="shrink-0 rounded bg-warning/10 px-1 py-0.5 text-[10px] font-medium leading-none text-warning">
-																{t("layout.staleWorkspaceBadge")}
-															</span>
-														)}
-													</div>
-												)}
-												<div className="truncate text-[11px] text-muted">
-													{workspaceSubtitle(
-														ws,
-														t,
-														duplicateWorkspaceNames.has(workspaceDisplayName(ws).trim().toLowerCase()),
-													)}
-												</div>
+									<div key={ws.workspace_id}>
+										{renderWorkspaceRow(ws, {
+											childCount: children.length,
+											repoCollapsed: isRepoCollapsed,
+											onToggleChildren: children.length > 0 ? () => toggleRepoCollapsed(repoKey) : undefined,
+										})}
+										{children.length > 0 && !isRepoCollapsed && (
+											<div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-border/70 pl-2">
+												{children.map((child) => renderWorkspaceRow(child, { isChild: true }))}
 											</div>
-											{isWorkspaceStreaming && (
-												<span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent animate-pulse motion-reduce:animate-none" />
-											)}
-											<MoreMenu
-												title={t("layout.moreActions")}
-												icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-												triggerClassName={cn(
-													"ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted transition-opacity hover:bg-surface-2 hover:text-fg group-hover:opacity-100",
-													isMenuOpen ? "opacity-100" : "opacity-0",
-												)}
-												open={isMenuOpen}
-												onOpenChange={(open) => setMenuOpenId(open ? ws.workspace_id : null)}
-												items={workspaceMenuItems(ws, isPinned)}
-											/>
-										</div>
+										)}
 									</div>
 								);
 							})}
@@ -800,6 +967,26 @@ export default function Layout({
 				)}
 				</div>
 			</main>
+			<RemoveWorktreeDialog
+				workspace={removingWorktree}
+				onClose={() => setRemovingWorktree(null)}
+				onRemoved={(removed) => {
+					clearComposerDraft(removed.cwd);
+					onDeleteWorkspace?.(removed.workspace_id, "after");
+				}}
+			/>
+			<DeleteManagedSpaceDialog
+				target={deletingManagedSpace}
+				onClose={() => setDeletingManagedSpace(null)}
+				onDeleted={(removed, phase) => {
+					if (phase === "after") {
+						clearComposerDraft(removed.cwd);
+						onDeleteWorkspace?.(removed.workspace_id, "after");
+					} else if (phase) {
+						onDeleteWorkspace?.(removed.workspace_id, phase);
+					}
+				}}
+			/>
 		</div>
 	);
 }

@@ -86,6 +86,11 @@ describe("describeToolCall", () => {
 		expect(badTell.category).toBe("tell");
 		expect(badTell.verbKey).toBe("tell");
 		expect(badTell.subject).toBe("unknown");
+
+		const wtCreate = describeToolCall(cliTool("w1", "_worktree create feat/auth --from main"));
+		expect(wtCreate.category).toBe("session");
+		expect(wtCreate.verbKey).toBe("worktreeCreate");
+		expect(wtCreate.subject).toBe("feat/auth --from main");
 	});
 });
 
@@ -160,6 +165,20 @@ describe("buildConversationBlocks", () => {
 		const blocks = buildConversationBlocks(items, [interaction], true);
 		expect(blocks.map((b) => b.kind)).toEqual(["activity", "interaction", "item", "activity"]);
 		expect(blocks[2].kind === "item" && blocks[2].item.id).toBe("t3");
+	});
+
+	it("promotes _tell send to standalone delegation blocks while keeping _tell list/status in activity groups", () => {
+		const items: TimelineItem[] = [
+			cliTool("t1", "_tell list"),
+			cliTool("t2", '_tell send --to web --message "run tests"'),
+			cliTool("t3", "_tell status"),
+		];
+		const blocks = buildConversationBlocks(items, [], false);
+		expect(blocks.map((b) => b.kind)).toEqual(["activity", "delegation", "activity"]);
+		if (blocks[1].kind === "delegation") {
+			expect(blocks[1].item.id).toBe("t2");
+			expect(blocks[1].tellInfo).toEqual({ action: "send", to: "web" });
+		}
 	});
 });
 

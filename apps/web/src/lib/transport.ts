@@ -469,14 +469,26 @@ export async function stopMainAgent(): Promise<MainAgentStatus | null> {
 	return await core.invoke<MainAgentStatus>("stop_main_agent");
 }
 
-export type GatewayTellStateName = "delivering" | "delivered" | "queued" | "failed" | "replied" | "reply_timeout";
+export type GatewayTellStateName =
+	| "delivering"
+	| "delivered"
+	| "queued"
+	| "failed"
+	| "replied"
+	| "reply_timeout"
+	| "cancelled";
 
 export interface GatewayTell {
 	messageId: string;
 	from?: string;
+	fromDisplayName?: string;
 	to: string;
+	toDisplayName?: string;
 	preview: string;
 	state: GatewayTellStateName;
+	replyMessageId?: string;
+	replyPreview?: string;
+	durationMs?: number;
 	error?: string;
 	createdAt: number;
 	updatedAt: number;
@@ -486,6 +498,13 @@ export async function listGatewayTells(): Promise<GatewayTell[]> {
 	if (!isTauri()) return [];
 	const core = await import("@tauri-apps/api/core");
 	return (await core.invoke<GatewayTell[]>("list_gateway_tells")) ?? [];
+}
+
+export async function cancelGatewayTell(messageId: string): Promise<GatewayTell | null> {
+	if (!isTauri()) return null;
+	const core = await import("@tauri-apps/api/core");
+	const res = await core.invoke<GatewayTell | null>("cancel_gateway_tell", { messageId });
+	return res ?? null;
 }
 
 export async function getSessionState(timeoutMs = 5000): Promise<RpcSessionState | null> {
@@ -517,6 +536,8 @@ export interface WorkspaceDirInspection {
 	readable: boolean;
 	writable: boolean;
 	isGitRepo: boolean;
+	isWorktree?: boolean;
+	mainWorktreePath?: string | null;
 	gitBranch?: string | null;
 	hasAgentsMd: boolean;
 	hasReadme: boolean;
@@ -553,6 +574,38 @@ export async function createLocalWorkspaceDir(input: CreateLocalWorkspaceDirInpu
 		initGit: input.initGit,
 		createAgentsMd: input.createAgentsMd,
 	});
+}
+
+export interface CreateManagedSpaceResult {
+	path: string;
+	workspaceId: string;
+	displayName?: string | null;
+	managedSpace: boolean;
+}
+
+export async function createManagedSpace(displayName?: string | null): Promise<CreateManagedSpaceResult> {
+	if (!isTauri()) {
+		throw new Error("Creating built-in workspaces is only available in the desktop app");
+	}
+	const core = await import("@tauri-apps/api/core");
+	return await core.invoke<CreateManagedSpaceResult>("create_managed_space", {
+		displayName: displayName?.trim() || null,
+	});
+}
+
+export interface ManagedSpaceFileSummary {
+	isManagedSpace: boolean;
+	exists: boolean;
+	fileCount: number;
+	truncated: boolean;
+}
+
+export async function inspectManagedSpaceFiles(cwd: string): Promise<ManagedSpaceFileSummary> {
+	if (!isTauri()) {
+		return { isManagedSpace: false, exists: false, fileCount: 0, truncated: false };
+	}
+	const core = await import("@tauri-apps/api/core");
+	return await core.invoke<ManagedSpaceFileSummary>("inspect_managed_space_files", { cwd });
 }
 
 export async function setWorkspaceDisplayName(cwd: string, displayName: string | null): Promise<void> {
@@ -1309,10 +1362,16 @@ export async function installPluginPackage(
 
 // --- Delete workspace (Tauri only) ---
 
-export async function deleteWorkspace(workspaceId: string): Promise<void> {
+export async function deleteWorkspace(
+	workspaceId: string,
+	options?: { deleteManagedDir?: boolean },
+): Promise<void> {
 	if (!isTauri()) return;
 	const core = await import("@tauri-apps/api/core");
-	await core.invoke("delete_workspace", { workspaceId });
+	await core.invoke("delete_workspace", {
+		workspaceId,
+		deleteManagedDir: options?.deleteManagedDir ?? false,
+	});
 }
 
 // --- Reveal workspace in file manager (Tauri only) ---
@@ -1449,6 +1508,103 @@ export async function gitBranches(cwd: string): Promise<GitBranchEntry[]> {
 	if (!isTauri()) return [];
 	const core = await import("@tauri-apps/api/core");
 	return core.invoke<GitBranchEntry[]>("git_branches", { cwd });
+}
+
+export interface GitWorktreeItem {
+	path: string;
+	head: string;
+	branch?: string | null;
+	detached: boolean;
+	bare: boolean;
+	prunable?: boolean;
+	exists?: boolean;
+	isMain: boolean;
+	managed: boolean;
+	dirtyCount: number;
+	ahead: number;
+	behind: number;
+	inSidebar: boolean;
+}
+
+export interface GitWorktreeStatus {
+	path: string;
+	repoRoot: string;
+	repoId: string;
+	isMain: boolean;
+	managed: boolean;
+	branch?: string | null;
+	baseRef?: string | null;
+	dirtyCount: number;
+	staged: number;
+	unstaged: number;
+	untracked: number;
+	aheadOfBase: number;
+	unpushedCount: number;
+	mergedIntoBase: boolean | null;
+	safeToRemove: boolean;
+	reasons: string[];
+}
+
+export interface CreateWorktreeRequest {
+	repoCwd: string;
+	branch?: string;
+	baseRef?: string;
+	slug?: string;
+	targetDir?: string;
+	displayName?: string;
+	runSetup?: boolean;
+}
+
+export interface CreateWorktreeResponse {
+	path: string;
+	workspaceId: string;
+	repoRoot: string;
+	repoId: string;
+	branch: string;
+	baseRef: string;
+	managed: boolean;
+	copiedFiles: string[];
+	setupRan: boolean;
+	setupOk: boolean;
+	setupOutput?: string | null;
+}
+
+export interface RemoveWorktreeRequest {
+	worktreeCwd: string;
+	baseRef?: string | null;
+	deleteBranch?: boolean;
+	force?: boolean;
+	removeFiles?: boolean;
+}
+
+export interface RemoveWorktreeResponse {
+	path: string;
+	repoRoot: string;
+	branch?: string | null;
+	branchDeleted: boolean;
+	worktreeRemoved: boolean;
+	workspaceDataRemoved: boolean;
+}
+
+export async function gitWorktreeList(cwd: string): Promise<GitWorktreeItem[]> {
+	if (!isTauri()) return [];
+	const core = await import("@tauri-apps/api/core");
+	return core.invoke<GitWorktreeItem[]>("git_worktree_list", { cwd });
+}
+
+export async function gitWorktreeStatus(cwd: string, baseRef?: string): Promise<GitWorktreeStatus> {
+	const core = await import("@tauri-apps/api/core");
+	return core.invoke<GitWorktreeStatus>("git_worktree_status", { cwd, baseRef: baseRef ?? null });
+}
+
+export async function gitWorktreeCreate(request: CreateWorktreeRequest): Promise<CreateWorktreeResponse> {
+	const core = await import("@tauri-apps/api/core");
+	return core.invoke<CreateWorktreeResponse>("git_worktree_create", { request });
+}
+
+export async function gitWorktreeRemove(request: RemoveWorktreeRequest): Promise<RemoveWorktreeResponse> {
+	const core = await import("@tauri-apps/api/core");
+	return core.invoke<RemoveWorktreeResponse>("git_worktree_remove", { request });
 }
 
 
