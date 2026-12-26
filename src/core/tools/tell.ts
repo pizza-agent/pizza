@@ -96,7 +96,15 @@ function textResult(text: string): { content: Array<{ type: "text"; text: string
  *  stale entries (project directory gone) are flagged so the agent doesn't
  *  waste a turn delegating to a workspace that cannot spawn. */
 function formatWorkspaceList(
-	workspaces: Array<{ cwd: string; workspace_id: string; last_accessed_at: number; has_event_db: boolean; dir_exists: boolean }>,
+	workspaces: Array<{
+		cwd: string;
+		workspace_id: string;
+		last_accessed_at: number;
+		display_name?: string;
+		worktree?: { branch?: string; repo_root?: string; managed?: boolean };
+		has_event_db: boolean;
+		dir_exists: boolean;
+	}>,
 ): string {
 	if (workspaces.length === 0) {
 		return (
@@ -104,15 +112,26 @@ function formatWorkspaceList(
 			"directory — it will be registered after the first tell."
 		);
 	}
+	const baseNameCounts = new Map<string, number>();
+	for (const ws of workspaces) {
+		if (!ws.dir_exists) continue;
+		const base = (ws.cwd.replace(/\/+$/, "").split("/").pop() ?? ws.cwd).toLowerCase();
+		baseNameCounts.set(base, (baseNameCounts.get(base) ?? 0) + 1);
+	}
 	const lines = workspaces.map((ws, index) => {
 		const last = ws.last_accessed_at > 0 ? new Date(ws.last_accessed_at).toISOString().slice(0, 16).replace("T", " ") : "unknown";
-		const name = ws.cwd.replace(/\/+$/, "").split("/").pop() ?? ws.cwd;
+		const base = ws.cwd.replace(/\/+$/, "").split("/").pop() ?? ws.cwd;
+		const label = ws.display_name ? `${ws.display_name} (${base})` : base;
+		const wtBranch = ws.worktree?.branch ? `  [worktree:${ws.worktree.branch}]` : "";
 		const stale = ws.dir_exists ? "" : "  [STALE: directory missing — do not tell]";
+		const dup = ws.dir_exists && !ws.display_name && (baseNameCounts.get(base.toLowerCase()) ?? 0) > 1
+			? "  [duplicate name — use cwd or workspace_id]"
+			: "";
 		const empty = ws.dir_exists && !ws.has_event_db ? "  [no history]" : "";
-		return `${index + 1}. ${name}  ${ws.cwd}${stale}${empty}  (last active ${last})`;
+		return `${index + 1}. ${label}  ${ws.cwd}  [${ws.workspace_id}]${wtBranch}${stale}${dup}${empty}  (last active ${last})`;
 	});
 	return (
-		`Known workspace agents (${workspaces.length}) — use the name or cwd as the \`to\` argument for _tell send:\n` +
+		`Known workspace agents (${workspaces.length}) — use a unique name, display_name, workspace_id, or cwd as the \`to\` argument for _tell send:\n` +
 		lines.join("\n")
 	);
 }
@@ -143,7 +162,7 @@ export function createTellToolDefinition(
 			"Use `list` to discover target workspaces, then `send` with `--to` (a workspace name or path) and `--message`.",
 		promptSnippet: "_tell: send a message to another workspace's agent via the gateway and get its reply (conversational, reuses the agent)",
 		promptGuidelines: [
-			"Use `_tell` to delegate work to another workspace's agent (run `_tell list` first if unsure of targets; prefer `_tell` over reading another project inline). `_tell send` is asynchronous: it returns a delivery ack immediately and the gateway auto-relays the reply as a `<message from=\"agent:<id>\">` turn — do not resend; check `_tell status` to inspect in-flight delegations.",
+			"Use `_tell` to delegate work to another workspace's agent (run `_tell list` first if unsure of targets; prefer `_tell` over reading another project inline). `_tell send` is asynchronous: it returns a delivery ack immediately and the gateway auto-relays the reply as a `<message from=\"agent:<id>\" inReplyTo=\"<messageId>\">` turn — do not resend; check `_tell status` to inspect in-flight delegations.",
 			"When you receive a `<message from=\"agent:<id>\" relay=\"auto\">` block, answer normally and the gateway relays your final response automatically; without `relay=\"auto\"`, reply via `_tell send --to <id> ...`.",
 		],
 		parameters: tellSchema,
@@ -176,12 +195,13 @@ export function createTellToolDefinition(
 					const lines = tells.map((t) => {
 						const age = Math.max(0, Math.round((Date.now() - t.updatedAt) / 1000));
 						const own = mine && t.from === mine ? " (yours)" : "";
-						const name = t.to.replace(/\/+$/, "").split("/").pop() ?? t.to;
+						const name = t.toDisplayName || (t.to.replace(/\/+$/, "").split("/").pop() ?? t.to);
 						const err = t.error ? ` — ${t.error}` : "";
-						return `${t.state.padEnd(13)} ${t.messageId}  → ${name}${own}  ${age}s ago  ${t.preview.replace(/\s+/g, " ").slice(0, 60)}${err}`;
+						const replySnippet = t.replyPreview ? ` ↳ ${t.replyPreview.replace(/\s+/g, " ").slice(0, 60)}` : "";
+						return `${t.state.padEnd(13)} ${t.messageId}  → ${name}${own}  ${age}s ago  ${t.preview.replace(/\s+/g, " ").slice(0, 60)}${err}${replySnippet}`;
 					});
 					return textResult(
-						`Delegation ledger (${tells.length}, newest first). States: delivering/delivered = in flight, queued = behind another turn, replied = answer relayed back, failed/reply_timeout = no answer came.\n` +
+						`Delegation ledger (${tells.length}, newest first). States: delivering/delivered = in flight, queued = waiting behind another turn, replied = answer relayed back, cancelled = aborted by user, failed/reply_timeout = no answer came.\n` +
 							lines.join("\n"),
 					);
 				} finally {

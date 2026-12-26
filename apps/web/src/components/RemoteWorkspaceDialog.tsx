@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, ArrowUp, CheckCircle2, Eye, EyeOff, Folder, FolderSearch, Home, Loader2, Server, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, CheckCircle2, Eye, EyeOff, Folder, FolderSearch, HelpCircle, Home, Loader2, Server, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
 	addRemoteWorkspace,
@@ -16,6 +16,7 @@ import {
 } from "@/lib/transport";
 import type { WorkspaceMeta } from "@/lib/types";
 import { Button, ErrorBanner, Field, Modal } from "@/components/ui";
+import { Tooltip } from "@/components/Tooltip";
 import { pathBasename } from "@/lib/utils";
 
 type RemoteStep = "connection" | "directory";
@@ -26,6 +27,12 @@ export interface RemoteWorkspaceFormProps {
 	onCreated: (workspace: WorkspaceMeta) => Promise<void> | void;
 	onBack?: () => void;
 	onBusyChange?: (busy: boolean) => void;
+	/** Optional externally managed workspace name (shared across tabs). */
+	externalLabel?: string;
+	/** Hide the internal workspace-name field when rendered above the tabs. */
+	hideLabelField?: boolean;
+	/** Reports the inferred default workspace name (from remote path/host) to a shared name field. */
+	onDefaultLabelChange?: (name: string) => void;
 }
 
 export function RemoteWorkspaceForm({
@@ -34,6 +41,9 @@ export function RemoteWorkspaceForm({
 	onCreated,
 	onBack,
 	onBusyChange,
+	externalLabel,
+	hideLabelField = false,
+	onDefaultLabelChange,
 }: RemoteWorkspaceFormProps) {
 	const { t } = useTranslation();
 	const [step, setStep] = useState<RemoteStep>("connection");
@@ -171,7 +181,7 @@ export function RemoteWorkspaceForm({
 
 	async function connect(): Promise<void> {
 		if (connecting) return;
-		const trimmedLabel = label.trim();
+		const trimmedLabel = (hideLabelField ? externalLabel ?? "" : label).trim();
 		const target = buildSshTarget();
 		const trimmedPath = remotePath.trim();
 		if (!target) {
@@ -221,6 +231,10 @@ export function RemoteWorkspaceForm({
 		? t("createWorkspace.workspaceNameDefault", { name: defaultRemoteName })
 		: t("createWorkspace.workspaceNameFolderFallback");
 
+	useEffect(() => {
+		onDefaultLabelChange?.(defaultRemoteName);
+	}, [defaultRemoteName, onDefaultLabelChange]);
+
 	return (
 		<div>
 			<div className="max-h-[54vh] space-y-3 overflow-y-auto pb-1 pr-1">
@@ -258,21 +272,18 @@ export function RemoteWorkspaceForm({
 
 				{step === "connection" ? (
 					<>
-						<div className="flex items-start gap-3 rounded-lg border border-border bg-surface-2/50 px-3 py-2.5">
-							<Server className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-							<div className="space-y-1">
-								<p className="text-xs leading-relaxed text-muted">
-									{t("remoteWorkspace.description")}
-								</p>
-								<details className="text-[11px] text-muted">
-									<summary className="cursor-pointer select-none font-medium text-fg/80 hover:text-fg">
-										{t("remoteWorkspace.requirementsSummary")}
-									</summary>
-									<p className="mt-1 leading-relaxed text-muted">
-										{t("remoteWorkspace.installPrerequisite")}
-									</p>
-								</details>
-							</div>
+						<div className="flex items-center gap-2 rounded-lg border border-border/80 bg-surface-2/40 px-2.5 py-2 text-xs text-muted">
+							<Server className="h-3.5 w-3.5 shrink-0 text-accent" />
+							<span className="min-w-0 flex-1 truncate">{t("remoteWorkspace.description")}</span>
+							<Tooltip label={t("remoteWorkspace.installPrerequisite")} align="end">
+								<button
+									type="button"
+									aria-label={t("remoteWorkspace.requirementsSummary")}
+									className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-fg focus:outline-none"
+								>
+									<HelpCircle className="h-3.5 w-3.5" />
+								</button>
+							</Tooltip>
 						</div>
 
 						<div className="grid grid-cols-[minmax(0,1fr)_92px_66px] gap-2">
@@ -482,43 +493,45 @@ export function RemoteWorkspaceForm({
 							/>
 						</Field>
 
-						<div className="space-y-1.5">
-							<div className="flex items-center justify-between gap-2">
-								<label htmlFor="ws-remote-name" className="text-xs font-medium text-muted">
-									{t("createWorkspace.workspaceNameLabel")}
-								</label>
-								<span className="text-[11px] leading-4 text-muted">
-									{t("createWorkspace.optional")}
-								</span>
+						{!hideLabelField && (
+							<div className="space-y-1.5">
+								<div className="flex items-center justify-between gap-2">
+									<label htmlFor="ws-remote-name" className="text-xs font-medium text-muted">
+										{t("createWorkspace.workspaceNameLabel")}
+									</label>
+									<span className="text-[11px] leading-4 text-muted">
+										{t("createWorkspace.optional")}
+									</span>
+								</div>
+								<div className="relative">
+									<input
+										id="ws-remote-name"
+										type="text"
+										value={label}
+										onChange={(event) => setLabel(event.target.value)}
+										onKeyDown={(event) => {
+											if (event.key === "Enter" && !connecting && !browsing && remotePath.trim()) {
+												event.preventDefault();
+												void connect();
+											}
+										}}
+										placeholder={remoteNamePlaceholder}
+										className={`h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none ${label ? "pr-8" : ""}`}
+									/>
+									{label && !connecting && (
+										<button
+											type="button"
+											onClick={() => setLabel("")}
+											title={t("createWorkspace.resetWorkspaceName")}
+											aria-label={t("createWorkspace.resetWorkspaceName")}
+											className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+										>
+											<X className="h-3.5 w-3.5" />
+										</button>
+									)}
+								</div>
 							</div>
-							<div className="relative">
-								<input
-									id="ws-remote-name"
-									type="text"
-									value={label}
-									onChange={(event) => setLabel(event.target.value)}
-									onKeyDown={(event) => {
-										if (event.key === "Enter" && !connecting && !browsing && remotePath.trim()) {
-											event.preventDefault();
-											void connect();
-										}
-									}}
-									placeholder={remoteNamePlaceholder}
-									className={`h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none ${label ? "pr-8" : ""}`}
-								/>
-								{label && !connecting && (
-									<button
-										type="button"
-										onClick={() => setLabel("")}
-										title={t("createWorkspace.resetWorkspaceName")}
-										aria-label={t("createWorkspace.resetWorkspaceName")}
-										className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted transition-colors hover:bg-surface-2 hover:text-fg"
-									>
-										<X className="h-3.5 w-3.5" />
-									</button>
-								)}
-							</div>
-						</div>
+						)}
 
 						<label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border px-3 py-2.5">
 							<input

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { PxlKitSurfaceProvider } from "@pxlkit/ui-kit";
@@ -9,15 +9,16 @@ import { subscribeSidecarExit, subscribeEvents, initSidecar, catchUpEvents, send
 import { refreshCustomThemes } from "@/lib/theme";
 import { BrandIcon } from "@/components/BrandIcon";
 import { BootSplash } from "@/components/BootSplash";
-import { CreateWorkspaceDialog } from "@/components/CreateWorkspaceDialog";
+import { CreateWorkspaceDialog, type CreateWorkspaceMode } from "@/components/CreateWorkspaceDialog";
 import { ConfirmHost } from "@/components/ui";
 import { alertDialog } from "@/lib/confirm";
 import { PET_SETTINGS_PATH } from "@/lib/pet";
 import type { RpcSessionState, WorkspaceMeta } from "@/lib/types";
-import { isTauri, isMainChatCwd, isRemoteWorkspaceKey, MAIN_CHAT_CWD, samePath } from "@/lib/utils";
+import { isTauri, isMainChatCwd, isRemoteWorkspaceKey, MAIN_CHAT_CWD, pathBasename, samePath } from "@/lib/utils";
 import { setWorkspacePaths } from "@/lib/workspace-paths";
 import { chatSessionTransition } from "@/lib/session-events";
-import { WORKSPACE_SELECT_EVENT } from "@/lib/workspace-select";
+import { parseWorkspaceSelectDetail, WORKSPACE_SELECT_EVENT } from "@/lib/workspace-select";
+import { useGatewayTells } from "@/lib/gateway-tells";
 
 function isMainAgentConflictError(message: string): boolean {
 	return message.includes("Another main agent instance is already running");
@@ -37,8 +38,12 @@ function AppInner() {
 	const [waitingForWorkspace, setWaitingForWorkspace] = useState(true);
 	const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
 	const [streamingCwds, setStreamingCwds] = useState<Set<string>>(new Set());
+	const [returnWorkspace, setReturnWorkspace] = useState<{ cwd: string; label: string } | null>(null);
+	const { tells: gatewayTells, activeTells: activeGatewayTells } = useGatewayTells();
 	const [recoveringMainAgent, setRecoveringMainAgent] = useState(false);
 	const [createWorkspaceDialogOpen, setCreateWorkspaceDialogOpen] = useState(false);
+	const [createWorkspaceMode, setCreateWorkspaceMode] = useState<CreateWorkspaceMode>("open");
+	const [createWorkspaceRepoCwd, setCreateWorkspaceRepoCwd] = useState<string | null>(null);
 	// Keep remote creation progress inside the dialog instead of replacing the
 	// entire application with the boot splash.
 	const [inlineWorkspaceInit, setInlineWorkspaceInit] = useState(false);
@@ -296,8 +301,26 @@ function AppInner() {
 
 	const handleNewWorkspace = useCallback(() => {
 		if (!isTauri()) return;
+		setCreateWorkspaceMode("open");
+		setCreateWorkspaceRepoCwd(null);
 		setCreateWorkspaceDialogOpen(true);
 	}, []);
+
+	const handleNewWorktree = useCallback((repoCwd: string) => {
+		if (!isTauri()) return;
+		setCreateWorkspaceMode("worktree");
+		setCreateWorkspaceRepoCwd(repoCwd);
+		setCreateWorkspaceDialogOpen(true);
+	}, []);
+
+	useEffect(() => {
+		const onNewWorktree = (event: Event) => {
+			const detail = (event as CustomEvent<{ repoCwd?: string }>).detail;
+			if (detail?.repoCwd) handleNewWorktree(detail.repoCwd);
+		};
+		window.addEventListener("pizza:new-worktree", onNewWorktree);
+		return () => window.removeEventListener("pizza:new-worktree", onNewWorktree);
+	}, [handleNewWorktree]);
 
 	const handleOpenLocalWorkspace = useCallback(async (cwd: string, displayName?: string | null) => {
 		setInlineWorkspaceInit(true);
@@ -321,8 +344,9 @@ function AppInner() {
 		}
 	}, [navigate, refreshWorkspaces, startWithWorkspace]);
 
-	const handleSelectWorkspace = useCallback(async (cwd: string) => {
+	const handleSelectWorkspace = useCallback(async (cwd: string, options?: { keepReturn?: boolean }) => {
 		const sameWorkspace = samePath(workspace, cwd) || (isMainChatCwd(workspace) && isMainChatCwd(cwd));
+		if (!options?.keepReturn) setReturnWorkspace(null);
 		if (sameWorkspace && sidecarReady) {
 			if (window.location.pathname !== "/") navigate("/");
 			return;
@@ -334,22 +358,83 @@ function AppInner() {
 		await startWithWorkspace(cwd);
 	}, [workspace, sidecarReady, startWithWorkspace, navigate]);
 
-	// Cross-component workspace switch requests (e.g. delegation entries in
-	// the main agent panel). Only switch to workspaces already known to the
-	// sidebar — a stale ledger entry must not spawn agents in arbitrary dirs.
+	// Cross-component workspace switch requests (e.g. delegation cards/panel).
+	// Supports main chat, canonical paths, display_name, and unique basenames,
+	// and refreshes the sidebar list once if a freshly delegated workspace is
+	// not cached yet.
 	const workspacesRef = useRef<WorkspaceMeta[]>([]);
 	useEffect(() => { workspacesRef.current = workspaces; }, [workspaces]);
+	// Keep the sidebar in sync when a delegation targets a newly registered workspace.
+	const tellTargetKey = useMemo(
+		() => Array.from(new Set(gatewayTells.map((t) => t.to))).sort().join("\n"),
+		[gatewayTells],
+	);
 	useEffect(() => {
+		if (!tellTargetKey || !isTauri()) return;
+		const missing = gatewayTells.some(
+			(t) => !isMainChatCwd(t.to) && !workspacesRef.current.some((ws) => samePath(ws.cwd, t.to)),
+		);
+		if (missing) void refreshWorkspaces();
+	}, [tellTargetKey, gatewayTells, refreshWorkspaces]);
+
+	const effectiveStreamingCwds = useMemo(() => {
+		if (activeGatewayTells.length === 0) return streamingCwds;
+		const merged = new Set(streamingCwds);
+		for (const tell of activeGatewayTells) {
+			if (tell.state === "delivering" || tell.state === "delivered") {
+				merged.add(tell.to);
+			}
+		}
+		return merged;
+	}, [streamingCwds, activeGatewayTells]);
+
+	useEffect(() => {
+		const resolveTarget = (raw: string, list: WorkspaceMeta[]): string | null => {
+			if (isMainChatCwd(raw) || raw.trim().toLowerCase() === "main") return MAIN_CHAT_CWD;
+			const byPath = list.find((ws) => samePath(ws.cwd, raw));
+			if (byPath) return byPath.cwd;
+			const lower = raw.trim().toLowerCase();
+			const byDisplay = list.filter((ws) => ws.display_name?.trim().toLowerCase() === lower);
+			if (byDisplay.length === 1) return byDisplay[0]!.cwd;
+			const byBase = list.filter((ws) => pathBasename(ws.cwd).toLowerCase() === lower);
+			if (byBase.length === 1) return byBase[0]!.cwd;
+			return null;
+		};
 		const onSelect = (event: Event) => {
-			const cwd = (event as CustomEvent<string>).detail;
-			if (typeof cwd !== "string" || !cwd) return;
-			const known = workspacesRef.current.some((ws) => samePath(ws.cwd, cwd));
-			if (!known) return;
-			void handleSelectWorkspace(cwd);
+			const req = parseWorkspaceSelectDetail((event as CustomEvent).detail);
+			if (!req) return;
+			void (async () => {
+				let target = resolveTarget(req.cwd, workspacesRef.current);
+				if (!target && isTauri()) {
+					try {
+						const fresh = await listWorkspaces();
+						setWorkspacePaths(fresh);
+						const filtered = fresh.filter((ws) => !isMainChatCwd(ws.cwd));
+						setWorkspaces(filtered);
+						workspacesRef.current = filtered;
+						target = resolveTarget(req.cwd, filtered);
+					} catch { /* ignore */ }
+				}
+				if (!target && req.allowOpen) {
+					target = req.cwd;
+				}
+				if (!target) return;
+				const fromCwd = req.fromWorkspace;
+				if (fromCwd && !samePath(fromCwd, target) && !(isMainChatCwd(fromCwd) && isMainChatCwd(target))) {
+					const fromWs = workspacesRef.current.find((ws) => samePath(ws.cwd, fromCwd));
+					const label = isMainChatCwd(fromCwd)
+						? t("layout.agent")
+						: (fromWs?.display_name?.trim() || pathBasename(fromCwd));
+					setReturnWorkspace({ cwd: isMainChatCwd(fromCwd) ? MAIN_CHAT_CWD : fromCwd, label });
+					await handleSelectWorkspace(target, { keepReturn: true });
+				} else {
+					await handleSelectWorkspace(target);
+				}
+			})();
 		};
 		window.addEventListener(WORKSPACE_SELECT_EVENT, onSelect);
 		return () => window.removeEventListener(WORKSPACE_SELECT_EVENT, onSelect);
-	}, [handleSelectWorkspace]);
+	}, [handleSelectWorkspace, t]);
 
 	useEffect(() => {
 		if (!isTauri()) return;
@@ -742,9 +827,10 @@ function AppInner() {
 								workspace={workspace}
 								pendingWorkspace={waitingForWorkspace ? bootingWorkspace : null}
 								workspaces={workspaces}
-								streamingCwds={streamingCwds}
+								streamingCwds={effectiveStreamingCwds}
 								onSelectWorkspace={handleSelectWorkspace}
 								onNewWorkspace={handleNewWorkspace}
+								onNewWorktree={handleNewWorktree}
 								onRenameWorkspace={handleRenameWorkspace}
 							onDeleteWorkspace={handleDeleteWorkspace}
 							/>
@@ -757,11 +843,19 @@ function AppInner() {
 									state={state}
 									sidecarReady={sidecarReady}
 									sidecarExitCode={sidecarExitCode}
-				workspace={workspace}
-				workspaces={workspaces}
-				waitingForWorkspace={waitingForWorkspace}
-				switchEpoch={switchEpoch}
-				onRefreshState={refreshState}
+									workspace={workspace}
+									workspaces={workspaces}
+									waitingForWorkspace={waitingForWorkspace}
+									switchEpoch={switchEpoch}
+									onRefreshState={refreshState}
+									returnWorkspace={returnWorkspace}
+									onReturnWorkspace={() => {
+										if (!returnWorkspace) return;
+										const dest = returnWorkspace.cwd;
+										setReturnWorkspace(null);
+										void handleSelectWorkspace(dest);
+									}}
+									onDismissReturn={() => setReturnWorkspace(null)}
 								/>
 							}
 						/>
@@ -800,6 +894,9 @@ function AppInner() {
 			</Routes>}
 			<CreateWorkspaceDialog
 				open={createWorkspaceDialogOpen}
+				initialMode={createWorkspaceMode}
+				initialRepoCwd={createWorkspaceRepoCwd}
+				workspaces={workspaces}
 				onClose={() => setCreateWorkspaceDialogOpen(false)}
 				onOpenLocalWorkspace={handleOpenLocalWorkspace}
 				onRemoteWorkspaceCreated={handleRemoteWorkspaceCreated}

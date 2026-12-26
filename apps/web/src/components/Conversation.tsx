@@ -5,7 +5,18 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { highlightText, textMatches } from "@/lib/highlight";
 import { loadHljs } from "@/lib/hljs";
-import { INTERNAL_MESSAGE_KINDS, splitVoiceSegments, workspaceNameFrom, type AgentMessageInfo } from "@/lib/agent-messages";
+import {
+	extractTellDeliveryMessageId,
+	INTERNAL_MESSAGE_KINDS,
+	parseTellSendBody,
+	splitVoiceSegments,
+	workspaceNameFrom,
+	type AgentMessageInfo,
+	type TellCommandInfo,
+} from "@/lib/agent-messages";
+import { isTellActive, useGatewayTells } from "@/lib/gateway-tells";
+import { requestWorkspaceSelect } from "@/lib/workspace-select";
+import type { GatewayTell } from "@/lib/transport";
 import {
 	buildConversationBlocks,
 	describeToolCall,
@@ -36,8 +47,11 @@ import {
 	AlertCircle,
 	ShieldAlert,
 	Waypoints,
+	ArrowUp,
 	ArrowUpRight,
 	ArrowDown,
+	CornerDownRight,
+	Square,
 	FileText,
 	FilePen,
 	FilePlus,
@@ -1323,16 +1337,269 @@ const UserBubble = memo(function UserBubble({ item, highlight, highlightActive }
 });
 
 /**
- * Incoming cross-workspace agent message (a gateway `_tell` delivery). Rendered
- * as a distinct card — sender workspace header, auto-relay badge,
- * envelope-stripped body — instead of the raw `<message from=...>` markup.
+ * First-class card for outbound `_tell send` delegations. Kept standalone in the
+ * conversation timeline (never buried in a collapsed tool activity group) so
+ * users can track live status, jump straight to the target workspace, abort
+ * stuck delegations, or jump down to the relayed reply.
+ */
+const DelegationCallCard = memo(function DelegationCallCard({
+	item,
+	tellInfo,
+	ledgerEntry,
+	onCancel,
+	replyItemId,
+	onJumpToItem,
+	workspace,
+	highlight,
+	highlightActive,
+	forceExpanded,
+}: {
+	item: TimelineItem;
+	tellInfo: TellCommandInfo;
+	ledgerEntry?: GatewayTell;
+	onCancel?: (messageId: string) => Promise<void>;
+	replyItemId?: string;
+	onJumpToItem?: (id: string) => void;
+	workspace?: string | null;
+	highlight?: string;
+	highlightActive?: boolean;
+	forceExpanded?: boolean;
+}) {
+	const { t } = useTranslation();
+	const [bodyExpanded, setBodyExpanded] = useState(false);
+	const [detailsOpen, setDetailsOpen] = useState(false);
+	const [cancelling, setCancelling] = useState(false);
+
+	const info = useMemo(() => describeToolCall(item), [item]);
+	const messageBody = useMemo(() => parseTellSendBody(info.command), [info.command]);
+	const messageId = useMemo(() => extractTellDeliveryMessageId(item.toolResult), [item.toolResult]);
+	const running = Boolean(item.streaming && !item.toolResult);
+	const state = ledgerEntry?.state;
+	const active = Boolean(state && isTellActive(state));
+	const targetCwd = ledgerEntry?.to ?? tellInfo.to;
+	const targetName =
+		ledgerEntry?.toDisplayName || (tellInfo.to ? workspaceNameFrom(tellInfo.to) : "?");
+	const canExpandBody = messageBody.length > 180 || messageBody.split("\n").length > 3;
+
+	useEffect(() => {
+		if (forceExpanded) {
+			setBodyExpanded(true);
+			setDetailsOpen(true);
+		}
+	}, [forceExpanded]);
+
+	const statusDotClass = running
+		? "bg-accent animate-pulse motion-reduce:animate-none"
+		: item.isError || state === "failed" || state === "reply_timeout"
+			? "bg-danger"
+			: state === "queued"
+				? "bg-warning"
+				: active
+					? "bg-accent animate-pulse motion-reduce:animate-none"
+					: state === "replied"
+						? "bg-success"
+						: "bg-muted/70";
+
+	const statusLabel = running
+		? t("mainAgent.delegationState.delivering")
+		: state
+			? t(`mainAgent.delegationState.${state}`)
+			: item.isError
+				? t("conversation.activity.failed")
+				: t("conversation.agentMessage.sentStatus");
+
+	const statusTextClass =
+		item.isError || state === "failed" || state === "reply_timeout"
+			? "text-danger"
+			: state === "queued"
+				? "text-warning"
+				: running || active
+					? "text-accent"
+					: state === "replied"
+						? "text-success"
+						: "text-muted";
+
+	const handleCancel = async () => {
+		if (!messageId || !onCancel) return;
+		setCancelling(true);
+		try {
+			await onCancel(messageId);
+		} finally {
+			setCancelling(false);
+		}
+	};
+
+	const durationLabel =
+		!active && ledgerEntry?.durationMs !== undefined
+			? formatDuration(ledgerEntry.durationMs)
+			: !running && item.toolDurationMs !== undefined && item.toolDurationMs >= INLINE_DURATION_THRESHOLD_MS
+				? formatDuration(item.toolDurationMs)
+				: null;
+
+	return (
+		<div className="my-2.5 flex justify-start">
+			<div
+				className={cn(
+					"w-full max-w-[90%] overflow-hidden rounded-xl border bg-surface/90",
+					item.isError || state === "failed" || state === "reply_timeout"
+						? "border-danger/35"
+						: active || running
+							? "border-accent/35"
+							: "border-border",
+				)}
+			>
+				<div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2">
+					<Waypoints className="h-3.5 w-3.5 shrink-0 text-accent" />
+					<span className="shrink-0 text-[11px] font-medium text-muted">
+						{t("conversation.agentMessage.sentTo")}
+					</span>
+					{targetCwd ? (
+						<button
+							type="button"
+							onClick={() => requestWorkspaceSelect(targetCwd, { fromWorkspace: workspace })}
+							title={`${t("conversation.agentMessage.openWorkspace")}: ${targetCwd}`}
+							className="inline-flex max-w-[240px] items-center gap-1 rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-medium text-fg transition-colors hover:bg-accent/15 hover:text-accent"
+						>
+							<span className="truncate">
+								{highlight ? highlightText(targetName, highlight, highlightActive) : targetName}
+							</span>
+							<ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
+						</button>
+					) : (
+						<span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-medium text-fg">
+							{targetName}
+						</span>
+					)}
+
+					<div className="ml-auto flex items-center gap-1.5 text-[11px]">
+						<span
+							className="inline-flex items-center gap-1.5"
+							title={messageId ? `ID: ${messageId}` : undefined}
+						>
+							<span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", statusDotClass)} />
+							<span className={cn("font-medium", statusTextClass)}>{statusLabel}</span>
+							{active && ledgerEntry?.createdAt !== undefined && (
+								<span className="font-mono text-[10px] tabular-nums text-muted">
+									<Elapsed since={ledgerEntry.createdAt} />
+								</span>
+							)}
+							{!active && durationLabel && (
+								<span className="font-mono text-[10px] tabular-nums text-muted/70">
+									· {durationLabel}
+								</span>
+							)}
+						</span>
+						<button
+							type="button"
+							onClick={() => setDetailsOpen((v) => !v)}
+							aria-expanded={detailsOpen}
+							className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+						>
+							<span>{t("conversation.agentMessage.details")}</span>
+							<ChevronRight className={cn("h-3 w-3 transition-transform", detailsOpen && "rotate-90")} />
+						</button>
+					</div>
+				</div>
+
+				{messageBody && (
+					<div className="px-3.5 py-2.5 text-[13px] leading-relaxed text-fg/90">
+						<div className={cn("select-text whitespace-pre-wrap break-words", !bodyExpanded && "line-clamp-3")}>
+							{highlight ? highlightText(messageBody, highlight, highlightActive) : messageBody}
+						</div>
+						{canExpandBody && (
+							<button
+								type="button"
+								onClick={() => setBodyExpanded((v) => !v)}
+								className="mt-1 text-[11px] text-muted transition-colors hover:text-fg"
+							>
+								{bodyExpanded ? t("conversation.showLess") : t("conversation.showMore")}
+							</button>
+						)}
+					</div>
+				)}
+
+				{ledgerEntry?.replyPreview && !replyItemId && (
+					<div className="mx-3.5 mb-2.5 flex items-start gap-1.5 rounded-lg bg-surface-2/60 px-2.5 py-1.5 text-xs text-fg/80">
+						<CornerDownRight className="mt-0.5 h-3 w-3 shrink-0 text-success" />
+						<span className="line-clamp-2 min-w-0 break-words leading-relaxed">{ledgerEntry.replyPreview}</span>
+					</div>
+				)}
+
+				{(item.isError || ledgerEntry?.error) && (
+					<div className="mx-3.5 mb-2.5 rounded-lg bg-danger/10 px-2.5 py-1.5 text-xs text-danger">
+						{ledgerEntry?.error || firstNonEmptyLine(item.toolResult)}
+					</div>
+				)}
+
+				{((replyItemId && onJumpToItem) || (active && messageId && onCancel)) && (
+					<div className="flex flex-wrap items-center gap-2 border-t border-border/50 bg-surface-2/25 px-3 py-1.5 text-[11px]">
+						{replyItemId && onJumpToItem && (
+							<button
+								type="button"
+								onClick={() => onJumpToItem(replyItemId)}
+								className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-accent transition-colors hover:bg-accent/10"
+							>
+								<ArrowDown className="h-3 w-3" />
+								<span>{t("conversation.agentMessage.jumpToReply")}</span>
+							</button>
+						)}
+						{active && messageId && onCancel && (
+							<button
+								type="button"
+								disabled={cancelling}
+								onClick={() => void handleCancel()}
+								className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-50"
+							>
+								<Square className="h-2.5 w-2.5 fill-current" />
+								<span>{cancelling ? t("mainAgent.delegationCancelling") : t("mainAgent.delegationCancel")}</span>
+							</button>
+						)}
+					</div>
+				)}
+
+				{detailsOpen && (
+					<div className="space-y-2 border-t border-border/60 bg-surface-2/30 px-3 py-2.5">
+						{info.command && (
+							<CollapsibleCode
+								text={info.command}
+								highlight={highlight}
+								highlightActive={highlightActive}
+							/>
+						)}
+						{item.toolResult && (
+							<CollapsibleCode
+								text={item.toolResult}
+								isError={item.isError}
+								highlight={highlight}
+								highlightActive={highlightActive}
+							/>
+						)}
+					</div>
+				)}
+			</div>
+		</div>
+	);
+});
+
+/**
+ * Incoming cross-workspace agent message (a gateway `_tell` delivery or
+ * auto-relayed reply). Left-aligned with a semantic accent border so it never
+ * looks like an ordinary right-aligned user bubble; renders Markdown cleanly,
+ * links back to the sender workspace and originating delegation, and copies
+ * the unwrapped body text.
  */
 const AgentMessageCard = memo(function AgentMessageCard({
 	item,
+	workspace,
+	originItemId,
+	onJumpToItem,
 	highlight,
 	highlightActive,
 }: {
 	item: TimelineItem;
+	workspace?: string | null;
+	originItemId?: string;
+	onJumpToItem?: (id: string) => void;
 	highlight?: string;
 	highlightActive?: boolean;
 }) {
@@ -1343,29 +1610,120 @@ const AgentMessageCard = memo(function AgentMessageCard({
 	const time = formatMessageTime(item.timestamp);
 	if (!am) return <UserBubble item={item} highlight={highlight} highlightActive={highlightActive} />;
 	const isExternal = !INTERNAL_MESSAGE_KINDS.has(am.kind);
+	const isReply = Boolean(am.inReplyTo);
 	const channelLabel = (CHANNEL_TYPES as readonly string[]).includes(am.kind)
 		? t(`channels.types.${am.kind}`)
 		: am.kind;
 	const senderLabel = isExternal ? `${channelLabel} · ${am.senderName ?? am.fromName}` : am.fromName;
-	const i18nPrefix = isExternal ? "conversation.channelMessage" : "conversation.agentMessage";
+	const canJumpToSender = am.kind === "agent" && Boolean(am.fromId) && am.fromId !== "(unknown)";
+
+	const borderToneClass = isReply
+		? am.replyStatus === "error"
+			? "border-l-danger/70"
+			: am.replyStatus === "timeout"
+				? "border-l-warning/70"
+				: "border-l-success/70"
+		: "border-l-accent/70";
+
+	const headerVerb = isExternal
+		? t("conversation.channelMessage.title")
+		: isReply
+			? am.replyStatus === "error"
+				? t("conversation.agentMessage.replyErrorTitle")
+				: am.replyStatus === "timeout"
+					? t("conversation.agentMessage.replyTimeoutTitle")
+					: t("conversation.agentMessage.replyTitle")
+			: t("conversation.agentMessage.title");
+
+	const headerTooltip = [am.from, am.id ? `id=${am.id}` : "", am.inReplyTo ? `inReplyTo=${am.inReplyTo}` : ""]
+		.filter(Boolean)
+		.join(" · ");
+
 	return (
 		<div
-			className="my-4 flex flex-col items-end"
+			className="my-4 flex flex-col items-start"
 			onMouseEnter={() => setHover(true)}
 			onMouseLeave={() => setHover(false)}
 		>
-			<div className="w-full max-w-[85%] overflow-hidden rounded-2xl border border-border bg-surface">
-				<div className="flex items-center gap-2 border-b border-border/70 px-3.5 py-2">
-					<Waypoints className="h-3.5 w-3.5 shrink-0 text-muted" />
-					<span className="shrink-0 text-[11px] font-medium text-muted">
-						{t(`${i18nPrefix}.title`)}
-					</span>
-					<span
-						className="truncate rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-medium text-fg"
-						title={am.from}
-					>
-						{highlight ? highlightText(senderLabel, highlight, highlightActive) : senderLabel}
-					</span>
+			<div
+				className={cn(
+					"w-full max-w-[90%] overflow-hidden rounded-2xl border border-border border-l-2 bg-surface",
+					borderToneClass,
+				)}
+			>
+				<div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-3.5 py-2" title={headerTooltip}>
+					{isReply ? (
+						<CornerDownRight
+							className={cn(
+								"h-3.5 w-3.5 shrink-0",
+								am.replyStatus === "error"
+									? "text-danger"
+									: am.replyStatus === "timeout"
+										? "text-warning"
+										: "text-success",
+							)}
+						/>
+					) : (
+						<Waypoints className="h-3.5 w-3.5 shrink-0 text-accent" />
+					)}
+					{isReply ? (
+						<>
+							{canJumpToSender ? (
+								<button
+									type="button"
+									onClick={() => requestWorkspaceSelect(am.fromId, { fromWorkspace: workspace })}
+									title={`${t("conversation.agentMessage.openWorkspace")}: ${am.fromId}`}
+									className="inline-flex max-w-[220px] items-center gap-1 rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-medium text-fg transition-colors hover:bg-accent/15 hover:text-accent"
+								>
+									<span className="truncate">
+										{highlight ? highlightText(senderLabel, highlight, highlightActive) : senderLabel}
+									</span>
+									<ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
+								</button>
+							) : (
+								<span className="truncate rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-medium text-fg">
+									{highlight ? highlightText(senderLabel, highlight, highlightActive) : senderLabel}
+								</span>
+							)}
+							<span
+								className={cn(
+									"shrink-0 text-[11px] font-medium",
+									am.replyStatus === "error"
+										? "text-danger"
+										: am.replyStatus === "timeout"
+											? "text-warning"
+											: "text-success",
+								)}
+							>
+								{headerVerb}
+							</span>
+						</>
+					) : (
+						<>
+							<span className="shrink-0 text-[11px] font-medium text-muted">{headerVerb}</span>
+							{canJumpToSender ? (
+								<button
+									type="button"
+									onClick={() => requestWorkspaceSelect(am.fromId, { fromWorkspace: workspace })}
+									title={`${t("conversation.agentMessage.openWorkspace")}: ${am.fromId}`}
+									className="inline-flex max-w-[220px] items-center gap-1 rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-medium text-fg transition-colors hover:bg-accent/15 hover:text-accent"
+								>
+									<span className="truncate">
+										{highlight ? highlightText(senderLabel, highlight, highlightActive) : senderLabel}
+									</span>
+									<ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
+								</button>
+							) : (
+								<span
+									className="truncate rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-medium text-fg"
+									title={am.from}
+								>
+									{highlight ? highlightText(senderLabel, highlight, highlightActive) : senderLabel}
+								</span>
+							)}
+						</>
+					)}
+
 					{am.autoRelay && (
 						<span
 							className="flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-muted"
@@ -1375,20 +1733,26 @@ const AgentMessageCard = memo(function AgentMessageCard({
 							{t("conversation.agentMessage.autoRelay")}
 						</span>
 					)}
-					{am.id && (
-						<span className="ml-auto truncate text-[10px] text-muted/70" title={am.id}>
-							{am.id}
-						</span>
+
+					{originItemId && onJumpToItem && (
+						<button
+							type="button"
+							onClick={() => onJumpToItem(originItemId)}
+							className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:bg-surface-2 hover:text-accent"
+						>
+							<ArrowUp className="h-3 w-3" />
+							<span>{t("conversation.agentMessage.jumpToOrigin")}</span>
+						</button>
 					)}
 				</div>
-				<div className="select-text whitespace-pre-wrap break-words px-4 py-3 text-sm leading-relaxed text-fg">
+				<div className="select-text px-4 py-3 text-sm leading-relaxed text-fg">
 					{splitVoiceSegments(am.body).map((seg, i) =>
 						seg.type === "voice" ? (
 							<VoiceClipChip key={i} clip={seg.clip} />
-						) : highlight ? (
-							highlightText(seg.text, highlight, highlightActive)
 						) : (
-							seg.text
+							<Markdown key={i} highlight={highlight} highlightActive={highlightActive}>
+								{seg.text}
+							</Markdown>
 						),
 					)}
 				</div>
@@ -1401,7 +1765,7 @@ const AgentMessageCard = memo(function AgentMessageCard({
 			>
 				<button
 					type="button"
-					onClick={() => copy(item.text)}
+					onClick={() => copy(am.body)}
 					className="flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg"
 					title={t("common.copy")}
 				>
@@ -1503,8 +1867,6 @@ const PROGRESSIVE_INITIAL = 50;
 const FOLLOW_BOTTOM_THRESHOLD_PX = 80;
 /** Minimum distance from bottom (px) before floating the "Back to bottom" pill. */
 const BACK_TO_BOTTOM_SHOW_PX = 160;
-/** Keep the latest N blocks free of content-visibility culling to avoid WKWebView repaint flicker. */
-const LIVE_TAIL_NO_CULL_BLOCKS = 20;
 
 export function Conversation({
 	items,
@@ -1777,6 +2139,32 @@ export function Conversation({
 		[visibleItems, interactions, onInteractionResponse],
 	);
 
+	const { byMessageId: tellsByMessageId, cancel: cancelTell } = useGatewayTells();
+
+	// Bidirectional links between outbound `_tell send` delegation cards and
+	// their auto-relayed `inReplyTo` reply cards in the same conversation.
+	const { originItemByMsgId, replyItemByOriginMsgId } = useMemo(() => {
+		const origin = new Map<string, string>();
+		const reply = new Map<string, string>();
+		for (const item of items) {
+			if (item.role === "tool") {
+				const msgId = extractTellDeliveryMessageId(item.toolResult);
+				if (msgId) origin.set(msgId, item.id);
+			} else if (item.role === "user" && item.agentMessage?.inReplyTo) {
+				reply.set(item.agentMessage.inReplyTo, item.id);
+			}
+		}
+		return { originItemByMsgId: origin, replyItemByOriginMsgId: reply };
+	}, [items]);
+
+	const jumpToItem = useCallback((id: string) => {
+		atBottomRef.current = false;
+		setShowBackToBottom(true);
+		preBatchScrollHeightRef.current = null;
+		setRenderCount(items.length);
+		setNavigationTarget(id);
+	}, [items.length]);
+
 	if (items.length === 0 && !interactions.some((record) => record.status === "pending" || record.delivery === "pending")) {
 		return <div className="flex min-h-[calc(100vh-200px)] flex-col items-center justify-center gap-4 text-center text-muted" />;
 	}
@@ -1788,25 +2176,15 @@ export function Conversation({
 				itemRefs={itemRefs}
 				anchorRef={bottomAnchorRef}
 				renderCount={renderCount}
-				onNavigate={(id) => {
-					atBottomRef.current = false;
-					setShowBackToBottom(true);
-					preBatchScrollHeightRef.current = null;
-					setRenderCount(items.length);
-					setNavigationTarget(id);
-				}}
+				onNavigate={jumpToItem}
 			/>
 			<div ref={contentColumnRef} className="chat-column pb-32 pt-4">
 				{blocks.map((block, index) => {
 					const isLastBlock = index === blocks.length - 1;
-					const cullOld = index < blocks.length - LIVE_TAIL_NO_CULL_BLOCKS;
 
 					if (block.kind === "activity") {
 						return (
-							<div
-								key={block.id}
-								className={cullOld ? "[content-visibility:auto] [contain-intrinsic-size:auto_48px]" : undefined}
-							>
+							<div key={block.id}>
 								<ActivityGroup
 									entries={block.entries}
 									waitingNext={block.waitingNext}
@@ -1822,11 +2200,37 @@ export function Conversation({
 						);
 					}
 
+					if (block.kind === "delegation") {
+						const item = block.item;
+						const isActive = item.id === activeMatchId;
+						const msgId = extractTellDeliveryMessageId(item.toolResult);
+						const ledgerEntry = msgId ? tellsByMessageId.get(msgId) : undefined;
+						const replyItemId = msgId ? replyItemByOriginMsgId.get(msgId) : undefined;
+						return (
+							<div
+								key={item.id}
+								ref={(el) => registerItemRef(item.id, el)}
+							>
+								<DelegationCallCard
+									item={item}
+									tellInfo={block.tellInfo}
+									ledgerEntry={ledgerEntry}
+									onCancel={cancelTell}
+									replyItemId={replyItemId}
+									onJumpToItem={jumpToItem}
+									workspace={workspace}
+									highlight={searchQuery}
+									highlightActive={isActive}
+									forceExpanded={isActive}
+								/>
+							</div>
+						);
+					}
+
 					if (block.kind === "interaction") {
 						return (
 							<div
 								key={block.item.id}
-								className={cullOld ? "[content-visibility:auto] [contain-intrinsic-size:auto_160px]" : undefined}
 								ref={(el) => registerItemRef(block.item.id, el)}
 							>
 								<InteractionCard record={block.record} onRespond={onInteractionResponse!} />
@@ -1838,8 +2242,18 @@ export function Conversation({
 					const isActive = item.id === activeMatchId;
 					let content: React.ReactNode;
 					if (item.role === "user") {
+						const originItemId = item.agentMessage?.inReplyTo
+							? originItemByMsgId.get(item.agentMessage.inReplyTo)
+							: undefined;
 						content = item.agentMessage ? (
-							<AgentMessageCard item={item} highlight={searchQuery} highlightActive={isActive} />
+							<AgentMessageCard
+								item={item}
+								workspace={workspace}
+								originItemId={originItemId}
+								onJumpToItem={jumpToItem}
+								highlight={searchQuery}
+								highlightActive={isActive}
+							/>
 						) : (
 							<UserBubble item={item} highlight={searchQuery} highlightActive={isActive} />
 						);
@@ -1861,7 +2275,6 @@ export function Conversation({
 					return (
 						<div
 							key={item.id}
-							className={cullOld ? "[content-visibility:auto] [contain-intrinsic-size:auto_160px]" : undefined}
 							ref={(el) => registerItemRef(item.id, el)}
 						>
 							{content}

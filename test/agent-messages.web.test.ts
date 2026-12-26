@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { parseAgentMessage, parseTellCommand, workspaceNameFrom } from "../apps/web/src/lib/agent-messages";
+import {
+	extractTellDeliveryMessageId,
+	parseAgentMessage,
+	parseTellCommand,
+	parseTellSendBody,
+	workspaceNameFrom,
+} from "../apps/web/src/lib/agent-messages";
 
 describe("parseAgentMessage", () => {
 	it("parses the gateway envelope with auto relay + trailer", () => {
@@ -41,6 +47,15 @@ describe("parseAgentMessage", () => {
 		expect(p.fromName).toBe("5807812126");
 		expect(p.body).toBe("hi");
 	});
+	it("parses inReplyTo, replyStatus, and fromId on auto-relayed replies", () => {
+		const raw = '<message from="agent:/Users/tom/code/web" id="m_rep_2" inReplyTo="m_req_1" replyStatus="ok">\n**Done!** All tests pass.\n</message>';
+		const p = parseAgentMessage(raw)!;
+		expect(p.fromId).toBe("/Users/tom/code/web");
+		expect(p.inReplyTo).toBe("m_req_1");
+		expect(p.replyStatus).toBe("ok");
+		expect(p.autoRelay).toBe(false);
+		expect(p.body).toBe("**Done!** All tests pass.");
+	});
 });
 
 describe("parseTellCommand", () => {
@@ -59,6 +74,22 @@ describe("parseTellCommand", () => {
 	it("ignores non-tell commands", () => {
 		expect(parseTellCommand("grep -rn foo .")).toBeNull();
 		expect(parseTellCommand("")).toBeNull();
+	});
+});
+
+describe("parseTellSendBody & extractTellDeliveryMessageId", () => {
+	it("extracts delegated message bodies from flags, heredocs, and positional forms", () => {
+		expect(parseTellSendBody('_tell send --to web --message "check package.json"')).toBe("check package.json");
+		expect(parseTellSendBody("_tell send web 'fix the auth bug'")).toBe("fix the auth bug");
+		expect(parseTellSendBody("_tell send web <<EOF\nline one\nline two\nEOF")).toBe("line one\nline two");
+		expect(parseTellSendBody("_tell send --async --to api check status")).toBe("check status");
+	});
+
+	it("extracts delivery messageId from tool result text", () => {
+		expect(
+			extractTellDeliveryMessageId("Delivered to web. messageId=m_abc123_1. The gateway will relay..."),
+		).toBe("m_abc123_1");
+		expect(extractTellDeliveryMessageId("Failed to deliver")).toBeUndefined();
 	});
 });
 

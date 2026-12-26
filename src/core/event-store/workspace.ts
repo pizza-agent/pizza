@@ -11,7 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getAgentDir as getDefaultAgentDir } from "../../config.js";
 
@@ -84,6 +84,22 @@ export function atomicWriteJson(path: string, data: unknown): void {
 	}
 }
 
+/** Metadata tying a workspace to its parent Git repository when it is a worktree. */
+export interface WorkspaceWorktreeMeta {
+	/** Canonical cwd of the parent repository's main working tree. */
+	repo_root: string;
+	/** Stable hash of the git common-dir, used to group worktrees of one repo. */
+	repo_id: string;
+	/** Current/created branch name (omitted for detached HEAD). */
+	branch?: string;
+	/** Base ref the worktree was branched from (e.g. "main" or "origin/main"). */
+	base_ref?: string;
+	/** True when created & managed by Pizza under ~/.pizza/worktrees/<repo>/<slug>. */
+	managed: boolean;
+	/** Origin of creation. */
+	created_by?: "user" | "agent" | "delegation";
+}
+
 /** Workspace metadata. */
 export interface WorkspaceMeta {
 	workspace_id: string;
@@ -92,6 +108,10 @@ export interface WorkspaceMeta {
 	last_accessed_at: number;
 	/** Optional user-facing label shown in the sidebar instead of basename(cwd). */
 	display_name?: string;
+	/** Optional Git worktree linkage metadata. */
+	worktree?: WorkspaceWorktreeMeta;
+	/** True when backed by an auto-created built-in directory under ~/.pizza/spaces/. */
+	managed_space?: boolean;
 }
 
 /**
@@ -106,6 +126,12 @@ export interface KnownWorkspace {
 	cwd: string;
 	created_at: number;
 	last_accessed_at: number;
+	/** Optional user-facing label shown in the sidebar and `_tell list`. */
+	display_name?: string;
+	/** Optional Git worktree metadata when this workspace is a linked worktree. */
+	worktree?: WorkspaceWorktreeMeta;
+	/** True when backed by an auto-created built-in directory under ~/.pizza/spaces/. */
+	managed_space?: boolean;
 	/** Whether the workspace's event database file exists on disk. */
 	has_event_db: boolean;
 	/** Whether the project directory (cwd) still exists on disk. Workspaces
@@ -149,6 +175,13 @@ export function listKnownWorkspaces(agentDir: string = getDefaultAgentDir(), exc
 				cwd: meta.cwd,
 				created_at: meta.created_at ?? 0,
 				last_accessed_at: meta.last_accessed_at ?? 0,
+				...(typeof meta.display_name === "string" && meta.display_name.trim()
+					? { display_name: meta.display_name.trim() }
+					: {}),
+				...(meta.worktree && typeof meta.worktree === "object"
+					? { worktree: meta.worktree }
+					: {}),
+				...(meta.managed_space === true ? { managed_space: true } : {}),
 				has_event_db: existsSync(join(workspacesRoot, entry, "events.sqlite")),
 				dir_exists: (() => {
 					try {
@@ -190,6 +223,19 @@ export function ensureWorkspaceMeta(workspaceId: string, cwd: string, agentDir?:
 	};
 	atomicWriteJson(path, meta);
 	return meta;
+}
+
+/**
+ * Remove the stored workspace directory (`<agentDir>/workspaces/<workspace_id>`)
+ * including `events.sqlite` and `meta.json`. Used when removing a managed
+ * worktree together with its conversation history.
+ */
+export function removeWorkspaceData(cwd: string, agentDir: string = getDefaultAgentDir()): boolean {
+	const workspaceId = deriveWorkspaceId(cwd);
+	const dir = join(agentDir, "workspaces", workspaceId);
+	if (!existsSync(dir)) return false;
+	rmSync(dir, { recursive: true, force: true });
+	return true;
 }
 
 /**

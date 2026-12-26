@@ -275,7 +275,7 @@ const MAX_SCANNED_MESSAGES = 200;
 /** Flatten a USER_MESSAGE payload (string or content blocks) into plain text. */
 function extractText(payload: unknown): string {
 	const content = (payload as { content?: string | unknown[] } | undefined)?.content;
-	const text =
+	const raw =
 		typeof content === "string"
 			? content
 			: Array.isArray(content)
@@ -285,5 +285,11 @@ function extractText(payload: unknown): string {
 						)
 						.join(" ")
 				: "";
-	return text.replace(/\s+/g, " ").trim();
+	// Unwrap gateway `<message ...>body</message>` envelopes so delegated
+	// sessions display the task text instead of raw XML attributes.
+	const trimmed = raw.trim();
+	const unwrapped = trimmed.startsWith("<message ") && trimmed.endsWith("</message>")
+		? trimmed.replace(/^<message\b[^>]*>/, "").replace(/<\/message>$/, "")
+		: trimmed;
+	return unwrapped.replace(/\s+/g, " ").trim();
 }
