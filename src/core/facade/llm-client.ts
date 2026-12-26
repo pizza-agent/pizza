@@ -10,6 +10,7 @@
 
 import { type CacheRetention, type Model, streamSimple } from "@earendil-works/pi-ai/compat";
 import type { ExtensionRunner } from "../extensions/index.js";
+import { addAudioInput } from "../models/audio-input.js";
 import type { ModelRegistry } from "../models/model-registry.js";
 import type { LLMClient } from "../runtime/llm-types.js";
 import { buildLlmClientFromStreamFn } from "../runtime/ai-client.js";
@@ -61,11 +62,11 @@ export function createLlmClientFactory(deps: LlmClientDeps): LlmClientFactory {
 			// the extensions setThinkingLevel() API end up calling
 			// runtime.setThinkingLevel(), so this captures every update path.
 			getThinkingLevel: () => getRuntime()?.getThinkingLevel(),
-			onPayload: async (payload: unknown) => {
-				if (!extensionRunner.hasHandlers("before_provider_request")) {
-					return payload;
-				}
-				return extensionRunner.emitBeforeProviderRequest(payload);
+			onPayload: async (payload: unknown, model: Model<any>) => {
+				const request = extensionRunner.hasHandlers("before_provider_request")
+					? await extensionRunner.emitBeforeProviderRequest(payload) ?? payload
+					: payload;
+				return addAudioInput(getRuntime(), model, request);
 			},
 			onResponse: async (response: { status: number; headers: Record<string, string> }) => {
 				if (!extensionRunner.hasHandlers("after_provider_response")) {

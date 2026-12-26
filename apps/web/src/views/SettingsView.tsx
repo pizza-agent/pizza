@@ -5,7 +5,9 @@ import { Card, Badge, Button } from "@/components/ui";
 import { normalizeAuthLoginAnswer } from "@/lib/auth-login";
 import { confirmDialog } from "@/lib/confirm";
 import { Z } from "@/lib/z-index";
-import { cn, hasMacTrafficLights, isRemoteWorkspaceKey } from "@/lib/utils";
+import { Mic } from "lucide-react";
+import { VoiceSettings } from "@/components/VoiceSettings";
+import { cn, isTauri, hasMacTrafficLights, isRemoteWorkspaceKey } from "@/lib/utils";
 import { PixelSelect, PixelCombobox } from "@pxlkit/ui-kit";
 import {
 	openExternal,
@@ -1648,10 +1650,10 @@ function ExtensionMenuPage({ menu, onAction }: { menu: ExtensionMenuWire; onActi
 	);
 }
 
-type SettingsPageId = "general" | "pet" | "scheduler" | "about" | "provider" | "plugins" | "storage";
+type SettingsPageId = "general" | "voice" | "pet" | "scheduler" | "about" | "provider" | "plugins" | "storage";
 /** Static pages plus extension-contributed pages addressed as `ext:<menuId>`. */
 type SettingsPage = SettingsPageId | `ext:${string}`;
-const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["general", "pet", "scheduler", "about", "provider", "plugins", "storage"];
+const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["general", "voice", "pet", "scheduler", "about", "provider", "plugins", "storage"];
 const EXT_PAGE_PREFIX = "ext:";
 
 export default function SettingsView({
@@ -1737,6 +1739,7 @@ export default function SettingsView({
 			label: t("settings.tabs.general"),
 			items: [
 				{ id: "general", icon: SlidersHorizontal, label: t("settings.nav.general") },
+				...(isTauri() ? [{ id: "voice" as const, icon: Mic, label: t("composer.voiceInput") }] : []),
 				{ id: "pet", icon: PawPrint, label: t("settings.nav.pet") },
 				{ id: "scheduler", icon: Clock, label: t("settings.nav.scheduler") },
 				{ id: "storage", icon: HardDrive, label: t("settings.nav.storage") },
@@ -1773,6 +1776,7 @@ export default function SettingsView({
 
 	const pageTitle =
 		page === "general" ? t("settings.nav.general")
+		: page === "voice" ? t("composer.voiceInput")
 		: page === "pet" ? t("settings.nav.pet")
 		: page === "scheduler" ? t("settings.nav.scheduler")
 		: page === "storage" ? t("settings.nav.storage")
@@ -1910,6 +1914,7 @@ export default function SettingsView({
 							<ProviderTab isSetupMode={isSetupMode} onConfigured={handleConfigured} />
 						) : null}
 						{page === "plugins" && <PluginsContent />}
+						{page === "voice" && isTauri() && <VoiceSettings />}
 						{page === "pet" && <PetSettingsPage />}
 						{activeExtMenu && <ExtensionMenuPage menu={activeExtMenu} onAction={refreshExtMenus} />}
 					</div>

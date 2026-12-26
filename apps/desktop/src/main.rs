@@ -8,16 +8,20 @@ mod pid_lock;
 mod remote;
 mod remote_deploy;
 mod updater;
+mod voice;
 mod worktree;
 
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 
 fn main() {
+	// The native decoder can log individual transcript tokens in debug builds.
+	whisper_rs::install_logging_hooks();
 	env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 	tauri::Builder::default()
 		.plugin(tauri_plugin_shell::init())
 		.plugin(tauri_plugin_dialog::init())
 		.plugin(tauri_plugin_updater::Builder::new().build())
+		.manage(voice::Voice::default())
 		.manage(bridge::BridgeState::default())
 		.invoke_handler(tauri::generate_handler![
 			bridge::init_sidecar,
@@ -62,6 +66,13 @@ fn main() {
 			bridge::restart_sidecar,
 			bridge::set_window_background,
 			bridge::transcribe_audio,
+			voice::voice_status,
+			voice::voice_select,
+			voice::voice_download,
+			voice::voice_cancel,
+			voice::voice_delete,
+			voice::voice_local,
+			voice::voice_warmup,
 			bridge::list_dir,
 			bridge::read_file,
 			bridge::read_file_preview,

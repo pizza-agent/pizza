@@ -14,12 +14,6 @@ import { confirmDialog } from "@/lib/confirm";
 import { invokePetWindow, PET_SCALE_MAX, PET_SCALE_MIN, runPetPluginAction, usePet, type PetMood, type PetOperation } from "@/lib/pet";
 import { cn, isTauri } from "@/lib/utils";
 
-function transcribe(audioB64: string, mimeType: string): Promise<string> {
-	return import("@tauri-apps/api/core").then(({ invoke }) =>
-		invoke<string>("transcribe_audio", { audioB64, mimeType }),
-	);
-}
-
 const chip = "rounded-lg border border-border px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-2 hover:text-fg disabled:opacity-50";
 
 export function PetSettingsPage() {
@@ -116,7 +110,6 @@ export function PetSettingsPage() {
 							input={input}
 							setInput={setInput}
 							onSend={sendPrompt}
-							onTranscribe={isTauri() ? transcribe : undefined}
 							voice={isTauri()}
 							autoFocus={false}
 							sending={sending}

@@ -16,8 +16,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Read an API key for a provider from ~/.pizza/agent/auth.json.
-fn read_api_key(provider: &str) -> Option<String> {
-	let auth_path = home_dir()?.join(".pizza").join("agent").join("auth.json");
+pub(crate) fn read_api_key(provider: &str) -> Option<String> {
+	let auth_path = auth_path().ok()?;
 	let raw = std::fs::read_to_string(&auth_path).ok()?;
 	let parsed: Value = serde_json::from_str(&raw).ok()?;
 	let key = parsed.get(provider)?.get("key")?.as_str()?.to_string();
@@ -3393,7 +3393,7 @@ pub fn close_pet_window_keep_flag(app: &AppHandle) {
 
 /// Bring the main window forward and route it to the Pet settings page.
 #[tauri::command]
-pub fn open_pet_settings(app: AppHandle) -> Result<(), String> {
+pub fn open_pet_settings(app: AppHandle, voice: Option<bool>) -> Result<(), String> {
 	let main = app
 		.get_webview_window("main")
 		.ok_or_else(|| "Main window is unavailable".to_string())?;
@@ -3401,7 +3401,7 @@ pub fn open_pet_settings(app: AppHandle) -> Result<(), String> {
 	let _ = main.unminimize();
 	main.set_focus()
 		.map_err(|e| format!("focus main window: {e}"))?;
-	main.emit("open_pet_settings", ())
+	main.emit("open_pet_settings", voice.unwrap_or(false))
 		.map_err(|e| format!("navigate to Pet settings: {e}"))
 }
 
@@ -4824,7 +4824,7 @@ pub struct CustomProviderTestResult {
 	duration_ms: u128,
 }
 
-fn agent_dir() -> Result<PathBuf, String> {
+pub(crate) fn agent_dir() -> Result<PathBuf, String> {
 	if let Some(configured) = std::env::var_os("PIZZA_CODING_AGENT_DIR") {
 		let configured = configured.to_string_lossy().to_string();
 		if configured == "~" {
