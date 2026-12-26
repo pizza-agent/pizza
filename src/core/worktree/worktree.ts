@@ -122,15 +122,16 @@ export function getManagedWorktreesRoot(): string {
 	return join(homedir(), CONFIG_DIR_NAME, "worktrees");
 }
 
-/** Canonical path helper (realpath-resolved when existing, forward slashes). */
+/** Canonical path helper (native realpath-resolved when existing, forward slashes). */
 export function canonicalPath(p: string): string {
 	let resolved: string;
 	try {
-		resolved = realpathSync(p);
+		resolved = typeof realpathSync.native === "function" ? realpathSync.native(p) : realpathSync(p);
 	} catch {
 		resolved = resolve(p);
 	}
-	return resolved.replace(/\\/g, "/");
+	const forward = resolved.replace(/\\/g, "/");
+	return process.platform === "win32" ? forward.toLowerCase() : forward;
 }
 
 /** Stable identifier for a repository derived from its git common directory. */
