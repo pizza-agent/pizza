@@ -67,12 +67,14 @@
 		"recentJournal": "Recent journal",
 		"journal": "Journal",
 		"dreaming": "Nightly dreams",
-		"dreamHint": "Between 03:00 and 06:00 local time, after 30 idle minutes, your current model reviews yesterday’s chats, saves memories and writes a journal entry. Runs at most once per night and only with new chats. Usage charges may apply.",
+		"dreamHint": "Between 03:00 and 06:00 local time, after 30 idle minutes, Main merges duplicates and clears expired memories. If you chatted yesterday, your current model reviews those chats. Usage charges may apply.",
+		"dreamCounts": "{{added}} added · {{merged}} merged · {{forgotten}} retired",
+		"dreamRecovery": "Removed items stay in Main’s .dream-recovery folder for 7 days.",
 		"dreamError": "Couldn’t save this setting. Please try again.",
 		"dreamStatus": {
 			"running": "Reviewing chats",
 			"completed": "Journal updated",
-			"empty": "No chats to review",
+			"empty": "Nothing to review",
 			"interrupted": "Review interrupted",
 			"failed": "Review incomplete"
 		},

@@ -674,6 +674,8 @@ export interface MainDreamState {
 	date?: string;
 	status?: "running" | "completed" | "empty" | "failed" | "interrupted";
 	noteCount?: number;
+	mergedCount?: number;
+	forgottenCount?: number;
 }
 export interface MainAgentProfile {
 	dreaming?: MainDreamState;

@@ -2,7 +2,7 @@ import { estimateStringTokens } from "../compaction/token-estimation.js";
 
 // Shared by the editable profile and the model-facing view. Only accept flat
 // filenames at the start of bullets, never incidental mentions in prose.
-function parseTopic(line: string): [string, string] | undefined {
+export function parseTopic(line: string): [string, string] | undefined {
 	const match = /^\s*[-*+]\s+(?:\[[^\]]+\]\(([^/\\]+\.md)\)|`([^/\\`]+\.md)`|([^/\\\s`]+?\.md))(?=$|[\s—–:-])\s*(?:[—–:-]\s*)?(.*)$/u.exec(line);
 	if (!match) return undefined;
 	return [(match[1] ?? match[2] ?? match[3]).normalize("NFC"), match[4].trim()];

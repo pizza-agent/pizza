@@ -62,9 +62,9 @@ export class MainDreaming {
 	}
 
 	private record(payload: DreamRunEvent["payload"]): void {
-		const { date, status, noteCount } = payload;
+		const { usage: _usage, ...summary } = payload;
 		const { store, roots } = this.options;
-		writeDreamState(roots.mainDir, { enabled: this.state.enabled, date, status, noteCount });
+		writeDreamState(roots.mainDir, { enabled: this.state.enabled, ...summary });
 		store.append({ type: "DREAM_RUN", actor_id: "runtime", payload });
 	}
 
@@ -77,8 +77,8 @@ export class MainDreaming {
 		if (last && now - last.timestamp < 30 * 60_000) return;
 		const previous = store.query({ types: ["DREAM_RUN"], reverse: true, limit: 1 })[0] as DreamRunEvent | undefined;
 		if (previous && previous.payload.date >= day.date) {
-			const { date, status, noteCount } = previous.payload;
-			writeDreamState(roots.mainDir, { enabled: true, date, status, noteCount });
+			const { usage: _usage, ...summary } = previous.payload;
+			writeDreamState(roots.mainDir, { enabled: true, ...summary });
 			return;
 		}
 
@@ -90,34 +90,36 @@ export class MainDreaming {
 		let usage: TokenUsage | undefined;
 		try {
 			const turns = collectDreamTurns(store, day);
-			if (!turns.length) {
-				this.record({ date, status: "empty" });
-				return;
-			}
 			// Claim the date synchronously before any async work. Never bill for
 			// another try after interruption, failure or a process restart.
 			this.record({ date, status: "running" });
-			const dream = await prepareDream(roots, day, store, turns);
+			const dream = await prepareDream(roots, day, store, turns, signal);
 			signal.throwIfAborted();
 			if (!dream) {
 				this.record({ date, status: "completed" });
 				return;
 			}
-			const client = this.options.client();
-			if (!client) throw new Error("No model configured");
 			if (!this.canDispatch() || this.options.busy()) controller.abort();
 			signal.throwIfAborted();
+			if (!turns.length) {
+				// Exact deduplication and explicit expiry require no provider.
+				const counts = await dream.save();
+				this.record({ date, status: counts ? "completed" : "empty", ...counts });
+				return;
+			}
+			const client = this.options.client();
+			if (!client) throw new Error("No model configured");
 			const result = await client.complete({
 				model: this.options.model(), tools: [], maxTokens: 2048, disableThinking: true, signal,
-				systemPrompt: DREAM_PROMPT, messages: [{ role: "user", content: dream.input, timestamp: now }],
+				systemPrompt: DREAM_PROMPT, messages: [{ role: "user", content: dream.input(), timestamp: now }],
 			});
 			usage = result.usage;
 			if (!this.canDispatch() || this.options.busy()) controller.abort();
 			signal.throwIfAborted();
 			if (result.stopReason !== "stop") throw new Error("Incomplete review");
 			const text = result.content.filter(block => block.type === "text").map(block => block.text).join("");
-			const noteCount = await dream.save(text, signal);
-			this.record({ date, status: "completed", noteCount, usage });
+			const counts = await dream.save(text);
+			this.record({ date, status: "completed", ...counts, usage });
 		} catch {
 			if (!this.disposed) this.record({ date, status: controller.signal.aborted ? "interrupted" : "failed", usage });
 		} finally {

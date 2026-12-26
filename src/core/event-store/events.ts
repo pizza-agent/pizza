@@ -739,6 +739,8 @@ export interface DreamRunEvent extends EventBase {
 		date: string;
 		status: NonNullable<import("../../../packages/protocol/index.js").MainDreamState["status"]>;
 		noteCount?: number;
+		mergedCount?: number;
+		forgottenCount?: number;
 		usage?: import("./types.js").TokenUsage;
 	};
 }

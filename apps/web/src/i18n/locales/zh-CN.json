@@ -67,12 +67,14 @@
 		"recentJournal": "最近的日记",
 		"journal": "日记",
 		"dreaming": "夜间梦境",
-		"dreamHint": "本地时间 03:00–06:00，助理空闲满 30 分钟后，用当前模型回顾前一天的对话，整理记忆并写日记。有新对话才运行，每晚最多一次，可能产生费用。",
+		"dreamHint": "本地时间 03:00–06:00，空闲满 30 分钟后整理记忆，合并重复项并清理过期项。前一天有新对话时会用当前模型回顾，可能产生费用。",
+		"dreamCounts": "新增 {{added}} 条 · 合并 {{merged}} 条 · 遗忘 {{forgotten}} 条",
+		"dreamRecovery": "移除的内容会在 Main 目录的 .dream-recovery 中保留 7 天。",
 		"dreamError": "未能保存梦境设置，请重试。",
 		"dreamStatus": {
 			"running": "正在回顾",
 			"completed": "已写入日记",
-			"empty": "没有可回顾的对话",
+			"empty": "没有需要整理的内容",
 			"interrupted": "回顾已中断",
 			"failed": "回顾未完成"
 		},

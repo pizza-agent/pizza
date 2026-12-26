@@ -18,8 +18,11 @@ export function readDreamState(mainDir: string): MainDreamState {
 		if (!state.date && !state.status) return { enabled: state.enabled };
 		if (typeof state.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(state.date) ||
 			!["running", "completed", "empty", "failed", "interrupted"].includes(state.status)) return { enabled: false };
-		const noteCount = Number.isSafeInteger(state.noteCount) ? state.noteCount : undefined;
-		return { enabled: state.enabled, date: state.date, status: state.status, noteCount };
+		const result: MainDreamState = { enabled: state.enabled, date: state.date, status: state.status };
+		for (const key of ["noteCount", "mergedCount", "forgottenCount"] as const) {
+			if (Number.isSafeInteger(state[key]) && state[key] >= 0) result[key] = state[key];
+		}
+		return result;
 	} catch (error) {
 		return { enabled: (error as NodeJS.ErrnoException).code === "ENOENT" };
 	}

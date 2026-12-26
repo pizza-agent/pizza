@@ -249,6 +249,13 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 						{profile.dreaming.status && <p className="mt-1.5 text-[11px] text-fg/80">
 							{profile.dreaming.date} · {t(`mainAgent.dreamStatus.${profile.dreaming.status}`)}
 						</p>}
+						{profile.dreaming.status === "completed" && profile.dreaming.noteCount != null && <>
+							<p className="mt-1 text-[11px] tabular-nums text-fg/80">{t("mainAgent.dreamCounts", {
+								added: profile.dreaming.noteCount, merged: profile.dreaming.mergedCount ?? 0, forgotten: profile.dreaming.forgottenCount ?? 0,
+							})}</p>
+							{Boolean(profile.dreaming.mergedCount || profile.dreaming.forgottenCount) &&
+								<p className="mt-1 break-words text-[11px] text-muted">{t("mainAgent.dreamRecovery")}</p>}
+						</>}
 						{dreamError && <p role="alert" className="mt-1 text-xs text-danger">{t("mainAgent.dreamError")}</p>}
 					</section>}
 					{journal.entries.length ? renderJournal(journal.entries, true) : empty(t("mainAgent.noJournal"), t("mainAgent.journalPrompt"))}

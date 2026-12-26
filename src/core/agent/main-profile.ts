@@ -52,11 +52,12 @@ export async function readMainDocument(roots: MainAgentRoots | undefined, source
 // Serialize writes to the same canonical file so two UI saves cannot both
 // pass the revision check. Files remain the source of truth for external edits.
 const writes = new Map<string, Promise<unknown>>();
-export async function writeMainDocument(input: MainAgentRoots | undefined, sourceId: string, content: string, expectedRevision: string, signal?: AbortSignal): Promise<MainAgentDocument> {
+export async function writeMainDocument(input: MainAgentRoots | undefined, sourceId: string, content: string, expectedRevision: string, signal?: AbortSignal, expectedPath?: string): Promise<MainAgentDocument> {
 	const roots = requireMain(input);
 	if (typeof content !== "string" || Buffer.byteLength(content, "utf8") > MAX_DOCUMENT_BYTES) throw new Error("Document exceeds 512 KiB");
 	if (typeof expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(expectedRevision)) throw new Error("A document revision is required to save changes");
 	const initial = await readMainDocument(roots, sourceId);
+	if (expectedPath && initial.path !== expectedPath) throw new Error("Document path changed");
 	const previous = writes.get(initial.path) ?? Promise.resolve();
 	const pending = previous.catch(() => {}).then(async () => {
 		const current = await readMainDocument(roots, sourceId);

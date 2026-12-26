@@ -239,8 +239,8 @@ export function getMainAgentGuidelines(memoryDir: string, options?: MainAgentGui
 	guidelines.push(
 		`As a persistent agent, keep lasting preferences confirmed by the user in ${join(memoryDir, "user-profile.md")} (About the User). Never store secrets, guesses or temporary choices. Delegation results are not user preferences.`,
 		"Reserve _context remember for explicitly requested scoped or expiring pins. Keep project details in the project workspace. Avoid duplicate records.",
-		`In ${memoryDir}, _read relevant topic files or dreams/notes.md on demand. Merge related facts under descriptive filenames. Keep _index.md concise (- filename.md — summary), important topics first. Confirm conflicts with the user.`,
-		"Optionally log milestones once in memory/journal/YYYY-MM-DD.md (local). Identity, profile and index refresh next prompt.",
+		`In ${memoryDir}, _read topics or dreams/notes.md as needed. Group facts in descriptive topic files. Keep _index.md brief (- filename.md — summary), priorities first. Confirm conflicts.`,
+		"Use standalone memory bullets. Mark explicit expiry [expires: YYYY-MM-DD]. Log milestones once in memory/journal/YYYY-MM-DD.md (local). Profile and index refresh next prompt.",
 	);
 	return guidelines;
 }
