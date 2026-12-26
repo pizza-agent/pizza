@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * Determine which CI modules need to run for a set of changed repository paths.
  *
@@ -14,6 +12,7 @@
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ALL_MODULES = ["core", "web", "website", "desktop"];
@@ -138,6 +137,6 @@ function main() {
 	}
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
 	main();
 }
