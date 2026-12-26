@@ -280,6 +280,7 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
  * @earendil-works/pi-ai's Model<any> type.
  */
 export interface ModelInfo {
+	audioInput?: boolean;
 	id: string;
 	name: string;
 	api: string;
@@ -316,6 +317,7 @@ export interface DelegationOrigin {
 export type RpcCommand =
 	// Prompting
 	| { id?: string; type: "delegation_reply"; message: string; origin: DelegationOrigin; inReplyTo: string }
+	| { id?: string; type: "prompt_audio"; audioB64: string; provider: string; modelId: string; sessionId: string; threadId?: string }
 	| { id?: string; type: "prompt"; message: string; images?: unknown[]; files?: unknown[]; streamingBehavior?: "steer" | "followUp" }
 	| { id?: string; type: "steer"; message: string; images?: unknown[]; files?: unknown[] }
 	| { id?: string; type: "follow_up"; message: string; images?: unknown[]; files?: unknown[] }
@@ -813,6 +815,7 @@ export interface RpcTokenUsage {
 export type RpcResponse =
 	// Prompting (async - events follow)
 	| { id?: string; type: "response"; command: "delegation_reply"; success: true }
+	| { id?: string; type: "response"; command: "prompt_audio"; success: true }
 	| { id?: string; type: "response"; command: "prompt"; success: true }
 	| { id?: string; type: "response"; command: "steer"; success: true }
 	| { id?: string; type: "response"; command: "follow_up"; success: true }

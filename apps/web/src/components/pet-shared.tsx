@@ -1,3 +1,5 @@
+import { readyProvider, transcribeRecording, voiceStatus, warmVoice } from "@/lib/voice";
+import { invoke } from "@tauri-apps/api/core";
 /**
  * pet-shared.tsx — pet UI shared by the floating window (pet.tsx) and the
  * settings page (PetSettingsPage): the chat pill and shared chip styles.
@@ -17,7 +19,6 @@ export function PetChatPill({
 	input,
 	setInput,
 	onSend,
-	onTranscribe,
 	voice = true,
 	autoFocus = true,
 	sending = false,
@@ -28,8 +29,6 @@ export function PetChatPill({
 	input: string;
 	setInput: (v: string) => void;
 	onSend: () => void;
-	/** Transcribe recorded audio — provided by the host (Tauri transcribe_audio). */
-	onTranscribe?: (audioB64: string, mimeType: string) => Promise<string>;
 	voice?: boolean;
 	autoFocus?: boolean;
 	sending?: boolean;
@@ -60,11 +59,18 @@ export function PetChatPill({
 	};
 
 	const startRecording = async () => {
-		if (!onTranscribe || starting || transcribing || sending) return;
+		if (starting || transcribing || sending) return;
 		onActive?.();
 		setVoiceError("");
 		setStarting(true);
 		try {
+			const provider = readyProvider(await voiceStatus());
+			if (!mountedRef.current) return;
+			if (!provider) {
+				await invoke("open_pet_settings", { voice: true });
+				return;
+			}
+			warmVoice(provider);
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 			if (!mountedRef.current) { stream.getTracks().forEach((t) => t.stop()); return; }
 			streamRef.current = stream;
@@ -79,27 +85,21 @@ export function PetChatPill({
 			rec.ondataavailable = (e) => {
 				if (e.data.size > 0) chunksRef.current.push(e.data);
 			};
-			rec.onstop = () => {
+			const started = Date.now();
+			rec.onstop = async () => {
 				stopStream();
 				const blob = new Blob(chunksRef.current, { type: mimeRef.current });
 				chunksRef.current = [];
 				if (blob.size === 0) return;
-				const reader = new FileReader();
-				reader.onload = async () => {
-					const result = reader.result;
-					if (typeof result !== "string" || !mountedRef.current) return;
-					const b64 = result.slice(result.indexOf(",") + 1);
-					setTranscribing(true);
-					try {
-						const text = await onTranscribe(b64, mimeRef.current);
-						if (text && mountedRef.current) setInput((inputValueRef.current ? inputValueRef.current.trimEnd() + " " : "") + text);
-					} catch (e) {
-						if (mountedRef.current) setVoiceError(String(e));
-					} finally {
-						if (mountedRef.current) setTranscribing(false);
-					}
-				};
-				reader.readAsDataURL(blob);
+				setTranscribing(true);
+				try {
+					const text = await transcribeRecording(provider, blob, Date.now() - started, true);
+					if (text && mountedRef.current) setInput((inputValueRef.current ? inputValueRef.current.trimEnd() + " " : "") + text);
+				} catch (e) {
+					if (mountedRef.current) setVoiceError(String(e));
+				} finally {
+					if (mountedRef.current) setTranscribing(false);
+				}
 			};
 			recorderRef.current = rec;
 			setRecording(true);
@@ -121,14 +121,20 @@ export function PetChatPill({
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
-		mountedRef.current = false;
-		if (recorderRef.current) {
-			recorderRef.current.onstop = null;
-			if (recorderRef.current.state !== "inactive") recorderRef.current.stop();
-		}
-		streamRef.current?.getTracks().forEach((track) => track.stop());
+			mountedRef.current = false;
+			if (recorderRef.current) {
+				recorderRef.current.onstop = null;
+				if (recorderRef.current.state !== "inactive") recorderRef.current.stop();
+			}
+			streamRef.current?.getTracks().forEach((track) => track.stop());
 		};
 	}, []);
+
+	useEffect(() => {
+		if (!recording) return;
+		const timeout = window.setTimeout(stopRecording, 120_000);
+		return () => window.clearTimeout(timeout);
+	}, [recording]);
 
 	return (
 		<div data-nodrag style={{ maxWidth: "100%", width: 256 }} onFocus={onActive}>
@@ -148,7 +154,7 @@ export function PetChatPill({
 				}}
 				style={chatInputStyle}
 			/>
-			{voice && onTranscribe && (
+			{voice && (
 				<button
 					type="button"
 					aria-label={recording ? "Stop recording" : "Record voice"}

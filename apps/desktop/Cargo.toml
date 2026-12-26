@@ -11,7 +11,7 @@ tauri-build = { version = "2.0", features = [] }
 [dependencies]
 tauri = { version = "2.1", features = ["unstable", "devtools"] }
 tauri-plugin-shell = "2.0"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "macros", "sync"] }
 tauri-plugin-dialog = "2.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -23,6 +23,13 @@ base64 = "0.22"
 percent-encoding = "2"
 tauri-plugin-updater = "=2.13.1"
 sha2 = "0.10"
+ring = "0.17"
+whisper-rs = "0.16"
+tempfile = "3"
+fs2 = "0.4"
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

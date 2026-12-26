@@ -1,3 +1,5 @@
+import { finishVoiceRecording, readyProvider, voiceStatus, warmVoice } from "@/lib/voice";
+import { VoiceSettings } from "./VoiceSettings";
 import { COMPACTION_UI_TIMEOUT_MS } from "@tomsun28/pizza-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { useNavigate } from "react-router-dom";
@@ -299,6 +301,22 @@ export function Composer({
 	const [recordSecs, setRecordSecs] = useState(0);
 	const [recordLevel, setRecordLevel] = useState(0);
 	const [interimText, setInterimText] = useState("");
+	const [voiceSetup, setVoiceSetup] = useState(false);
+	const voiceStarting = useRef(false);
+	const sendRecording = useRef(false);
+	const [startingVoice, setStartingVoice] = useState(false);
+	const [canDictate, setCanDictate] = useState(true);
+	const sessionId = state?.sessionId;
+	const threadId = state?.threadId;
+	const providerId = state?.model?.provider;
+	const modelId = state?.model?.id;
+	const audioInput = state?.model?.audioInput;
+	const voiceTarget = useMemo(() => ({
+		workspace, sessionId, threadId, providerId, modelId,
+		native: audioInput && providerId && modelId && sessionId ? { provider: providerId, modelId, sessionId, threadId } : undefined,
+	}), [workspace, sessionId, threadId, providerId, modelId, audioInput]);
+	const voiceDestination = useRef({ target: voiceTarget, onSend, enabled: false });
+	voiceDestination.current = { target: voiceTarget, onSend, enabled: sidecarReady && !sendDisabled && !isRunning };
 	const [voiceError, setVoiceError] = useState<string | null>(null);
 	const [modelMenuOpen, setModelMenuOpen] = useState(false);
 	const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
@@ -460,7 +478,12 @@ export function Composer({
 	useEffect(() => {
 		return () => {
 			recognitionRef.current?.stop();
-			mediaRecorderRef.current?.stop();
+			voiceStarting.current = false;
+			voiceDestination.current.enabled = false;
+			if (mediaRecorderRef.current) {
+				mediaRecorderRef.current.onstop = null;
+				if (mediaRecorderRef.current.state !== "inactive") mediaRecorderRef.current.stop();
+			}
 			mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
 		};
 	}, []);
@@ -737,12 +760,13 @@ export function Composer({
 		setOptimisticModel(m);
 		try {
 			await sendCommandAwait({ type: "set_model", provider: m.provider, modelId: m.id });
+			onRefreshState?.();
 		} catch (e) {
 			console.error("[composer] set_model failed:", e);
 			// Revert on failure.
 			setOptimisticModel(null);
 		}
-	}, []);
+	}, [onRefreshState]);
 
 	const currentThinking = state?.thinkingLevel ?? "off";
 	const handleThinkingChange = useCallback(async (level: string) => {
@@ -991,25 +1015,43 @@ ${insert}`;
 			analyser.smoothingTimeConstant = 0.6;
 			ctx.createMediaStreamSource(stream).connect(analyser);
 			const buf = new Uint8Array(analyser.frequencyBinCount);
-			const tick = () => {
+			let last = 0;
+			const tick = (now: number) => {
 				if (!audioCtxRef.current) return;
+				levelRafRef.current = requestAnimationFrame(tick);
+				// Keep the full composer from re-rendering at the display refresh rate.
+				if (now - last < 65) return;
+				last = now;
 				analyser.getByteFrequencyData(buf);
 				let sum = 0;
 				for (const v of buf) sum += v;
 				setRecordLevel(Math.min(1, sum / buf.length / 140));
-				levelRafRef.current = requestAnimationFrame(tick);
 			};
-			tick();
+			levelRafRef.current = requestAnimationFrame(tick);
 		} catch { /* meter is best-effort */ }
 	}, []);
 
 	const startRecording = useCallback(() => {
 		if (isTauri()) {
-			// Desktop (Tauri): MediaRecorder capture → sidecar transcribe_audio
-			// (voice.pipeline settings) with a Rust/whisper fallback.
+			if (voiceStarting.current) return;
+			voiceStarting.current = true;
+			setStartingVoice(true);
+			sendRecording.current = false;
 			void (async () => {
 				try {
+					const provider = readyProvider(await voiceStatus());
+					if (!voiceStarting.current) return;
+					if (!provider && !voiceTarget.native) {
+						setVoiceSetup(true);
+						return;
+					}
+					setCanDictate(!!provider);
+					if (provider && !voiceTarget.native) warmVoice(provider);
 					const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+					if (!voiceStarting.current) {
+						stream.getTracks().forEach(track => track.stop());
+						return;
+					}
 					mediaStreamRef.current = stream;
 					attachLevelMeter(stream);
 					// audio/mp4 (AAC) plays nicest with WKWebKit + whisper.
@@ -1037,59 +1079,27 @@ ${insert}`;
 							return;
 						}
 						const durationMs = Date.now() - recordStartRef.current;
-						const reader = new FileReader();
-						reader.onload = async () => {
-							const result = reader.result;
-							if (typeof result !== "string") {
-								setTranscribing(false);
-								return;
-							}
-							const comma = result.indexOf(",");
-							const b64 = comma >= 0 ? result.slice(comma + 1) : result;
-							const format = recordMimeRef.current.includes("mp4") ? "mp4"
-								: recordMimeRef.current.includes("wav") ? "wav"
-								: recordMimeRef.current.includes("ogg") ? "ogg"
-								: "webm";
-							try {
-								// 125s: the cli transcriber itself allows 120s and the
-								// first call may pay a local-model load.
-								const resp = await sendCommandAwait<{ text: string; provider: string }>(
-									{ type: "transcribe_audio", audioB64: b64, format, durationMs },
-									125_000,
-								);
-								const text = resp.data?.text;
-								if (text) {
-									setInput((prev) => (prev ? prev.trimEnd() + " " : "") + text);
+						const direct = sendRecording.current;
+						if (voiceDestination.current.target !== voiceTarget || (!direct && !provider)) {
+							setVoiceError(t("voice.interrupted"));
+							setTranscribing(false);
+							return;
+						}
+						const stillActive = () => voiceDestination.current.target === voiceTarget && voiceDestination.current.enabled;
+						void finishVoiceRecording(blob, durationMs, provider, direct ? voiceTarget.native : undefined, stillActive)
+							.then(text => {
+								if (voiceDestination.current.target !== voiceTarget) throw new Error(t("voice.interrupted"));
+								if (text === undefined) return;
+								if (!text.trim()) throw new Error(t("voice.empty"));
+								// Only send the utterance. Preserve existing drafts and attachments.
+								if (direct && stillActive()) voiceDestination.current.onSend(text);
+								else {
+									setInput(prev => (prev ? prev.trimEnd() + " " : "") + text);
+									if (direct) setVoiceError(t("voice.notSent"));
 								}
-							} catch (sidecarErr) {
-								const msg = sidecarErr instanceof Error ? sidecarErr.message : String(sidecarErr);
-								// Only fall back to the Rust bridge (OpenAI whisper-1) when
-								// the sidecar reports no voice pipeline — timeouts and
-								// transcription errors are surfaced as-is.
-								if (/not configured/i.test(msg)) {
-									try {
-										const { invoke } = await import("@tauri-apps/api/core");
-										const text = await invoke<string>("transcribe_audio", {
-											audioB64: b64,
-											mimeType: recordMimeRef.current,
-										});
-										if (text) {
-											setInput((prev) => (prev ? prev.trimEnd() + " " : "") + text);
-										}
-									} catch (rustErr) {
-										console.error("[composer] transcribe fallback failed:", rustErr);
-										setVoiceError(rustErr instanceof Error ? rustErr.message : String(rustErr));
-									}
-								} else {
-									console.error("[composer] transcribe failed:", sidecarErr);
-									setVoiceError(msg);
-								}
-							} finally {
-								setTranscribing(false);
-							}
-						};
-						reader.onerror = () => setTranscribing(false);
-						reader.readAsDataURL(blob);
+							})
+							.catch(e => setVoiceError(e instanceof Error ? e.message : String(e)))
+							.finally(() => setTranscribing(false));
 					};
 					mediaRecorderRef.current = recorder;
 					recordStartRef.current = Date.now();
@@ -1104,6 +1114,9 @@ ${insert}`;
 					setRecording(false);
 					setTranscribing(false);
 					setVoiceError(e instanceof Error ? e.message : String(e));
+				} finally {
+					voiceStarting.current = false;
+					setStartingVoice(false);
 				}
 			})();
 			return;
@@ -1151,7 +1164,7 @@ ${insert}`;
 		setRecordSecs(0);
 		setRecording(true);
 		recognition.start();
-	}, [attachLevelMeter, teardownAudio]);
+	}, [attachLevelMeter, teardownAudio, voiceTarget, t]);
 
 	const stopRecording = useCallback(() => {
 		if (isTauri()) {
@@ -1559,8 +1572,10 @@ ${insert}`;
 		saveDraft(workspace ?? "", { input: "", images: [], files: [] });
 	};
 
-	const canSend =
-		sidecarReady && !sendDisabled && !recording && !transcribing && (!!input.trim() || images.length > 0 || files.length > 0);
+	const voiceProgress = t(sendRecording.current && voiceTarget.native ? "voice.sending" : "composer.transcribing");
+	const canSendVoice = recording && isTauri() && !isRunning;
+	const canSend = sidecarReady && !sendDisabled && !transcribing &&
+		(canSendVoice || (!recording && (!!input.trim() || images.length > 0 || files.length > 0)));
 
 	return (
 		<div className="bg-bg py-4">
@@ -1722,6 +1737,10 @@ ${insert}`;
 							<span>{t("slash.compacting")}</span>
 						</div>
 					)}
+					{voiceSetup && <VoiceSettings close={() => setVoiceSetup(false)} start={() => {
+						setVoiceSetup(false);
+						startRecording();
+					}} />}
 					{voiceError && (
 						<div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
 							<span className="truncate">{voiceError}</span>
@@ -1770,6 +1789,7 @@ ${insert}`;
 										</span>
 										<button
 											type="button"
+											disabled={isTauri() && !canDictate}
 											onClick={stopRecording}
 											className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-danger text-white transition-colors hover:opacity-90"
 											title={t("composer.finishRecording")}
@@ -1780,7 +1800,7 @@ ${insert}`;
 								) : (
 									<>
 										<Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
-										<span className="flex-1 text-sm text-muted">{t("composer.transcribing")}</span>
+										<span className="flex-1 text-sm text-muted">{voiceProgress}</span>
 									</>
 								)}
 							</div>
@@ -2210,7 +2230,7 @@ ${insert}`;
 							{/* Mic */}
 							<button
 								type="button"
-								disabled={!hasSpeechSupport || !sidecarReady || transcribing}
+								disabled={!hasSpeechSupport || !sidecarReady || startingVoice || transcribing || (recording && isTauri() && !canDictate)}
 								onClick={recording ? stopRecording : startRecording}
 								className={cn(
 									"flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:opacity-40",
@@ -2222,13 +2242,13 @@ ${insert}`;
 								)}
 								title={
 									transcribing
-										? t("composer.transcribing")
+										? voiceProgress
 										: recording
 											? t("composer.finishRecording")
 											: t("composer.voiceInput")
 								}
 							>
-								{transcribing ? (
+								{startingVoice || transcribing ? (
 									<Loader2 className="h-4 w-4 animate-spin" />
 								) : recording ? (
 									<Square className="h-3.5 w-3.5 fill-current" />
@@ -2250,7 +2270,10 @@ ${insert}`;
 							) : (
 								<button
 									type="button"
-									onClick={handleSend}
+									onClick={canSendVoice ? () => {
+										sendRecording.current = true;
+										stopRecording();
+									} : handleSend}
 									disabled={!canSend}
 									className={cn(
 										"flex h-8 w-8 items-center justify-center rounded-full transition-colors",
@@ -2258,7 +2281,7 @@ ${insert}`;
 											? "bg-accent text-accent-fg hover:opacity-90"
 											: "bg-border text-muted",
 									)}
-									title={t("composer.send")}
+									title={t(canSendVoice ? voiceTarget.native ? "voice.sendAudio" : "voice.send" : "composer.send")}
 								>
 									<ArrowUp className="h-4 w-4" />
 								</button>
@@ -2267,7 +2290,7 @@ ${insert}`;
 					</div>
 				</div>
 				<div className="mt-2 text-center text-[11px] text-muted">
-					{t("composer.sendHint")}
+					{canSendVoice && voiceTarget.native ? t("voice.nativeHint", { model: voiceTarget.native.modelId }) : t(canSendVoice ? "voice.hint" : "composer.sendHint")}
 				</div>
 			</div>
 			<Modal

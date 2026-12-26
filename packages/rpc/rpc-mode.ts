@@ -27,6 +27,7 @@ import type { AgentMessage } from "../../src/core/agent/types.js";
 import { estimateContextUsage } from "../../src/core/facade/extension-binding.js";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import { computeMessageStats, type SessionStats } from "../../src/core/session/session-stats.js";
+import { beginAudioTurn, supportsAudioInput } from "../../src/core/models/audio-input.js";
 import { testModel } from "../../src/core/models/model-test.js";
 import type {
 	ExtensionUIContext,
@@ -616,7 +617,7 @@ function getFacadeSessionState(facade: SessionFacade, projection: SessionProject
 			interactions: Boolean(facade.extensionRunner?.getAllRegisteredCliCommands().some(c => c.name === "_interact")),
 		},
 		isMainAgent: Boolean(facade.mainAgent),
-		model: resolvedModel,
+		model: resolvedModel && { ...resolvedModel, audioInput: supportsAudioInput(resolvedModel) },
 		thinkingLevel: (facade.thinkingLevel ?? "off") as RpcSessionState["thinkingLevel"],
 		isStreaming: facade.isRunning,
 		isCompacting: false,
@@ -1179,6 +1180,25 @@ export async function runRpcModeWithFacade(
 			case "delegation_reply":
 				await enqueueSessionWork(() => deliverDelegationReply(facade, command.origin, command.message, command.inReplyTo));
 				return success(id, "delegation_reply");
+			case "prompt_audio": {
+				if (facade.isRunning || foregroundSession || foregroundPrompt) return error(id, command.type, "Agent is busy");
+				const desc = facade.getProjection().getDescriptor();
+				const model = facade.modelRegistry?.find(facade.model.provider, facade.model.model_id);
+				if (!model || model.id !== command.modelId || model.provider !== command.provider ||
+					desc.session_id !== command.sessionId || (command.threadId && desc.thread_id !== command.threadId)) {
+					return error(id, command.type, "Voice target changed. Record again.");
+				}
+				try {
+					const turn = beginAudioTurn(facade.runtime, model, command.audioB64);
+					foregroundPrompt = facade.prompt(turn.label, undefined, undefined, { threadId: desc.thread_id })
+						.catch(e => output(error(id, command.type, e instanceof Error ? e.message : String(e))))
+						.finally(() => { turn.finish(); foregroundPrompt = undefined; });
+					return success(id, command.type);
+				} catch (e) {
+					return error(id, command.type, e instanceof Error ? e.message : String(e));
+				}
+			}
+
 			case "prompt":
 				// Reject up-front when a turn is already running. The runtime throws
 				// in that case, but the throw lands in the detached promise below —
@@ -1337,7 +1357,7 @@ export async function runRpcModeWithFacade(
 					return error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
 				}
 				facade.setModel(model);
-				return success(id, "set_model", model);
+				return success(id, "set_model", { ...model, audioInput: supportsAudioInput(model) });
 			}
 
 			case "get_available_models": {
@@ -1353,6 +1373,7 @@ export async function runRpcModeWithFacade(
 						id: m.id,
 						name: m.name,
 						api: m.api,
+						audioInput: supportsAudioInput(m),
 						provider: m.provider,
 						reasoning: (m as { reasoning?: boolean }).reasoning,
 						contextWindow: (m as { contextWindow?: number }).contextWindow,
@@ -1710,8 +1731,7 @@ export async function runRpcModeWithFacade(
 			// Desktop dictation: the webview records audio with MediaRecorder and
 			// posts it here; we run the same voice pipeline the channel adapters
 			// use so settings.json `voice` (groq / openai-compatible / cli) is
-			// honored consistently. Returns "not configured" so callers can fall
-			// back to the Rust-side whisper path.
+			// honored consistently. Device-local dictation bypasses this RPC.
 			case "transcribe_audio": {
 				const { createVoicePipeline } = await import("../channels/voice.js");
 				const pipeline = createVoicePipeline(getAgentDir());
