@@ -516,7 +516,9 @@ function resolveVerbLabel(
 	t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
 	if (info.tellInfo) {
-		return info.tellInfo.action === "list" ? t("conversation.tell.list") : t("conversation.tell.send");
+		if (info.tellInfo.action === "list") return t("conversation.tell.list");
+		if (info.tellInfo.action === "status") return t("conversation.tell.status");
+		return t("conversation.tell.send");
 	}
 	if (info.verbKey) return t(`conversation.toolVerbs.${info.verbKey}`);
 	return info.customLabel ?? "";

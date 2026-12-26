@@ -53,6 +53,9 @@ describe("parseTellCommand", () => {
 	it("parses list", () => {
 		expect(parseTellCommand("_tell list")).toEqual({ action: "list" });
 	});
+	it("parses status", () => {
+		expect(parseTellCommand("_tell status")).toEqual({ action: "status" });
+	});
 	it("ignores non-tell commands", () => {
 		expect(parseTellCommand("grep -rn foo .")).toBeNull();
 		expect(parseTellCommand("")).toBeNull();

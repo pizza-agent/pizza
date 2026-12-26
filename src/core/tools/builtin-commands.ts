@@ -12,6 +12,7 @@
 
 import type { Edit } from "./edit-diff.js";
 import { splitShellWordsWithMeta } from "../exec/shell-words.js";
+import { TELL_ACTIONS, type TellAction } from "./tell.js";
 
 // ============================================================================
 // Heredoc Parser
@@ -88,7 +89,7 @@ export type ParsedBuiltinToolInput =
 		{
 			command: "tell";
 			input: {
-				action: "send" | "list";
+				action: TellAction;
 				to?: string;
 				message?: string;
 				timeout?: number;
@@ -378,14 +379,12 @@ function parseHistoryTreeInput(args: string[]): {
 	return { action, session_id: sessionId, query, max_messages: maxMessages, reason };
 }
 
-const TELL_ACTIONS = ["send", "list"] as const;
-type TellAction = (typeof TELL_ACTIONS)[number];
-
 /**
  * Parse the `tell` command args:
  *   tell send <to> <message>
  *   tell send --to <cwd|name> --message "..." [--timeout N]
  *   tell list
+ *   tell status
  *
  * For `send`, the first positional after the action is the destination (`to`)
  * and the rest is joined into the message. `--to` / `--message` flags override

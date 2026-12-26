@@ -47,8 +47,8 @@ export interface AgentMessageInfo {
 export const INTERNAL_MESSAGE_KINDS = new Set(["agent", "cron", "watcher", "user"]);
 
 export interface TellCommandInfo {
-	/** "send" delivers a message; "list" shows known workspaces. */
-	action: "send" | "list";
+	/** "send" delivers a message; "list" shows known workspaces; "status" shows the delegation ledger. */
+	action: "send" | "list" | "status";
 	/** Destination workspace (name or path), when present. */
 	to?: string;
 }
@@ -113,10 +113,10 @@ export function parseAgentMessage(text: string): AgentMessageInfo | null {
  * tool card can be titled "tell → <target>" instead of the raw command.
  */
 export function parseTellCommand(command: string): TellCommandInfo | null {
-	const m = /^\s*_tell\s+(send|list)\b/.exec(command);
+	const m = /^\s*_tell\s+(send|list|status)\b/.exec(command);
 	if (!m) return null;
-	const action = m[1] as "send" | "list";
-	if (action === "list") return { action };
+	const action = m[1] as "send" | "list" | "status";
+	if (action !== "send") return { action };
 	// Flag form first: --to "x" / --to x.
 	const flag = /--to\s+(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command);
 	if (flag) return { action, to: flag[1] ?? flag[2] ?? flag[3] };

@@ -246,12 +246,19 @@ export function describeToolCall(item: TimelineItem): ToolCallPresentation {
 
 		if (head === "_tell") {
 			const tellInfo = parseTellCommand(command) ?? undefined;
+			const verbKey = tellInfo
+				? tellInfo.action === "list"
+					? "tellList"
+					: tellInfo.action === "status"
+						? "tellStatus"
+						: "tellSend"
+				: "tell";
 			return {
 				category: "tell",
 				command,
 				firstLine,
-				verbKey: tellInfo ? (tellInfo.action === "list" ? "tellList" : "tellSend") : "tell",
-				subject: tellInfo?.to ?? rest,
+				verbKey,
+				subject: tellInfo?.to ?? (tellInfo ? "" : rest),
 				tellInfo,
 			};
 		}

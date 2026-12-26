@@ -16,7 +16,7 @@ const KEY = "pizza:main-agent-pet-position:v2";
 const BOX_W = 84;
 
 /** Overlay only. Dragging never updates parent state or message measurements. */
-export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState, running, onOpen, onShowProfile, topInset = 12 }: {
+export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState, running, onOpen, onShowProfile, topInset = 48 }: {
 	profile: MainAgentProfile | null;
 	pet: PetState;
 	running: boolean;
@@ -45,7 +45,7 @@ export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState,
 		const width = Math.max(0, layer.current.clientWidth - BOX_W);
 		const height = Math.max(0, layer.current.clientHeight - 160);
 		const next = position.current;
-		const left = Math.min(width, Math.max(0, x ?? (next ? next.x * width : width / 2)));
+		const left = Math.min(width, Math.max(0, x ?? (next ? next.x * width : Math.max(0, width - 16))));
 		const top = Math.min(height, Math.max(topInset, y ?? (next ? topInset + next.y * (height - topInset) : topInset)));
 		const safeLeft = top < 56 ? Math.min(left, Math.max(0, width - 48)) : left;
 		box.current.style.transform = `translate3d(${safeLeft}px, ${top}px, 0)`;

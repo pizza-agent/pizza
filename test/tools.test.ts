@@ -467,6 +467,11 @@ describe("Coding Agent Tools", () => {
 			expect(parsed.message).toBe("hello there");
 		});
 
+		it("parses tell status for checking the delegation ledger", () => {
+			const parsed = parseTellInput(["status"], undefined);
+			expect(parsed.action).toBe("status");
+		});
+
 		it("should route tell list through the cli tool when the tell option is set", async () => {
 			// cli tool with tell option: tell routes to the tell definition.
 			const tool = createCliTestTool(process.cwd(), { tell: { agentDir: "/tmp/no-such-agent-dir" } });

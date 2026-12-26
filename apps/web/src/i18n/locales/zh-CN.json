@@ -547,7 +547,8 @@
 		},
 		"tell": {
 			"send": "发给",
-			"list": "查看工作区"
+			"list": "查看工作区",
+			"status": "查看委派状态"
 		},
 		"toolVerbs": {
 			"read": "读取",
@@ -558,6 +559,7 @@
 			"tell": "协作消息",
 			"tellSend": "发给",
 			"tellList": "查看工作区",
+			"tellStatus": "查看委派状态",
 			"skill": "技能",
 			"skillLoad": "加载技能",
 			"skillList": "查看技能",
