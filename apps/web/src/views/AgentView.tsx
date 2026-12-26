@@ -16,7 +16,14 @@ import type { MainGreetResult } from "@tomsun28/pizza-protocol";
 import { Conversation, type TimelineItem } from "@/components/Conversation";
 import { Tooltip } from "@/components/Tooltip";
 import { ChatSearch } from "@/components/ChatSearch";
-import { ArrowLeft, ArrowUp, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, AtSign, Search, X } from "lucide-react";
+import {
+	clearWorkspaceFileDragData,
+	getActiveDraggedWorkspaceFile,
+	hasWorkspaceFileDrag,
+	readWorkspaceFileDragData,
+	referenceWorkspaceFileInChat,
+} from "@/lib/workspace-file-drag";
 import { ActiveDelegationsBar } from "@/components/ActiveDelegationsBar";
 import { textMatches } from "@/lib/highlight";
 import { Composer, type ComposerImage, type LoadedFileAttachment } from "@/components/Composer";
@@ -454,6 +461,57 @@ export default function AgentView({
 	const [items, setItems] = useState<TimelineItem[]>([]);
 	const [error, setError] = useState("");
 	const [contextInspectorOpen, setContextInspectorOpen] = useState(false);
+	const [fileDropActive, setFileDropActive] = useState(false);
+	const [fileDropLabel, setFileDropLabel] = useState("");
+	const fileDropDepthRef = useRef(0);
+
+	const handleWorkspaceFileDragEnter = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+		if (!sidecarReady || !hasWorkspaceFileDrag(e.dataTransfer)) return;
+		e.preventDefault();
+		fileDropDepthRef.current += 1;
+		if (fileDropDepthRef.current === 1) {
+			const dragged = getActiveDraggedWorkspaceFile();
+			setFileDropLabel(dragged?.relativePath ?? "");
+			setFileDropActive(true);
+		}
+	}, [sidecarReady]);
+
+	const handleWorkspaceFileDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+		if (!sidecarReady || !hasWorkspaceFileDrag(e.dataTransfer)) return;
+		e.preventDefault();
+		e.dataTransfer.dropEffect = "copy";
+		if (!fileDropActive) {
+			const dragged = getActiveDraggedWorkspaceFile();
+			setFileDropLabel(dragged?.relativePath ?? "");
+			setFileDropActive(true);
+		}
+	}, [sidecarReady, fileDropActive]);
+
+	const handleWorkspaceFileDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+		if (!fileDropActive) return;
+		e.preventDefault();
+		fileDropDepthRef.current = Math.max(0, fileDropDepthRef.current - 1);
+		if (fileDropDepthRef.current === 0) {
+			setFileDropActive(false);
+			setFileDropLabel("");
+		}
+	}, [fileDropActive]);
+
+	const handleWorkspaceFileDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+		if (!hasWorkspaceFileDrag(e.dataTransfer)) return;
+		e.preventDefault();
+		fileDropDepthRef.current = 0;
+		setFileDropActive(false);
+		setFileDropLabel("");
+		const ref = readWorkspaceFileDragData(e.dataTransfer);
+		clearWorkspaceFileDragData();
+		if (ref) {
+			referenceWorkspaceFileInChat({
+				...ref,
+				workspace: ref.workspace || (workspace ?? ""),
+			});
+		}
+	}, [workspace]);
 	// Follow-ups queued while the agent is streaming. These are NOT part of
 	// the conversation yet — they render in a pending strip above the composer
 	// (with a per-item cancel), not as timeline bubbles. An entry leaves the
@@ -1648,7 +1706,25 @@ export default function AgentView({
 	const greetingInFlight = greetingStarted && items.length === 0 && !error;
 
 	return (
-		<div className="relative flex h-full flex-col">
+		<div
+			className="relative flex h-full flex-col"
+			onDragEnter={handleWorkspaceFileDragEnter}
+			onDragOver={handleWorkspaceFileDragOver}
+			onDragLeave={handleWorkspaceFileDragLeave}
+			onDrop={handleWorkspaceFileDrop}
+		>
+			{fileDropActive && (
+				<div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent/10 backdrop-blur-[2px]">
+					<div className="flex max-w-md items-center gap-2 rounded-full border border-accent/40 bg-surface px-4 py-2 text-xs font-medium text-accent shadow-lg">
+						<AtSign className="h-3.5 w-3.5 shrink-0" />
+						<span className="truncate">
+							{fileDropLabel
+								? t("composer.dropFileRefNamed", { path: fileDropLabel })
+								: t("composer.dropFileRef")}
+						</span>
+					</div>
+				</div>
+			)}
 			<div
 				data-tauri-drag-region="deep"
 				className={cn(

@@ -4613,12 +4613,27 @@ fn guess_mime_type(path: &std::path::Path, fallback: &str) -> String {
 		"png" => "image/png",
 		"gif" => "image/gif",
 		"webp" => "image/webp",
+		"bmp" => "image/bmp",
+		"ico" => "image/x-icon",
+		"avif" => "image/avif",
 		"svg" => "image/svg+xml",
+		"mp3" => "audio/mpeg",
+		"wav" => "audio/wav",
+		"ogg" | "oga" => "audio/ogg",
+		"m4a" => "audio/mp4",
+		"aac" => "audio/aac",
+		"flac" => "audio/flac",
+		"opus" => "audio/opus",
+		"mp4" | "m4v" => "video/mp4",
+		"webm" => "video/webm",
+		"mov" => "video/quicktime",
+		"ogv" => "video/ogg",
 		"pdf" => "application/pdf",
 		"txt" | "log" => "text/plain",
-		"md" | "markdown" => "text/markdown",
-		"json" => "application/json",
+		"md" | "markdown" | "mdx" => "text/markdown",
+		"json" | "jsonc" => "application/json",
 		"csv" => "text/csv",
+		"tsv" => "text/tab-separated-values",
 		"html" | "htm" => "text/html",
 		"css" => "text/css",
 		"js" | "mjs" | "cjs" => "text/javascript",
@@ -5918,6 +5933,183 @@ pub async fn read_file(
 		));
 	}
 	std::fs::read_to_string(&full).map_err(|e| format!("read_to_string: {e}"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreviewResult {
+	/// "text" | "image" | "audio" | "video" | "binary" | "too_large"
+	pub kind: String,
+	pub mime_type: String,
+	pub size: u64,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub text: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub data_url: Option<String>,
+}
+
+/// Read a workspace file for rich preview (text, image, SVG, audio, video, or binary metadata).
+/// Uses base64 data URLs for media so they render cleanly under the Tauri CSP.
+#[tauri::command]
+pub async fn read_file_preview(
+	state: tauri::State<'_, BridgeState>,
+	cwd: String,
+	file_path: String,
+) -> Result<FilePreviewResult, String> {
+	if let Some(value) = remote_fs_request(
+		state.inner(),
+		&cwd,
+		"read_file_preview",
+		serde_json::json!({ "filePath": file_path }),
+	)
+	.await?
+	{
+		return serde_json::from_value(value)
+			.map_err(|e| format!("Invalid remote read_file_preview response: {e}"));
+	}
+	let full = resolve_workspace_path(&cwd, Some(&file_path))?;
+	if !full.exists() {
+		return Err(format!("File does not exist: {}", full.display()));
+	}
+	if full.is_dir() {
+		return Err(format!("Path is a directory: {}", full.display()));
+	}
+	let metadata = std::fs::metadata(&full).map_err(|e| format!("metadata: {e}"))?;
+	let size = metadata.len();
+	let mime = guess_mime_type(&full, "application/octet-stream");
+
+	const MAX_TEXT_SIZE: u64 = 2 * 1024 * 1024;
+	const MAX_IMAGE_SIZE: u64 = 10 * 1024 * 1024;
+	const MAX_AUDIO_SIZE: u64 = 15 * 1024 * 1024;
+	const MAX_VIDEO_SIZE: u64 = 20 * 1024 * 1024;
+
+	if mime == "image/svg+xml" {
+		if size > MAX_TEXT_SIZE {
+			return Ok(FilePreviewResult {
+				kind: "too_large".to_string(),
+				mime_type: mime,
+				size,
+				text: None,
+				data_url: None,
+			});
+		}
+		let bytes = std::fs::read(&full).map_err(|e| format!("read: {e}"))?;
+		let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+		let text = String::from_utf8(bytes).ok();
+		return Ok(FilePreviewResult {
+			kind: "image".to_string(),
+			mime_type: mime.clone(),
+			size,
+			text,
+			data_url: Some(format!("data:{mime};base64,{b64}")),
+		});
+	}
+
+	if mime.starts_with("image/") {
+		if size > MAX_IMAGE_SIZE {
+			return Ok(FilePreviewResult {
+				kind: "too_large".to_string(),
+				mime_type: mime,
+				size,
+				text: None,
+				data_url: None,
+			});
+		}
+		let bytes = std::fs::read(&full).map_err(|e| format!("read: {e}"))?;
+		let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+		return Ok(FilePreviewResult {
+			kind: "image".to_string(),
+			mime_type: mime.clone(),
+			size,
+			text: None,
+			data_url: Some(format!("data:{mime};base64,{b64}")),
+		});
+	}
+
+	if mime.starts_with("audio/") {
+		if size > MAX_AUDIO_SIZE {
+			return Ok(FilePreviewResult {
+				kind: "too_large".to_string(),
+				mime_type: mime,
+				size,
+				text: None,
+				data_url: None,
+			});
+		}
+		let bytes = std::fs::read(&full).map_err(|e| format!("read: {e}"))?;
+		let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+		return Ok(FilePreviewResult {
+			kind: "audio".to_string(),
+			mime_type: mime.clone(),
+			size,
+			text: None,
+			data_url: Some(format!("data:{mime};base64,{b64}")),
+		});
+	}
+
+	if mime.starts_with("video/") {
+		if size > MAX_VIDEO_SIZE {
+			return Ok(FilePreviewResult {
+				kind: "too_large".to_string(),
+				mime_type: mime,
+				size,
+				text: None,
+				data_url: None,
+			});
+		}
+		let bytes = std::fs::read(&full).map_err(|e| format!("read: {e}"))?;
+		let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+		return Ok(FilePreviewResult {
+			kind: "video".to_string(),
+			mime_type: mime.clone(),
+			size,
+			text: None,
+			data_url: Some(format!("data:{mime};base64,{b64}")),
+		});
+	}
+
+	if size > MAX_TEXT_SIZE {
+		return Ok(FilePreviewResult {
+			kind: "too_large".to_string(),
+			mime_type: mime,
+			size,
+			text: None,
+			data_url: None,
+		});
+	}
+
+	let bytes = std::fs::read(&full).map_err(|e| format!("read: {e}"))?;
+	// Treat files with NUL bytes in the leading sample or invalid UTF-8 as binary.
+	let sample_len = bytes.len().min(8192);
+	if bytes[..sample_len].contains(&0) {
+		return Ok(FilePreviewResult {
+			kind: "binary".to_string(),
+			mime_type: mime,
+			size,
+			text: None,
+			data_url: None,
+		});
+	}
+	match String::from_utf8(bytes) {
+		Ok(text) => Ok(FilePreviewResult {
+			kind: "text".to_string(),
+			mime_type: if mime == "application/octet-stream" {
+				"text/plain".to_string()
+			} else {
+				mime
+			},
+			size,
+			text: Some(text),
+			data_url: None,
+		}),
+		Err(_) => Ok(FilePreviewResult {
+			kind: "binary".to_string(),
+			mime_type: mime,
+			size,
+			text: None,
+			data_url: None,
+		}),
+	}
 }
 
 // --- Recursive file search (for the composer @ mention menu) ---

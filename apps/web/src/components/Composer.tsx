@@ -33,6 +33,7 @@ import type { RpcSessionState, RpcContextUsage, RpcTokenUsage, ModelInfo } from 
 import type { WorkspaceMeta, ScheduledTaskSummary } from "@/lib/types";
 import { resolveScheduleScope } from "@/lib/schedule-scope";
 import { COMPOSER_PREFILL_EVENT, type ComposerPrefillDetail } from "@/lib/composer-prefill";
+import { COMPOSER_ATTACH_FILE_EVENT, type WorkspaceFileRef } from "@/lib/workspace-file-drag";
 import { Z } from "@/lib/z-index";
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
@@ -1366,6 +1367,58 @@ ${insert}`;
 		};
 		window.addEventListener(COMPOSER_PREFILL_EVENT, onPrefill as EventListener);
 		return () => window.removeEventListener(COMPOSER_PREFILL_EVENT, onPrefill as EventListener);
+	}, [workspace]);
+
+	// Listen for workspace file references dragged or clicked from Explorer / Source Control.
+	useEffect(() => {
+		const onAttachWorkspaceFile = (e: Event) => {
+			const detail = (e as CustomEvent<WorkspaceFileRef>).detail;
+			if (!detail || (detail.workspace && workspace && !samePath(detail.workspace, workspace))) return;
+			const attachment: LoadedFileAttachment = {
+				kind: "file",
+				absolutePath: detail.absolutePath,
+				relativePath: detail.relativePath,
+				mimeType: detail.isDir ? "application/x-directory" : "",
+				name: detail.name,
+				size: detail.size,
+			};
+			setFiles((prev) => {
+				if (prev.some((f) => f.absolutePath === attachment.absolutePath)) return prev;
+				return [...prev, attachment];
+			});
+			const token = `@${detail.relativePath}`;
+			setInput((prev) => {
+				if (prev.includes(token)) return prev;
+				const el = textareaRef.current;
+				if (el && document.activeElement === el && typeof el.selectionStart === "number") {
+					const start = el.selectionStart;
+					const end = el.selectionEnd ?? start;
+					const before = prev.slice(0, start);
+					const after = prev.slice(end);
+					const leadingSpace = before.length > 0 && !/\s$/.test(before) ? " " : "";
+					const trailingSpace = after.length > 0 && !/^\s/.test(after) ? " " : " ";
+					const inserted = `${leadingSpace}${token}${trailingSpace}`;
+					const next = `${before}${inserted}${after}`;
+					requestAnimationFrame(() => {
+						el.focus();
+						const pos = before.length + inserted.length;
+						el.setSelectionRange(pos, pos);
+					});
+					return next;
+				}
+				const next = prev.trim() ? `${prev.trimEnd()} ${token} ` : `${token} `;
+				requestAnimationFrame(() => {
+					const target = textareaRef.current;
+					if (target) {
+						target.focus();
+						target.setSelectionRange(next.length, next.length);
+					}
+				});
+				return next;
+			});
+		};
+		window.addEventListener(COMPOSER_ATTACH_FILE_EVENT, onAttachWorkspaceFile as EventListener);
+		return () => window.removeEventListener(COMPOSER_ATTACH_FILE_EVENT, onAttachWorkspaceFile as EventListener);
 	}, [workspace]);
 
 	// --- Drag-and-drop wiring ----------------------------------------------

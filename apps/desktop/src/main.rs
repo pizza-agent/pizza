@@ -64,6 +64,7 @@ fn main() {
 			bridge::transcribe_audio,
 			bridge::list_dir,
 			bridge::read_file,
+			bridge::read_file_preview,
 			bridge::read_voice_clip,
 			bridge::search_files,
 			bridge::open_in_editor,
