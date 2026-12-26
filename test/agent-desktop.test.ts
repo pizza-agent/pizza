@@ -337,6 +337,10 @@ describe("agent-desktop simulated CLI", () => {
 			desktopBuiltinCommand.parseArguments!(["press", "cmdorctrl+q"], undefined, { quoteDelimitersConsumed: 0 }),
 		);
 		expect(crossPlatformQuit.forceApproval).toBe(true);
+		const ctrlQuit = desktopBuiltinCommand.classify!(
+			desktopBuiltinCommand.parseArguments!(["press", "ctrl+q"], undefined, { quoteDelimitersConsumed: 0 }),
+		);
+		expect(ctrlQuit.forceApproval).toBe(true);
 		const closeApp = desktopBuiltinCommand.classify!(
 			desktopBuiltinCommand.parseArguments!(["close-app", "--app", "Mail"], undefined, { quoteDelimitersConsumed: 0 }),
 		);
