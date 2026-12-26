@@ -139,19 +139,44 @@ const DESTRUCTIVE_KEYS = new Set([
 	"ctrl+return",
 	"control+enter",
 	"control+return",
+	"cmdorctrl+enter",
+	"cmdorctrl+return",
 	"cmd+q",
+	"cmdorctrl+q",
 	"alt+f4",
 	"cmd+w",
 	"ctrl+w",
 	"control+w",
+	"cmdorctrl+w",
 	"cmd+delete",
 	"cmd+backspace",
+	"cmdorctrl+delete",
+	"cmdorctrl+backspace",
 ]);
 
 const DESTRUCTIVE_NAME =
 	/\b(send|pay|paid|purchase|buy|checkout|delete|remove|erase|logout|log out|sign out|signout|transfer|subscribe|unsubscribe|deactivate)\b|place order|confirm payment|change password|delete account|close account|account settings/i;
 
 const REF_RE = /@[A-Za-z0-9]+:e\d+/g;
+
+export interface DesktopDisplayOptions {
+	/** Output raw structured JSON instead of compact indented tree text. */
+	json?: boolean;
+	/** Filter snapshot tree to elements matching substring + ancestors. */
+	query?: string;
+	/** Skip automatic post-action follow-up snapshot diff. */
+	noObserve?: boolean;
+	/** Force automatic post-action follow-up snapshot diff. */
+	observe?: boolean;
+	/** Include background helper processes in list-apps. */
+	all?: boolean;
+	/** Screenshot max edge in pixels (for inline image resizing). */
+	maxEdge?: number;
+	/** Screenshot JPEG quality (1-100). */
+	quality?: number;
+	/** Screenshot image format (`png` or `jpeg`). */
+	format?: "png" | "jpeg";
+}
 
 export interface DesktopParams {
 	subcommand: string;
@@ -161,6 +186,8 @@ export interface DesktopParams {
 	secretRef?: number;
 	/** Accessible names of the targeted refs, when this workspace has indexed them. */
 	targetNames: string[];
+	/** Pizza-level display/observation options stripped before invoking vendor CLI. */
+	options?: DesktopDisplayOptions;
 }
 
 export interface RefFreshness {
@@ -434,15 +461,96 @@ export function redactDesktopCommandLine(command: string): string {
 	return [...words.slice(0, 2), ...consumed.args, "--secret-ref", String(consumed.secretRef)].map(quoteWord).join(" ");
 }
 
+/** Expand cross-platform `cmdorctrl+...` key combos for the current OS. */
+export function normalizeDesktopKeyArgs(subcommand: string, args: readonly string[], platform = process.platform): string[] {
+	if (subcommand !== "press") return [...args];
+	const mod = platform === "darwin" ? "cmd" : "ctrl";
+	return args.map((token) => token.replace(/\bcmdorctrl\b/gi, mod));
+}
+
+/** Extract Pizza-only display/observation flags so they are not passed to agent-desktop. */
+export function extractDisplayOptions(args: readonly string[]): { args: string[]; options: DesktopDisplayOptions } {
+	const out: string[] = [];
+	const options: DesktopDisplayOptions = {};
+	for (let i = 0; i < args.length; i++) {
+		const token = args[i]!;
+		if (token === "--json") {
+			options.json = true;
+			continue;
+		}
+		if (token === "--no-observe" || token === "--no-snapshot") {
+			options.noObserve = true;
+			continue;
+		}
+		if (token === "--observe") {
+			options.observe = true;
+			continue;
+		}
+		if (token === "--all") {
+			options.all = true;
+			continue;
+		}
+		if (token === "--jpeg") {
+			options.format = "jpeg";
+			continue;
+		}
+		if (token === "--query") {
+			options.query = args[++i] ?? "";
+			continue;
+		}
+		if (token.startsWith("--query=")) {
+			options.query = token.slice("--query=".length);
+			continue;
+		}
+		if (token === "--max-edge") {
+			const val = Number(args[++i]);
+			if (Number.isFinite(val) && val > 0) options.maxEdge = Math.round(val);
+			continue;
+		}
+		if (token.startsWith("--max-edge=")) {
+			const val = Number(token.slice("--max-edge=".length));
+			if (Number.isFinite(val) && val > 0) options.maxEdge = Math.round(val);
+			continue;
+		}
+		if (token === "--quality") {
+			const val = Number(args[++i]);
+			if (Number.isFinite(val) && val >= 1 && val <= 100) options.quality = Math.round(val);
+			continue;
+		}
+		if (token.startsWith("--quality=")) {
+			const val = Number(token.slice("--quality=".length));
+			if (Number.isFinite(val) && val >= 1 && val <= 100) options.quality = Math.round(val);
+			continue;
+		}
+		if (token === "--format") {
+			const fmt = (args[++i] ?? "").toLowerCase();
+			if (fmt === "jpeg" || fmt === "jpg") options.format = "jpeg";
+			else if (fmt === "png") options.format = "png";
+			continue;
+		}
+		if (token.startsWith("--format=")) {
+			const fmt = token.slice("--format=".length).toLowerCase();
+			if (fmt === "jpeg" || fmt === "jpg") options.format = "jpeg";
+			else if (fmt === "png") options.format = "png";
+			continue;
+		}
+		out.push(token);
+	}
+	return { args: out, options };
+}
+
 export function parseDesktopInvocation(args: string[], heredoc?: string): DesktopParams {
 	const first = args[0]?.toLowerCase();
 	const subcommand = first && first !== "--help" && first !== "-h" ? first : "help";
-	const consumed = consumeSecretArgs(subcommand, args.slice(subcommand === "help" ? 0 : 1), heredoc);
+	const rawRest = args.slice(subcommand === "help" ? 0 : 1);
+	const { args: withoutDisplay, options } = extractDisplayOptions(rawRest);
+	const consumed = consumeSecretArgs(subcommand, withoutDisplay, heredoc);
 	return {
 		subcommand,
-		args: consumed.args,
+		args: normalizeDesktopKeyArgs(subcommand, consumed.args),
 		secretRef: consumed.secretRef,
 		targetNames: [],
+		options,
 	};
 }
 
@@ -451,7 +559,7 @@ export function secretText(secretRef: number | undefined): string | undefined {
 	return peekSecret(secretRef);
 }
 
-export const SECRET_NAME_KEY = /password|token|cookie|authorization|secret|api[-_]?key/i;
+export const SECRET_NAME_KEY = /password|token|cookie|authorization|secret|api[\s_-]?key/i;
 
 const SECRET_KEY = SECRET_NAME_KEY;
 

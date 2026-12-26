@@ -14,8 +14,8 @@ function fakeFfi(calls: string[] = []): FfiAdapter {
 			calls.push(`snapshot:${options.app ?? "none"}:${options.maxDepth}:${options.compact}:${sessionId ?? "nosession"}`);
 			return JSON.stringify({ ok: true, command: "snapshot", data: { ref_count: 3 } });
 		},
-		executeRef: (ref: string, action: ArrayBuffer, sessionId?: string) => {
-			calls.push(`execute:${ref}:${new DataView(action).getInt32(0, true)}:${sessionId ?? "nosession"}`);
+		executeRef: (ref: string, action: ArrayBuffer, sessionId?: string, policy?: number) => {
+			calls.push(`execute:${ref}:${new DataView(action).getInt32(0, true)}:${sessionId ?? "nosession"}:${policy ?? 0}`);
 			return JSON.stringify({ ok: true, command: "execute_by_ref" });
 		},
 		version: () => JSON.stringify({ ok: true, command: "version", data: { version: "1.3.1" } }),
@@ -50,10 +50,35 @@ describe("dispatchViaFfi", () => {
 		expect(dispatchViaFfi(fakeFfi(), ["snapshot", "--root", "@s1:e2"])).toBeNull();
 	});
 
-	it("executes click kind 0 by ref", () => {
+	it("executes click kind 0 by ref and forwards --headed policy without eating the ref", () => {
 		const calls: string[] = [];
 		dispatchViaFfi(fakeFfi(calls), ["click", "@s1:e2", "--session", "s1"]);
-		expect(calls[0]).toBe("execute:@s1:e2:0:s1");
+		expect(calls[0]).toBe("execute:@s1:e2:0:s1:0");
+
+		dispatchViaFfi(fakeFfi(calls), ["click", "--headed", "@s1:e2", "--session", "s1"]);
+		expect(calls[1]).toBe("execute:@s1:e2:0:s1:2");
+
+		dispatchViaFfi(fakeFfi(calls), ["focus", "@s1:e3"]);
+		expect(calls[2]).toBe("execute:@s1:e3:5:nosession:0");
+
+		dispatchViaFfi(fakeFfi(calls), ["scroll-to", "@s1:e4"]);
+		expect(calls[3]).toBe("execute:@s1:e4:13:nosession:0");
+	});
+
+	it("falls back for --skeleton snapshots and serves permissions via FFI status", () => {
+		expect(dispatchViaFfi(fakeFfi(), ["snapshot", "--app", "Finder", "--skeleton", "-i"])).toBeNull();
+		expect(dispatchViaFfi(fakeFfi(), ["permissions", "--guide"])).toBeNull();
+
+		const ffiWithPerms = fakeFfi();
+		ffiWithPerms.status = () =>
+			JSON.stringify({
+				ok: true,
+				command: "status",
+				data: { permissions: { accessibility: { state: "granted" }, screen_recording: { state: "granted" } } },
+			});
+		const permRes = dispatchViaFfi(ffiWithPerms, ["permissions"]);
+		expect(permRes?.code).toBe(0);
+		expect(JSON.parse(permRes!.stdout).data.accessibility.state).toBe("granted");
 	});
 
 	it("sends type text via stdin secret", () => {
@@ -67,7 +92,7 @@ describe("dispatchViaFfi", () => {
 	it("maps scroll direction and amount", () => {
 		const calls: string[] = [];
 		dispatchViaFfi(fakeFfi(calls), ["scroll", "@s1:e1", "--direction", "down", "--amount", "3"]);
-		expect(calls[0]).toBe("execute:@s1:e1:12:nosession");
+		expect(calls[0]).toBe("execute:@s1:e1:12:nosession:0");
 	});
 
 	it("returns null for commands outside the FFI subset", () => {
@@ -75,7 +100,7 @@ describe("dispatchViaFfi", () => {
 			["find", "--app", "Notes", "--role", "button"],
 			["get", "@s1:e1", "--property", "value"],
 			["list-windows"],
-			["permissions"],
+			["permissions", "--guide"],
 			["clipboard-get"],
 			["clipboard-set", "x"],
 			["screenshot"],

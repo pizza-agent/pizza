@@ -11,6 +11,7 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFi
 import { join } from "node:path";
 import { getAgentDir } from "../../config.js";
 import type { CompactElement } from "./policy.js";
+import type { DesktopTreeSnapshotState } from "./tree-format.js";
 
 export interface DesktopElementRecord {
 	name?: string;
@@ -25,6 +26,10 @@ export interface DesktopThreadBinding {
 	app?: string;
 	/** Surface that produced the current snapshot, such as `menubar` or `dock`. */
 	surface?: string;
+	/** Snapshot arguments (e.g. `--app Notes -i --compact`) used for auto-observe follow-ups. */
+	lastSnapshotArgs?: string[];
+	/** Last formatted tree signature for incremental post-action diffs. */
+	lastTree?: DesktopTreeSnapshotState;
 	elements: Record<string, DesktopElementRecord>;
 }
 

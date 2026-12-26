@@ -14,9 +14,11 @@
  */
 export function resolveCliSpawn(): { cliPath: string; binary: boolean } {
 	const argv1 = process.argv[1] ?? "";
-	const isNode = /(?:^|[\\/])(node|node\.exe)$/i.test(process.execPath);
+	const isJsRuntime = /(?:^|[\\/])(node|node\.exe|bun|bun\.exe)$/i.test(process.execPath);
+	const isBunCompiled = argv1.startsWith("/$bunfs/") || argv1.startsWith("B:\\~BUN\\");
+	const isScript = isJsRuntime && !isBunCompiled;
 	return {
-		cliPath: isNode ? (argv1 || "dist/src/cli.js") : process.execPath,
-		binary: !isNode,
+		cliPath: isScript ? (argv1 || "dist/src/cli.js") : process.execPath,
+		binary: !isScript,
 	};
 }

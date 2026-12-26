@@ -5,22 +5,23 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, openSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { connect } from "node:net";
+import { fileURLToPath } from "node:url";
 import { resolveCliSpawn } from "../../../packages/rpc/cli-spawn.js";
+import { getAgentDir } from "../../config.js";
 import type { DesktopRunOptions, DesktopRunResult } from "./runner.js";
 import { workerSocketPath, workerTokenPath } from "./worker-paths.js";
 
 const REQUEST_TIMEOUT_MS = 120_000;
-const SPAWN_WAIT_MS = 5_000;
+const SPAWN_WAIT_MS = 2_500;
 const RESPAWN_COOLDOWN_MS = 10_000;
 
 let lastSpawnAt = 0;
 
 function socketPath(): string {
-	return workerSocketPath();
+	return workerSocketPath(getAgentDir());
 }
 
 function probe(path: string): Promise<boolean> {
@@ -34,14 +35,35 @@ function probe(path: string): Promise<boolean> {
 	});
 }
 
+function resolveWorkerEntry(): { cliPath: string; binary: boolean } | undefined {
+	const resolved = resolveCliSpawn();
+	if (resolved.binary) return resolved;
+	// Only re-use argv1 when it is actually Pizza's CLI entry point; under test
+	// runners (vitest) or ad-hoc scripts, fall back to dist/src/cli.js next to
+	// this package so we never respawn the test runner as a desktop worker.
+	if (/(?:^|[\\/])(cli|pizza)(\.[cm]?[jt]s)?$/i.test(resolved.cliPath) && existsSync(resolved.cliPath)) {
+		return resolved;
+	}
+	const here = dirname(fileURLToPath(import.meta.url));
+	for (const rel of ["../../cli.js", "../../../../dist/src/cli.js"]) {
+		const candidate = join(here, rel);
+		if (existsSync(candidate)) return { cliPath: candidate, binary: false };
+	}
+	return undefined;
+}
+
 /** Spawn `pizza --mode desktop-worker` detached, reusing the CLI spawn rules
  * the gateway daemon uses. Prefers Bun for the script form so the FFI path is
  * available in dev too; falls back to node (worker then CLI-fallbacks). */
-function spawnWorker(path: string): void {
-	const { cliPath, binary } = resolveCliSpawn();
-	const logPath = join(homedir(), ".pizza", "desktop-worker.log");
+function spawnWorker(path: string): { exited: () => boolean } | undefined {
+	const entry = resolveWorkerEntry();
+	if (!entry) return undefined;
+	const { cliPath, binary } = entry;
+	const logDir = getAgentDir();
+	const logPath = join(logDir, "desktop-worker.log");
 	let stdio: "ignore" | ["ignore", number, number] = "ignore";
 	try {
+		mkdirSync(logDir, { recursive: true });
 		const fd = openSync(logPath, "a");
 		stdio = ["ignore", fd, fd];
 	} catch {
@@ -57,11 +79,18 @@ function spawnWorker(path: string): void {
 	// every command. PIZZA_DESKTOP_WORKER_BUN overrides the lookup.
 	const command = binary ? cliPath : isBun ? process.execPath : findBun() ?? "node";
 	const args = binary ? ["--mode", "desktop-worker"] : [cliPath, "--mode", "desktop-worker"];
+	let didExit = false;
 	const child = spawn(command, args, { detached: true, stdio, env });
 	// An unhandled 'error' event on a ChildProcess throws — a spawn failure
 	// (missing binary, EACCES) must never take down the agent.
-	child.on("error", () => {});
+	child.on("error", () => {
+		didExit = true;
+	});
+	child.on("exit", () => {
+		didExit = true;
+	});
 	child.unref();
+	return { exited: () => didExit };
 }
 
 function findBun(): string | undefined {
@@ -77,20 +106,27 @@ function findBun(): string | undefined {
 
 async function ensureWorker(path: string): Promise<boolean> {
 	if (await probe(path)) return true;
-	// Respawn on every cooldown window so a crashed or wedged worker self-heals;
-	// a first spawn that never came up does not permanently disable the path.
-	if (Date.now() - lastSpawnAt > RESPAWN_COOLDOWN_MS || lastSpawnAt === 0) {
-		lastSpawnAt = Date.now();
-		try {
-			spawnWorker(path);
-		} catch {
-			return false;
-		}
+	// If a recent spawn already failed within the cooldown window, fail fast
+	// (0ms) to the CLI fallback instead of burning SPAWN_WAIT_MS on every call.
+	const now = Date.now();
+	if (lastSpawnAt !== 0 && now - lastSpawnAt <= RESPAWN_COOLDOWN_MS) {
+		return false;
 	}
+	lastSpawnAt = now;
+	let spawned: { exited: () => boolean } | undefined;
+	try {
+		spawned = spawnWorker(path);
+	} catch {
+		return false;
+	}
+	if (!spawned) return false;
 	const deadline = Date.now() + SPAWN_WAIT_MS;
+	let interval = 50;
 	while (Date.now() < deadline) {
 		if (await probe(path)) return true;
-		await new Promise((resolvePromise) => setTimeout(resolvePromise, 150));
+		if (spawned.exited()) return false;
+		await new Promise((resolvePromise) => setTimeout(resolvePromise, interval));
+		interval = Math.min(interval + 25, 150);
 	}
 	return false;
 }
