@@ -10,6 +10,25 @@ describe("parseKeyChord", () => {
 		expect(parseKeyChord("Shift+Tab")).toMatchObject({ key: "Tab", modifiers: 8 });
 	});
 
+	it("expands ControlOrMeta per platform and attaches editing commands", () => {
+		expect(parseKeyChord("ControlOrMeta+A", "darwin")).toMatchObject({
+			key: "a",
+			code: "KeyA",
+			modifiers: 4,
+			commands: ["selectAll"],
+		});
+		expect(parseKeyChord("ControlOrMeta+A", "linux")).toMatchObject({
+			key: "a",
+			code: "KeyA",
+			modifiers: 2,
+			commands: ["selectAll"],
+		});
+		expect(parseKeyChord("CmdOrCtrl+Shift+Z", "darwin")).toMatchObject({
+			modifiers: 12,
+			commands: ["redo"],
+		});
+	});
+
 	it("rejects an empty or unknown chord", () => {
 		expect(() => parseKeyChord("")).toThrow(/key requires/);
 		expect(() => parseKeyChord("Control+NotAKey")).toThrow(/Unknown key/);
