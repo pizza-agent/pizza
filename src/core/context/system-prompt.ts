@@ -77,8 +77,11 @@ function buildEnvironmentSection(cwd: string, eventStorePath?: string, isMainAge
 	// comes from Git Bash/Cygwin), not $SHELL/$COMSPEC which may be unset or
 	// point at cmd.exe and mislead the model about available syntax.
 	let shell: string;
+	let shellKind = "bash";
 	try {
-		shell = getShellConfig().shell;
+		const config = getShellConfig();
+		shell = config.shell;
+		shellKind = config.kind ?? "bash";
 	} catch {
 		shell = process.env.SHELL || "unknown";
 	}
@@ -91,7 +94,7 @@ You are being called in the following environment:
  - ${isMainAgent ? "Home directory (your files and long-term memory live here — it is not a project workspace)" : "Primary working directory"}: ${resolvedCwd}
  - Is Git repository: ${isGit ? "Yes" : "No"}
  - Platform: ${platform}
- - Shell: ${shell}
+ - Shell: ${shell}${shellKind === "powershell" ? " (PowerShell 7 syntax; no POSIX bash shims)" : ""}
  - Node.js version: ${nodeVersion}
  - OS version: ${osVersion}${eventStorePath ? `
  - Workspace event store (session history/logs; browse via _history_tree): ${eventStorePath}` : ""}
@@ -351,6 +354,13 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 	const guidelines = guidelinesList.map((g) => `- ${g}`).join("\n");
 	const hasEditOrWrite = commandNames.has("_edit") || commandNames.has("_write");
 
+	const shellIsPowerShell = (() => {
+		try {
+			return getShellConfig().kind === "powershell";
+		} catch {
+			return false;
+		}
+	})();
 	const cliSections: string[] = [];
 	if (cli) {
 		cliSections.push(
@@ -375,13 +385,21 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 		);
 		if (cli.shell) {
 			cliSections.push(
-				[
-					"## Shell Commands (full shell syntax allowed)",
-					"",
-					"Anything not starting with an underscore command runs in the shell (grep, find, ls, cat, sed, git, npm, cargo, curl, ...) with full syntax (pipes, redirects, chaining, globs, substitution). Missing grep/find/ls are shimmed automatically.",
-					`Default timeout: ${DEFAULT_CLI_SHELL_TIMEOUT_MS / 60000} min; pass \`timeout\` (ms) for longer commands, or \`0\` to disable (set explicitly for installs, builds, polls, broad scans).`,
-					...(cli.shellAllow?.length ? ["", formatShellAvailability(cli)] : []),
-				].join("\n"),
+				shellIsPowerShell
+					? [
+							"## Shell Commands (PowerShell 7 syntax)",
+							"",
+							"Anything not starting with an underscore command runs in PowerShell 7. Use PowerShell syntax and native cmdlets (Get-ChildItem, Get-Content, Select-String, Select-Object). PowerShell 7 supports && and ||; POSIX grep/find/ls shims are not injected in this mode. Use _read/_edit/_write for file work when possible.",
+							`Default timeout: ${DEFAULT_CLI_SHELL_TIMEOUT_MS / 60000} min; pass \`timeout\` (ms) for longer commands, or \`0\` to disable.`,
+							...(cli.shellAllow?.length ? ["", formatShellAvailability(cli)] : []),
+						].join("\n")
+					: [
+							"## Shell Commands (full shell syntax allowed)",
+							"",
+							"Anything not starting with an underscore command runs in the shell (grep, find, ls, cat, sed, git, npm, cargo, curl, ...) with full syntax (pipes, redirects, chaining, globs, substitution). Missing grep/find/ls are shimmed automatically.",
+							`Default timeout: ${DEFAULT_CLI_SHELL_TIMEOUT_MS / 60000} min; pass \`timeout\` (ms) for longer commands, or \`0\` to disable (set explicitly for installs, builds, polls, broad scans).`,
+							...(cli.shellAllow?.length ? ["", formatShellAvailability(cli)] : []),
+						].join("\n"),
 			);
 		}
 		const underscoreExamples: Array<[string, string]> = [
@@ -407,11 +425,21 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 		if (cli.shell && !cli.shellAllow?.length) {
 			examplesSection.push(
 				"",
-				"Shell commands (full shell syntax — pipes, redirects, chaining, globs):",
-				'- cli("grep -rn \"foo\" . | head") - Search with a pipeline',
-				'- cli("find . -name \"*.py\" -maxdepth 2 | wc -l") - Find and count with a pipeline',
-				'- cli("ls -lah *.py") - List files with glob expansion',
-				'- cli("npm test 2>&1 | tail -20") - Run tests and show last 20 lines',
+				shellIsPowerShell
+					? "Shell commands (PowerShell 7 syntax — cmdlets and pipelines):"
+					: "Shell commands (full shell syntax — pipes, redirects, chaining, globs):",
+				...(shellIsPowerShell
+					? [
+							'- cli("Get-ChildItem -Recurse -Filter *.ts | Select-String -Pattern \"foo\"") - Search recursively',
+							'- cli("Get-ChildItem -Name *.py | Select-Object -First 20") - List files',
+							'- cli("npm test 2>&1 | Select-Object -Last 20") - Run tests and show last 20 lines',
+						]
+					: [
+							'- cli("grep -rn \"foo\" . | head") - Search with a pipeline',
+							'- cli("find . -name \"*.py\" -maxdepth 2 | wc -l") - Find and count with a pipeline',
+							'- cli("ls -lah *.py") - List files with glob expansion',
+							'- cli("npm test 2>&1 | tail -20") - Run tests and show last 20 lines',
+						]),
 			);
 		}
 		if (examplesSection.length > 1) cliSections.push(examplesSection.join("\n"));

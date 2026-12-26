@@ -3,9 +3,13 @@ import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.js";
 import { mergePathValues, resolveLoginShellPath } from "./login-shell-path.js";
 
+export type ShellKind = "bash" | "powershell";
+
 export interface ShellConfig {
 	shell: string;
 	args: string[];
+	/** Bash/POSIX semantics by default; PowerShell 7 is a Windows fallback. */
+	kind?: ShellKind;
 }
 
 export interface ShellResolutionDeps {
@@ -13,6 +17,20 @@ export interface ShellResolutionDeps {
 	env?: NodeJS.ProcessEnv;
 	exists?: (path: string) => boolean;
 	findBash?: () => string | null;
+	findPowerShell?: () => string | null;
+}
+
+const POWERSHELL_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"];
+
+function shellKindForPath(shellPath: string): ShellKind {
+	const name = shellPath.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
+	return name === "pwsh" || name === "pwsh.exe" || name === "powershell" || name === "powershell.exe"
+		? "powershell"
+		: "bash";
+}
+
+function makeShellConfig(shell: string, kind: ShellKind = "bash"): ShellConfig {
+	return { shell, args: kind === "powershell" ? POWERSHELL_ARGS : ["-c"], kind };
 }
 
 let cachedDefaultShell: { key: string; config: ShellConfig } | undefined;
@@ -56,6 +74,22 @@ function findBashOnPath(platform: NodeJS.Platform = process.platform, exists: (p
 	return null;
 }
 
+/** Locate PowerShell 7 (pwsh). Windows PowerShell 5 is deliberately not used. */
+function findPowerShellOnPath(platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): string | null {
+	try {
+		const command = platform === "win32" ? "where" : "which";
+		const name = platform === "win32" ? "pwsh.exe" : "pwsh";
+		const result = spawnSync(command, [name], { encoding: "utf-8", timeout: 5000, windowsHide: true });
+		if (result.status === 0 && result.stdout) {
+			const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
+			if (firstMatch && (platform !== "win32" || exists(firstMatch))) return firstMatch;
+		}
+	} catch {
+		// Ignore errors
+	}
+	return null;
+}
+
 /**
  * Pure shell resolution with injectable platform/filesystem/PATH lookup.
  * Keeping this dependency-injected makes the Windows branch testable on Linux
@@ -66,11 +100,12 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 	const env = deps.env ?? process.env;
 	const exists = deps.exists ?? existsSync;
 	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists));
+	const findPowerShell = deps.findPowerShell ?? (() => findPowerShellOnPath(platform, exists));
 
 	// 1. Check user-specified shell path
 	if (customShellPath) {
 		if (exists(customShellPath)) {
-			return { shell: customShellPath, args: ["-c"] };
+			return makeShellConfig(customShellPath, shellKindForPath(customShellPath));
 		}
 		throw new Error(`Custom shell path not found: ${customShellPath}`);
 	}
@@ -89,36 +124,51 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 
 		for (const path of paths) {
 			if (exists(path)) {
-				return { shell: path, args: ["-c"] };
+				return makeShellConfig(path);
 			}
 		}
 
 		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, WSL, etc.)
 		const bashOnPath = findBash();
 		if (bashOnPath) {
-			return { shell: bashOnPath, args: ["-c"] };
+			return makeShellConfig(bashOnPath);
+		}
+
+		// 4. PowerShell 7 fallback for Windows users without Git Bash/Cygwin/MSYS2.
+		const powerShellPaths: string[] = [];
+		if (programFiles) powerShellPaths.push(`${programFiles}\\PowerShell\\7\\pwsh.exe`);
+		if (programFilesX86) powerShellPaths.push(`${programFilesX86}\\PowerShell\\7\\pwsh.exe`);
+		for (const path of powerShellPaths) {
+			if (exists(path)) {
+				return makeShellConfig(path, "powershell");
+			}
+		}
+		const powerShellOnPath = findPowerShell();
+		if (powerShellOnPath) {
+			return makeShellConfig(powerShellOnPath, "powershell");
 		}
 
 		throw new Error(
-			`No bash shell found. Options:\n` +
+			`No bash or PowerShell 7 shell found. Options:\n` +
 				`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-				`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-				"  3. Set shellPath in settings.json\n\n" +
-				`Searched Git Bash in:\n${paths.map((p) => `  ${p}`).join("\n")}`,
+				`  2. Install PowerShell 7: https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows\n` +
+				`  3. Add bash to PATH (Cygwin, MSYS2, etc.) or set shellPath in settings.json\n\n` +
+				`Searched Git Bash in:\n${paths.map((p) => `  ${p}`).join("\n")}\n` +
+				`Searched PowerShell 7 in:\n${[...powerShellPaths, "PATH (pwsh.exe)"].map((p) => `  ${p}`).join("\n")}`,
 		);
 	}
 
 	// Unix: try /bin/bash, then bash on PATH, then fallback to sh
 	if (exists("/bin/bash")) {
-		return { shell: "/bin/bash", args: ["-c"] };
+		return makeShellConfig("/bin/bash");
 	}
 
 	const bashOnPath = findBash();
 	if (bashOnPath) {
-		return { shell: bashOnPath, args: ["-c"] };
+		return makeShellConfig(bashOnPath);
 	}
 
-	return { shell: "sh", args: ["-c"] };
+	return makeShellConfig("sh");
 }
 
 /** Resolve the shell configuration, caching the default (no custom path). */

@@ -104,12 +104,15 @@ export function createLocalBashOperations(options?: { shellPath?: string }): Bas
 	return {
 		exec: (command, cwd, { onData, signal, timeout, env }) => {
 			return new Promise((resolve, reject) => {
-				const { shell, args } = getShellConfig(options?.shellPath);
+				const { shell, args, kind } = getShellConfig(options?.shellPath);
 				if (!existsSync(cwd)) {
-					reject(new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`));
+					reject(new Error(`Working directory does not exist: ${cwd}\nCannot execute shell commands.`));
 					return;
 				}
-				const childEnv = injectPizzaPathShims(env ?? getShellEnv());
+				const baseEnv = env ?? getShellEnv();
+				// Compatibility shims are POSIX shell scripts. PowerShell 7 has its
+				// own native cmdlets and must not receive those shims on PATH.
+				const childEnv = kind === "powershell" ? baseEnv : injectPizzaPathShims(baseEnv);
 				const child = spawn(shell, [...args, command], {
 					cwd,
 					detached: true,
