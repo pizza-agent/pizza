@@ -525,10 +525,11 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 		const interactive = opts?.interactive === true;
 		const isMainAgent = mainDir !== undefined && cwd === mainDir;
 		const extraArgs = isMainAgent ? ["--main"] : undefined;
-		// Capture the login-shell PATH once (exported via env) so the agent
-		// inherits it instead of blocking its event loop for ~1s+ re-running
-		// the user's shell rc files on its first exec.
-		if (!options.createAgent) await prefetchLoginShellPath();
+		// Trigger login-shell PATH capture in the background (without blocking
+		// agent spawn): start() kicks it off early so later spawns inherit it
+		// via process.env immediately, while cold boot avoids stalling 1.5-3s
+		// on interactive shell rc files before the first workspace is usable.
+		if (!options.createAgent) void prefetchLoginShellPath();
 		const client = options.createAgent
 			? options.createAgent(cwd, { interactive })
 			: new RpcClient({ cwd, cliPath, binary, env: makeEnv(interactive), args: extraArgs });

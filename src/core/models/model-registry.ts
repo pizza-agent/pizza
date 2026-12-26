@@ -23,8 +23,8 @@ import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { getCurrentSystemPrompt, getCurrentTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { type Static, Type } from "@sinclair/typebox";
 import AjvModule from "ajv";
-import { existsSync, readFileSync, statSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
 import { APP_NAME, getAgentDir, VERSION } from "../../config.js";
 import type { AuthStorage } from "../auth/auth-storage.js";
 import {
@@ -469,6 +469,7 @@ export class ModelRegistry {
 		readonly authStorage: AuthStorage,
 		private modelsJsonPath: string | undefined,
 	) {
+		this.loadDevinCatalogCache();
 		this.loadModels();
 	}
 
@@ -561,10 +562,51 @@ export class ModelRegistry {
 		this.applyProviderConfig("devin", devinProviderConfig(this.devinCatalogModels));
 	}
 
+	private devinCatalogCachePath(): string | undefined {
+		if (!this.modelsJsonPath) return undefined;
+		return join(dirname(this.modelsJsonPath), "devin-catalog-cache.json");
+	}
+
+	/**
+	 * Load the last fetched Devin catalog from disk so startup resolves
+	 * catalog-only default models (e.g. swe-2-flash-medium) in ~1ms instead of
+	 * blocking on an HTTPS round-trip every time an agent spawns.
+	 */
+	private loadDevinCatalogCache(): void {
+		const cachePath = this.devinCatalogCachePath();
+		if (!cachePath) return;
+		const cred = this.authStorage.get("devin");
+		if (cred?.type !== "oauth") return;
+		try {
+			if (!existsSync(cachePath)) return;
+			const parsed = JSON.parse(readFileSync(cachePath, "utf-8")) as {
+				models?: NonNullable<ProviderConfigInput["models"]>;
+			};
+			if (Array.isArray(parsed?.models) && parsed.models.length > 0) {
+				this.devinCatalogModels = parsed.models;
+			}
+		} catch {
+			// Corrupt or unreadable cache — ignore and fall back to static list + live refresh.
+		}
+	}
+
+	private saveDevinCatalogCache(models: NonNullable<ProviderConfigInput["models"]>): void {
+		const cachePath = this.devinCatalogCachePath();
+		if (!cachePath) return;
+		try {
+			mkdirSync(dirname(cachePath), { recursive: true });
+			const tmpPath = `${cachePath}.${process.pid}.tmp`;
+			writeFileSync(tmpPath, JSON.stringify({ fetchedAt: Date.now(), models }), "utf-8");
+			renameSync(tmpPath, cachePath);
+		} catch {
+			// Best-effort cache write — never fail catalog refresh.
+		}
+	}
+
 	/**
 	 * Fetch the live Devin model catalog in the background when signed in,
-	 * replacing the static fallback list. Runs at most once per registry
-	 * lifetime; failures keep the fallback list.
+	 * replacing the static/cached list. Runs at most once per registry
+	 * lifetime; failures keep the cached/fallback list.
 	 */
 	private scheduleDevinCatalogRefresh(): void {
 		if (this.devinCatalogRequested) return;
@@ -582,10 +624,11 @@ export class ModelRegistry {
 				);
 				if (catalog.models.length > 0) {
 					this.devinCatalogModels = catalog.models;
+					this.saveDevinCatalogCache(catalog.models);
 					this.refresh();
 				}
 			} catch {
-				// Offline or invalid token — keep the fallback model list.
+				// Offline or invalid token — keep the cached/fallback model list.
 			}
 		})();
 		// Swallow rejections: callers awaiting the catalog must never crash

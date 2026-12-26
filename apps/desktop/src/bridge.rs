@@ -39,21 +39,45 @@ fn bridge_log_path() -> &'static PathBuf {
 const BRIDGE_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 pub(crate) fn log_file(msg: &str) {
-	use std::io::Write;
+	struct LogHandle {
+		file: std::fs::File,
+		bytes: u64,
+	}
+	static HANDLE: OnceLock<Mutex<Option<LogHandle>>> = OnceLock::new();
+	let mutex = HANDLE.get_or_init(|| Mutex::new(None));
+	let mut guard = match mutex.lock() {
+		Ok(g) => g,
+		Err(p) => p.into_inner(),
+	};
 	let log_path = bridge_log_path();
-	// Best-effort rotation: if the log is too big, move it aside and start fresh.
-	// Errors here are non-fatal — we still want the line written.
-	if let Ok(meta) = std::fs::metadata(log_path) {
-		if meta.len() > BRIDGE_LOG_MAX_BYTES {
+	// Rotate lazily when our tracked byte count exceeds the cap, instead of
+	// running stat() + open() + close() on every single log line.
+	if let Some(ref handle) = *guard {
+		if handle.bytes > BRIDGE_LOG_MAX_BYTES {
+			*guard = None;
 			let _ = std::fs::rename(log_path, log_path.with_extension("log.old"));
 		}
 	}
-	if let Ok(mut f) = std::fs::OpenOptions::new()
-		.create(true)
-		.append(true)
-		.open(log_path)
-	{
-		let _ = writeln!(f, "{}", msg);
+	if guard.is_none() {
+		let initial_len = std::fs::metadata(log_path).map(|m| m.len()).unwrap_or(0);
+		if initial_len > BRIDGE_LOG_MAX_BYTES {
+			let _ = std::fs::rename(log_path, log_path.with_extension("log.old"));
+		}
+		if let Ok(file) = std::fs::OpenOptions::new()
+			.create(true)
+			.append(true)
+			.open(log_path)
+		{
+			let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+			*guard = Some(LogHandle { file, bytes });
+		}
+	}
+	if let Some(ref mut handle) = *guard {
+		if writeln!(handle.file, "{}", msg).is_ok() {
+			handle.bytes = handle.bytes.saturating_add(msg.len() as u64 + 1);
+		} else {
+			*guard = None;
+		}
 	}
 }
 
@@ -902,19 +926,23 @@ fn current_main_agent_status() -> MainAgentStatus {
 }
 
 #[tauri::command]
-pub fn main_agent_status() -> Result<MainAgentStatus, String> {
-	Ok(current_main_agent_status())
+pub async fn main_agent_status() -> Result<MainAgentStatus, String> {
+	run_blocking(|| Ok(current_main_agent_status())).await
 }
 
 /// Delegation ledger entries reported by the running gateway (newest first).
 /// Returns an empty list when no gateway is reachable — the UI renders that
 /// as "no delegations", same as a fresh gateway.
 #[tauri::command]
-pub fn list_gateway_tells() -> Vec<serde_json::Value> {
-	let Some(socket) = gateway_channel::current_gateway_socket() else {
-		return Vec::new();
-	};
-	gateway_channel::query_gateway_tells(&socket)
+pub async fn list_gateway_tells() -> Vec<serde_json::Value> {
+	tauri::async_runtime::spawn_blocking(|| {
+		let Some(socket) = gateway_channel::current_gateway_socket() else {
+			return Vec::new();
+		};
+		gateway_channel::query_gateway_tells(&socket)
+	})
+	.await
+	.unwrap_or_default()
 }
 
 /// Wait up to ~3s for `pid` to exit, then drop its lock if it left one.
@@ -2005,7 +2033,7 @@ async fn connect_remote_gateway(
 	let app = window.app_handle().clone();
 	let drain_cwd = cwd.to_string();
 	thread::spawn(move || loop {
-		let messages = channel.drain_events();
+		let messages = channel.drain_events_blocking();
 		let disconnected = messages
 			.iter()
 			.any(|message| matches!(message, gateway_channel::ChannelMessage::Disconnected));
@@ -2033,7 +2061,6 @@ async fn connect_remote_gateway(
 			}
 			break;
 		}
-		thread::sleep(Duration::from_millis(50));
 	});
 
 	Ok(state_data.to_string())
@@ -2590,20 +2617,45 @@ pub async fn rpc_command(
 ) -> Result<String, String> {
 	let use_main = target_main.unwrap_or(false) || window.label() == PET_WINDOW_LABEL;
 	if use_main {
-		// Serialize lazy main startup across both pet chat surfaces.
-		static MAIN_INIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-		let _guard = MAIN_INIT.lock().await;
 		let cwd = persistent_chat_cwd().ok_or("Cannot locate main assistant workspace")?;
-		init_workspace(
-			window.clone(),
-			state.clone(),
-			Some(cwd),
-			"pet-chat".to_string(),
-		)
-		.await?;
+		// Fast path: if the main workspace channel/sidecar is already live,
+		// just route "pet-chat" to it instead of re-running init_workspace
+		// (which would trigger redundant attach + get_state round-trips on
+		// every pet_get / focus refresh).
+		let main_ready = if gateway_mode_enabled() {
+			lock_ok(&state.channels)
+				.get(&cwd)
+				.is_some_and(|ch| ch.is_alive())
+		} else {
+			lock_ok(&state.sidecars).contains_key(&cwd)
+		};
+		if main_ready {
+			lock_ok(&state.active).insert("pet-chat".to_string(), cwd);
+		} else {
+			// Serialize lazy main startup across both pet chat surfaces.
+			static MAIN_INIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+			let _guard = MAIN_INIT.lock().await;
+			let still_not_ready = if gateway_mode_enabled() {
+				!lock_ok(&state.channels)
+					.get(&cwd)
+					.is_some_and(|ch| ch.is_alive())
+			} else {
+				!lock_ok(&state.sidecars).contains_key(&cwd)
+			};
+			if still_not_ready {
+				init_workspace(
+					window.clone(),
+					state.clone(),
+					Some(cwd),
+					"pet-chat".to_string(),
+				)
+				.await?;
+			} else {
+				lock_ok(&state.active).insert("pet-chat".to_string(), cwd);
+			}
+		}
 	}
 	let window_label = window.label();
-	log_file(&format!("rpc_command [{}]: {}", window_label, command));
 	let mut obj = command
 		.as_object()
 		.cloned()
@@ -2615,8 +2667,15 @@ pub async fn rpc_command(
 		obj.insert("id".to_string(), Value::String(id.clone()));
 		id
 	};
-	let line = serde_json::to_string(&Value::Object(obj.clone())).map_err(|e| e.to_string())?;
-	log_file(&format!("rpc_command [{}] sending: {}", window_label, line));
+	let cmd_type_for_log = obj
+		.get("type")
+		.and_then(|t| t.as_str())
+		.unwrap_or("")
+		.to_string();
+	log_file(&format!(
+		"rpc_command [{}]: type={} id={}",
+		window_label, cmd_type_for_log, id
+	));
 
 	// Pet chat uses its own routing entry for the persistent main workspace;
 	// the main window may currently be displaying an unrelated project.
@@ -2661,11 +2720,6 @@ pub async fn rpc_command(
 		channel_opt = lock_ok(&state.channels).get(&cwd).cloned();
 	}
 	if let Some(channel) = channel_opt {
-		let cmd_type_for_log = obj
-			.get("type")
-			.and_then(|t| t.as_str())
-			.unwrap_or("")
-			.to_string();
 		let frame = Value::Object(obj);
 		let gateway_workspace = gateway_workspace_for_cwd(state.inner(), &cwd);
 		let mut resp = gateway_rpc(&channel, &gateway_workspace, frame)
@@ -2689,6 +2743,7 @@ pub async fn rpc_command(
 	}
 
 	// Sidecar mode: write to stdin (non-blocking, no await needed).
+	let line = serde_json::to_string(&Value::Object(obj)).map_err(|e| e.to_string())?;
 	{
 		let mut sidecars = state.sidecars.lock().unwrap();
 		let sidecar = sidecars.get_mut(&cwd).ok_or_else(|| {
@@ -2984,18 +3039,21 @@ async fn init_sidecar_via_gateway(
 			format!("{e}. Click retry, or set PIZZA_DESKTOP_GATEWAY=0 to use direct sidecar mode.")
 		})?;
 	log_file("init_sidecar_via_gateway: get_state ok, registering channel");
+	let state_json = state_resp.to_string();
 	emit_frame_to_windows(&app, &resolved_cwd, state_resp);
 
 	lock_ok(&state.channels).insert(cwd.clone(), channel.clone());
 	lock_ok(&state.active).insert(window_label, cwd.clone());
 
 	// Drain fanned-out events → windows. Exits when the channel disconnects.
+	// Uses condvar-backed blocking drain so events reach the webview immediately
+	// instead of waiting up to 50ms per poll cycle.
 	let app_for_drain = app.clone();
 	let drain_cwd = resolved_cwd.clone();
 	let channel_key = cwd.clone();
 	std::thread::spawn(move || {
 		loop {
-			let messages = channel.drain_events();
+			let messages = channel.drain_events_blocking();
 			let disconnected = messages
 				.iter()
 				.any(|m| matches!(m, gateway_channel::ChannelMessage::Disconnected));
@@ -3032,11 +3090,10 @@ async fn init_sidecar_via_gateway(
 				}
 				break;
 			}
-			std::thread::sleep(std::time::Duration::from_millis(50));
 		}
 	});
 
-	Ok(serde_json::json!({}).to_string())
+	Ok(state_json)
 }
 
 /// Window label for the detached floating pet webview.
@@ -3373,62 +3430,63 @@ fn notify_pet_window_state(app: &AppHandle, open: bool) {
 /// List all workspaces from ~/.pizza/agent/workspaces/*/meta.json
 #[tauri::command]
 pub async fn list_workspaces(state: tauri::State<'_, BridgeState>) -> Result<Vec<Value>, String> {
-	let workspaces_dir = workspace_meta_root().ok_or("could not determine home directory")?;
+	let remote_metas: Vec<Value> = lock_ok(&state.remote_workspaces)
+		.values()
+		.map(remote::remote_workspace_meta)
+		.collect();
 
-	let mut workspaces: Vec<Value> = Vec::new();
+	run_blocking(move || {
+		let workspaces_dir = workspace_meta_root().ok_or("could not determine home directory")?;
+		let mut workspaces: Vec<Value> = Vec::new();
 
-	if workspaces_dir.exists() {
-		let entries = std::fs::read_dir(&workspaces_dir).map_err(|e| format!("read_dir: {e}"))?;
-		for entry in entries {
-			let entry = entry.map_err(|e| format!("entry: {e}"))?;
-			let meta_path = entry.path().join("meta.json");
-			if !meta_path.exists() {
-				continue;
+		if workspaces_dir.exists() {
+			let entries =
+				std::fs::read_dir(&workspaces_dir).map_err(|e| format!("read_dir: {e}"))?;
+			for entry in entries {
+				let entry = entry.map_err(|e| format!("entry: {e}"))?;
+				let meta_path = entry.path().join("meta.json");
+				if !meta_path.exists() {
+					continue;
+				}
+				let raw = match std::fs::read_to_string(&meta_path) {
+					Ok(s) => s,
+					Err(_) => continue,
+				};
+				let mut meta: Value = match serde_json::from_str(&raw) {
+					Ok(v) => v,
+					Err(_) => continue,
+				};
+				let dir_exists = meta
+					.get("cwd")
+					.and_then(|v| v.as_str())
+					.map(|cwd| std::path::Path::new(cwd).is_dir())
+					.unwrap_or(false);
+				if let Some(obj) = meta.as_object_mut() {
+					obj.insert("dir_exists".to_string(), Value::Bool(dir_exists));
+					obj.insert("kind".to_string(), Value::String("local".to_string()));
+				}
+				workspaces.push(meta);
 			}
-			let raw = match std::fs::read_to_string(&meta_path) {
-				Ok(s) => s,
-				Err(_) => continue,
-			};
-			let mut meta: Value = match serde_json::from_str(&raw) {
-				Ok(v) => v,
-				Err(_) => continue,
-			};
-			// Annotate whether the project directory still exists. Entries whose
-			// directory was removed externally (deleted repo, cleaned /tmp, …)
-			// must not be switchable — the UI offers "remove stale entry"
-			// instead, so clicking the row never reaches init_sidecar's
-			// "Directory does not exist" error.
-			let dir_exists = meta
-				.get("cwd")
-				.and_then(|v| v.as_str())
-				.map(|cwd| std::path::Path::new(cwd).is_dir())
-				.unwrap_or(false);
-			if let Some(obj) = meta.as_object_mut() {
-				obj.insert("dir_exists".to_string(), Value::Bool(dir_exists));
-				obj.insert("kind".to_string(), Value::String("local".to_string()));
-			}
-			workspaces.push(meta);
 		}
-	}
 
-	for config in lock_ok(&state.remote_workspaces).values() {
-		workspaces.push(remote::remote_workspace_meta(config));
-	}
+		workspaces.extend(remote_metas);
 
-	// Sort by last_accessed_at descending
-	workspaces.sort_by(|a, b| {
-		let a_time = a
-			.get("last_accessed_at")
-			.and_then(|v| v.as_i64())
-			.unwrap_or(0);
-		let b_time = b
-			.get("last_accessed_at")
-			.and_then(|v| v.as_i64())
-			.unwrap_or(0);
-		b_time.cmp(&a_time)
-	});
+		// Sort by last_accessed_at descending
+		workspaces.sort_by(|a, b| {
+			let a_time = a
+				.get("last_accessed_at")
+				.and_then(|v| v.as_i64())
+				.unwrap_or(0);
+			let b_time = b
+				.get("last_accessed_at")
+				.and_then(|v| v.as_i64())
+				.unwrap_or(0);
+			b_time.cmp(&a_time)
+		});
 
-	Ok(workspaces)
+		Ok(workspaces)
+	})
+	.await
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -6556,11 +6614,12 @@ pub async fn list_auth_options(
 	app: AppHandle,
 	state: tauri::State<'_, BridgeState>,
 ) -> Result<Vec<AuthLoginOption>, String> {
-	if let Some(cached) = state.auth_options_cache.lock().unwrap().clone() {
+	if let Some(cached) = lock_ok(&state.auth_options_cache).clone() {
 		return Ok(cached);
 	}
-	let options = run_auth_list(&app)?;
-	*state.auth_options_cache.lock().unwrap() = Some(options.clone());
+	let app_for_blocking = app.clone();
+	let options = run_blocking(move || run_auth_list(&app_for_blocking)).await?;
+	*lock_ok(&state.auth_options_cache) = Some(options.clone());
 	Ok(options)
 }
 

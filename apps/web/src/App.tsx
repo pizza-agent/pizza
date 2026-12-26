@@ -93,8 +93,10 @@ function AppInner() {
 	// Apply a state snapshot obtained out-of-band (init_sidecar payload,
 	// restart_sidecar result). Considered newer than any in-flight get_state
 	// — bumps the applied seq so those responses are dropped.
+	const freshStateAppliedAtRef = useRef(0);
 	const applyFreshState = useCallback((s: RpcSessionState | null) => {
 		stateAppliedSeqRef.current = stateRequestSeqRef.current;
+		freshStateAppliedAtRef.current = s ? Date.now() : 0;
 		setState(s);
 	}, []);
 
@@ -555,12 +557,17 @@ function AppInner() {
 
 	useEffect(() => {
 		if (!sidecarReady) return;
-		fetchState();
-		// Delayed re-fetch: the sidecar may emit MODEL_CHANGED before our
-		// event listener is registered, leaving state.model stale. This
-		// catches any missed events shortly after sidecar ready / workspace switch.
-		const timer = setTimeout(() => {
+		// Skip the immediate duplicate get_state when initSidecar/restartSidecar
+		// just delivered a fresh snapshot in the last 500ms.
+		if (Date.now() - freshStateAppliedAtRef.current >= 500) {
 			fetchState();
+		}
+		// Delayed re-fetch: if the sidecar emitted MODEL_CHANGED before our
+		// event listener registered (or started without a model), catch it.
+		const timer = setTimeout(() => {
+			if (Date.now() - freshStateAppliedAtRef.current >= 1500) {
+				fetchState();
+			}
 		}, 800);
 		return () => clearTimeout(timer);
 	}, [sidecarReady, workspace, fetchState]);

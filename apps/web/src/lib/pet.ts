@@ -38,16 +38,35 @@ const targetMain = () => isTauri();
 
 type SourcedCatalog = PetCatalog & { sourceCwd?: string };
 
-export async function getPetCatalog(): Promise<SourcedCatalog> {
-	const r = await sendCommandAwait<PetCatalog>({ type: "pet_get" }, 8000, targetMain());
-	if (!r.data) throw new Error("Missing pet response");
-	return { ...r.data, sourceCwd: (r as typeof r & { _cwd?: string })._cwd };
+let inflightPetCatalog: Promise<SourcedCatalog> | null = null;
+let lastPetCatalog: { data: SourcedCatalog; at: number } | null = null;
+const PET_CATALOG_FRESH_MS = 1500;
+
+export async function getPetCatalog(force = false): Promise<SourcedCatalog> {
+	if (!force && lastPetCatalog && Date.now() - lastPetCatalog.at < PET_CATALOG_FRESH_MS) {
+		return lastPetCatalog.data;
+	}
+	if (!inflightPetCatalog) {
+		inflightPetCatalog = sendCommandAwait<PetCatalog>({ type: "pet_get" }, 8000, targetMain())
+			.then((r) => {
+				if (!r.data) throw new Error("Missing pet response");
+				const result: SourcedCatalog = { ...r.data, sourceCwd: (r as typeof r & { _cwd?: string })._cwd };
+				lastPetCatalog = { data: result, at: Date.now() };
+				return result;
+			})
+			.finally(() => {
+				inflightPetCatalog = null;
+			});
+	}
+	return inflightPetCatalog;
 }
 
 export async function runPetAction(op: PetOperation): Promise<SourcedCatalog> {
 	const r = await sendCommandAwait<PetCatalog>({ type: "pet_action", op }, 8000, targetMain());
 	if (!r.data) throw new Error("Missing pet response");
-	return { ...r.data, sourceCwd: (r as typeof r & { _cwd?: string })._cwd };
+	const result: SourcedCatalog = { ...r.data, sourceCwd: (r as typeof r & { _cwd?: string })._cwd };
+	lastPetCatalog = { data: result, at: Date.now() };
+	return result;
 }
 
 /** Plugin pet actions are slash commands steered into the main session. */

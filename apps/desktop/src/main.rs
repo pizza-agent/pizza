@@ -81,10 +81,14 @@ fn main() {
 		.setup(|app| {
 			bridge::start_scheduler_sidecar_guard(app.handle().clone());
 			bridge::warm_remote_transports(app.handle().clone());
-			// Pre-fetch `pizza auth list --json` so Settings doesn't wait ~1s
-			// for a CLI spawn on first open.
+			// Pre-fetch `pizza auth list --json` in the background after initial
+			// boot settles so Settings doesn't wait ~1s on first open without
+			// competing for CPU/disk with gateway + main-agent cold startup.
 			let warmup_app = app.handle().clone();
-			std::thread::spawn(move || bridge::warm_auth_options(&warmup_app));
+			std::thread::spawn(move || {
+				std::thread::sleep(std::time::Duration::from_secs(3));
+				bridge::warm_auth_options(&warmup_app);
+			});
 			#[cfg(debug_assertions)]
 			{
 				if let Some(window) = app.get_webview_window("main") {
