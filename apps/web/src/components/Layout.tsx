@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { Settings as SettingsIcon, Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Puzzle, Server, Pencil, Search, X } from "lucide-react";
+import { Settings as SettingsIcon, Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Server, Pencil, Search, X } from "lucide-react";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -18,6 +18,27 @@ import type { RpcSessionState, WorkspaceMeta } from "@/lib/types";
 
 const PINNED_KEY = "pizza:pinned-workspaces";
 const COLLAPSED_KEY = "pizza:sidebar-collapsed";
+
+function CustomizeIcon({ className }: { className?: string }) {
+	return (
+		<svg
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+			className={className}
+		>
+			<rect width="7" height="7" x="3" y="3" rx="1" />
+			<rect width="7" height="7" x="3" y="14" rx="1" />
+			<rect width="7" height="7" x="14" y="14" rx="1" />
+			<path d="M14.5 6.5h6" />
+			<path d="M17.5 3.5v6" />
+		</svg>
+	);
+}
 
 /** Context passed to routed views so their top header can clear the macOS traffic lights + toggle when the sidebar is collapsed. */
 export type LayoutOutletContext = { sidebarCollapsed: boolean; isMainAgent?: boolean };
@@ -725,7 +746,7 @@ export default function Layout({
 								)}
 								title={t("layout.plugins")}
 							>
-								<Puzzle className={cn("h-3.5 w-3.5 shrink-0", isPluginsActive ? "text-accent" : "text-muted")} />
+								<CustomizeIcon className={cn("h-4 w-4 shrink-0", isPluginsActive ? "text-accent" : "text-muted")} />
 								<span className="truncate">{t("layout.plugins")}</span>
 							</NavLink>
 							{!online && (

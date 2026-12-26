@@ -1644,8 +1644,10 @@ export default function AgentView({
 			<div
 				data-tauri-drag-region="deep"
 				className={cn(
-					"relative flex shrink-0 items-center transition-[padding] duration-150",
-					isMainAgent ? "pr-20 pointer-events-none absolute inset-x-0 top-0 z-40 h-0" : "h-11 pr-[120px] bg-surface/80 backdrop-blur after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-border/50",
+					"relative flex h-11 shrink-0 items-center transition-[padding] duration-150",
+					isMainAgent
+						? "pr-20"
+						: "pr-[120px] bg-surface/80 backdrop-blur after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-border/50",
 					sidebarCollapsed ? "pl-[120px]" : "pl-6",
 				)}
 			>
@@ -1682,7 +1684,7 @@ export default function AgentView({
 					</button>
 				)}
 				{searchOpen && (
-					<div className="pointer-events-auto"><ChatSearch
+					<ChatSearch
 						query={searchQuery}
 						onQueryChange={(q) => { setSearchQuery(q); setMatchIndex(0); }}
 						matchIndex={matchIds.length > 0 ? Math.min(matchIndex, matchIds.length - 1) : 0}
@@ -1690,8 +1692,8 @@ export default function AgentView({
 						onPrev={goPrevMatch}
 						onNext={goNextMatch}
 						onClose={() => setSearchOpen(false)}
-					focusSignal={focusSignal}
-					/></div>
+						focusSignal={focusSignal}
+					/>
 				)}
 			</div>
 			{remoteProviderMissing && (
@@ -1699,7 +1701,7 @@ export default function AgentView({
 					{t("agent.remoteProviderMissing")}
 				</div>
 			)}
-			<div ref={scrollRef} data-chat-scroll className={cn("chat-scroll-fade scrollbar-hide min-h-0 flex-1 overflow-y-auto", isMainAgent && "mt-8")}>
+			<div ref={scrollRef} data-chat-scroll className="chat-scroll-fade scrollbar-hide min-h-0 flex-1 overflow-y-auto">
 				{items.length === 0 ? (
 					<div className="flex min-h-[calc(100vh-200px)] items-center justify-center">
 						{loadingHistory || waitingForWorkspace || greetingInFlight ? (
