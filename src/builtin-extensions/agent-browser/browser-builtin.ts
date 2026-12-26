@@ -31,7 +31,8 @@ function text(value: string) {
 
 export const browserBuiltinCommand: CliCommandDefinition = {
 	name: "_browser",
-	description: "Control the user's Chrome via native remote debugging: connect chrome/status/tabs/open/snapshot/click/type/key/scroll/wait/screenshot/console/network/dialog/downloads/disconnect.",
+	usage: "_browser <connect|status|tabs|open|snapshot|click|type|...> [args]",
+	description: "Control the user's Chrome via native remote debugging (tabs, snapshot, click, type, screenshot, console, network).",
 	help,
 	parseArguments([action, ...args]) {
 		if (!commands.has(action)) throw new Error(help);

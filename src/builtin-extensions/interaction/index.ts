@@ -61,6 +61,7 @@ async function terminalAnswer(
 export const createInteractionExtension: ExtensionFactory = (pizza) => {
 	pizza.registerCliCommand({
 		name: "_interact",
+		usage: "_interact <show|list|capabilities|initiative>",
 		description: "Ask dynamic questions or offer capability actions as persistent, skippable conversation cards.",
 		help: HELP,
 		parseArguments(args, heredoc) {

@@ -40,13 +40,17 @@ function formatSkillsHint(skills: Skill[]): string {
  * binary exists (e.g. inside the Bun-compiled desktop app), labeling it so
  * the model does not confuse the embedded runtime with a usable toolchain.
  */
+let cachedNodeVersion: string | undefined;
+
 function detectNodeVersion(): string {
+	if (cachedNodeVersion !== undefined) return cachedNodeVersion;
 	try {
 		const out = execSync("node --version", { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
-		return out || process.version;
+		cachedNodeVersion = out || process.version;
 	} catch {
-		return `${process.version} (pizza runtime; no node on PATH)`;
+		cachedNodeVersion = `${process.version} (pizza runtime; no node on PATH)`;
 	}
+	return cachedNodeVersion;
 }
 
 /**
@@ -196,9 +200,15 @@ function buildMainAgentPrefix(options: {
 }
 
 function formatCommandTable(commands: PromptCliCommand[]): string[] {
-	const rows = commands.map((command) => ({ left: command.usage ?? command.name, right: command.description }));
+	const rows = commands.map((command) => {
+		const rawLeft = (command.usage ?? command.name).split("\n")[0]?.trim() || command.name;
+		return { left: rawLeft, right: command.description };
+	});
 	const width = Math.min(48, Math.max(0, ...rows.map((row) => row.left.length)) + 2);
-	return rows.map((row) => `  ${row.left.padEnd(width)}${row.right}`);
+	return rows.map((row) => {
+		const pad = row.left.length + 2 <= width ? " ".repeat(width - row.left.length) : "  ";
+		return `  ${row.left}${pad}${row.right}`;
+	});
 }
 
 function formatShellAvailability(cli: PromptCliInfo): string {
@@ -338,15 +348,6 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 		}
 	}
 
-	const underscoreList = cli?.commands.map((command) => command.name).join(", ") || "none";
-	if (cli) {
-		addGuideline(
-			cli.shell
-				? `The cli tool handles two kinds of commands: (1) underscore commands (${underscoreList}) — handled internally, no shell, no pipes/redirects/chaining; (2) shell commands (grep, find, ls, cat, git, npm, ...) — full shell syntax. See the sections below for which to use and how`
-				: `The cli tool only runs underscore commands (${underscoreList}) — handled internally, no shell, no pipes/redirects/chaining. Shell commands are disabled in this session`,
-		);
-	}
-
 	const guidelines = guidelinesList.map((g) => `- ${g}`).join("\n");
 	const hasEditOrWrite = commandNames.has("_edit") || commandNames.has("_write");
 
@@ -354,37 +355,20 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 	if (cli) {
 		cliSections.push(
 			[
-				cli.shell
-					? "The cli tool handles two kinds of commands:\n1. Underscore commands — handled internally, no shell, no pipes/redirects/chaining\n2. Shell commands (grep, find, ls, git, npm, ...) — full shell syntax"
-					: "The cli tool runs underscore commands only (handled internally). Shell commands are disabled in this session.",
-				"",
 				"## Underscore Commands (handled internally, never sent to the shell)",
 				"",
-				"These commands are prefixed with _ and executed inside the cli tool — no shell fork,",
-				"no shell parsing. Each must be the FIRST word of its own single cli() call; run",
-				"`<name> --help` for full usage.",
+				"Prefixed with _, executed in-process (no shell fork or parsing). Must be the first word of a single cli() call; run `<name> --help` for full usage.",
 				"",
 				...formatCommandTable(cli.commands),
 				"",
-				"IMPORTANT: underscore commands do NOT support shell operators — no pipes (|),",
-				"redirects (> <), chaining (; & &&), command substitution, or newlines. Issue each as",
-				"its own separate call; do not prefix it with cd && since the working directory is",
-				"already set." + (cli.shell ? " For pipelines, redirections, or globs, use a shell command instead." : ""),
+				"No shell operators (| > < ; & && $() `` newlines) and no `cd &&` prefix — working directory is already set." +
+					(cli.shell ? " Use a shell command when you need pipelines, redirections, or globs." : " Shell commands are disabled in this session."),
 				...(hasEditOrWrite
 					? [
 							"",
-							"PASSING VALUES WITH QUOTES / SPACES / NEWLINES:",
-							"- _edit / _write arguments are shell-tokenized. A value written as bare positional",
-							"  text has its inner \" or ' silently consumed as shell quoting and DROPPED. NEVER write",
-							"  e.g. _write f secret(\"x\",\"y\") or _edit f replace 12#abcd call(\"x\") as bare tokens.",
-							"- Instead use a verbatim channel: _edit --edits JSON, _write --content, or a <<EOF heredoc.",
-							"  These preserve quotes, spaces, and newlines exactly.",
-							"",
-							"EDIT DISCIPLINE:",
-							"- Underscore arguments are LITERAL: $(), ``, $VAR never expand. Don't stage payloads",
-							"  or assemble values in shell — inline the JSON, or split into single-edit calls.",
-							"- Prefer _edit (fresh anchors or op=search) for targeted edits; scripts (sed/python) only",
-							"  for bulk/regex changes _edit cannot express.",
+							"EDIT / WRITE DISCIPLINE:",
+							"- Arguments are literal ($(), ``, $VAR never expand) and shell-tokenized: bare positional text strips inner \" or ' quotes. For quotes, multiple spaces, or newlines, use `_edit --edits JSON`, `_write --content`, or a `<<EOF` heredoc.",
+							"- Prefer `_edit` (fresh anchors or `op=search`) for targeted edits; use shell scripts (sed/python) only for bulk/regex changes.",
 						]
 					: []),
 			].join("\n"),
@@ -394,16 +378,8 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 				[
 					"## Shell Commands (full shell syntax allowed)",
 					"",
-					"Anything that is NOT an underscore command is a shell command: grep, find, ls, cat,",
-					"sed, git, npm, cargo, make, curl, etc. These are passed to the shell as-is and support",
-					"the full syntax — pipes (|), redirects (> >> <), chaining (&& || ; &), command",
-					"substitution ($() ``), globs (* ?), and newlines. Use shell commands when you need",
-					"any of these. If grep/find/ls are missing from PATH, Pizza injects temporary",
-					"per-process shims for only those missing commands.",
-					`Shell commands are killed after a default timeout of ${DEFAULT_CLI_SHELL_TIMEOUT_MS / 60000} minutes; pass the cli`,
-					"tool's \"timeout\" parameter (milliseconds) for longer-running commands, or 0",
-					"to disable the timeout — always set it explicitly for installs, builds, polls,",
-					"and broad filesystem scans.",
+					"Anything not starting with an underscore command runs in the shell (grep, find, ls, cat, sed, git, npm, cargo, curl, ...) with full syntax (pipes, redirects, chaining, globs, substitution). Missing grep/find/ls are shimmed automatically.",
+					`Default timeout: ${DEFAULT_CLI_SHELL_TIMEOUT_MS / 60000} min; pass \`timeout\` (ms) for longer commands, or \`0\` to disable (set explicitly for installs, builds, polls, broad scans).`,
 					...(cli.shellAllow?.length ? ["", formatShellAvailability(cli)] : []),
 				].join("\n"),
 			);
@@ -417,6 +393,7 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 			["_edit", '- cli("_edit src/main.ts delete 12#abcd..14#def0") - Delete an anchored range'],
 			["_edit", '- cli("_edit src/main.ts search \"const a = 1\" \"const a = 2\"") - Search-and-replace without line anchors (fallback when anchors are stale or unavailable)'],
 			["_edit", '- cli("_edit src/main.ts --edits \'[{\"op\":\"replace\",\"range\":\"12#abcd\",\"new\":\"x = f(\\\"a\\\")\"}]\'") - PREFER --edits JSON for values with quotes/spaces/newlines (kept verbatim)'],
+			["_cron", '- cli("_cron create --name \\"check\\" --schedule \\"every 1h\\" --prompt \\"Check status\\"") - Schedule a recurring prompt'],
 			["_session_split", '- cli("_session_split topic_change") - Split when the conversation topic changes'],
 			["_session_split", '- cli("_session_split --reason topic_change --name \"Fix auth\"") - Split and name the new session'],
 			["_history_tree", '- cli("_history_tree list") - Show the session history tree'],

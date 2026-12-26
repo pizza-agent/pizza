@@ -170,4 +170,36 @@ describe("buildSystemPrompt", () => {
 			expect(prompt).not.toContain("Workspace event store");
 		});
 	});
+
+	describe("cli command table formatting", () => {
+		test("separates long and multiline usage from description cleanly", () => {
+			const prompt = buildSystemPrompt({
+				cli: {
+					commands: [
+						{
+							name: "_long",
+							usage: "_long <very-long-argument-list-exceeding-forty-eight-columns> [flags]",
+							description: "Long command description",
+						},
+						{
+							name: "_multi",
+							usage: "_multi first-line\n_multi second-line",
+							description: "Multiline command description",
+						},
+					],
+					shell: true,
+				},
+				contextFiles: [],
+				skills: [],
+				cwd: process.cwd(),
+			});
+
+			expect(prompt).toContain(
+				"_long <very-long-argument-list-exceeding-forty-eight-columns> [flags]  Long command description",
+			);
+			expect(prompt).toContain("_multi first-line");
+			expect(prompt).toContain("Multiline command description");
+			expect(prompt).not.toContain("_multi second-line");
+		});
+	});
 });

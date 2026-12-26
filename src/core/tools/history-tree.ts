@@ -3,6 +3,10 @@ import { Text } from "@earendil-works/pi-tui";
 import { defineTool, type ToolDefinition } from "../extensions/types.js";
 import { renderHistoryTreeText } from "../projection/history-tree.js";
 
+/** Supported `_history_tree` subcommands. */
+export const HISTORY_TREE_ACTIONS = ["list", "view", "jump", "fork"] as const;
+export type HistoryTreeAction = (typeof HISTORY_TREE_ACTIONS)[number];
+
 const historyTreeSchema = Type.Object({
 	action: Type.Union(
 		[Type.Literal("list"), Type.Literal("view"), Type.Literal("jump"), Type.Literal("fork")],

@@ -270,6 +270,9 @@ export function createCronToolDefinition(
 			"Manage scheduled/cron jobs. list shows all tasks (--verbose inlines each prompt); show prints one task in full; " +
 			"create schedules a recurring prompt; update edits one in place (unspecified fields keep their value); " +
 			"Schedules fire by dispatching the prompt to the agent in its target session.",
+		promptGuidelines: [
+			"Use `_cron create --schedule \"<shorthand|cron>\" --prompt \"...\"` (with optional `--name`, `--once`, `--max-runs`) to schedule recurring or one-shot tasks. Use `_cron list --all` when looking for tasks across all scopes/workspaces.",
+		],
 		parameters: cronSchema,
 		renderShell: "self",
 		async execute(_toolCallId, params) {
