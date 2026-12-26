@@ -2237,5 +2237,16 @@ export async function runRpcModeWithFacade(
 		};
 	})();
 
+	// Warm the login-shell PATH lazily after startup so the first shell command
+	// doesn't wait on interactive rc files, without stalling initial boot.
+	if (process.env.PIZZA_LOGIN_SHELL_PATH === undefined) {
+		const warmPathTimer = setTimeout(() => {
+			void import("../../src/utils/login-shell-path.js")
+				.then(({ prefetchLoginShellPath }) => prefetchLoginShellPath())
+				.catch(() => {});
+		}, 1500);
+		warmPathTimer.unref?.();
+	}
+
 	return new Promise(() => {});
 }

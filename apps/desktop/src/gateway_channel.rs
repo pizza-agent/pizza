@@ -19,7 +19,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -92,7 +92,7 @@ pub enum ChannelMessage {
 	Disconnected,
 }
 
-type PendingMap = Arc<Mutex<HashMap<String, Arc<Mutex<Option<Value>>>>>>;
+type PendingMap = Arc<Mutex<HashMap<String, mpsc::Sender<Value>>>>;
 
 /// Upper bound for a single channel write. A write only blocks when the
 /// gateway stops draining its end of the socket/pipe; past this the
@@ -108,6 +108,8 @@ pub struct GatewayChannel {
 	pending: PendingMap,
 	/// Inbox for non-response messages (events, attach_ok, list_result, error).
 	inbox: Arc<Mutex<Vec<ChannelMessage>>>,
+	/// Wakes `wait_inbox` and `drain_events_blocking` as soon as a message arrives.
+	inbox_notify: Arc<Condvar>,
 	/// False once the reader hit EOF or the connection was closed/corrupted.
 	alive: Arc<AtomicBool>,
 	/// Tears the connection down so the blocked reader thread exits (and the
@@ -195,10 +197,12 @@ impl GatewayChannel {
 	) -> Result<Self, String> {
 		let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
 		let inbox: Arc<Mutex<Vec<ChannelMessage>>> = Arc::new(Mutex::new(Vec::new()));
+		let inbox_notify = Arc::new(Condvar::new());
 		let alive = Arc::new(AtomicBool::new(true));
 
 		let reader_pending = Arc::clone(&pending);
 		let reader_inbox = Arc::clone(&inbox);
+		let reader_notify = Arc::clone(&inbox_notify);
 		let reader_alive = Arc::clone(&alive);
 		thread::spawn(move || {
 			let reader = BufReader::new(read);
@@ -213,7 +217,7 @@ impl GatewayChannel {
 							Ok(v) => v,
 							Err(_) => continue,
 						};
-						Self::dispatch(&parsed, &reader_pending, &reader_inbox);
+						Self::dispatch(&parsed, &reader_pending, &reader_inbox, &reader_notify);
 					}
 					Err(_) => {
 						break;
@@ -222,16 +226,15 @@ impl GatewayChannel {
 			}
 			// EOF: notify + release any waiters so they don't hang forever.
 			reader_alive.store(false, Ordering::SeqCst);
-			reader_inbox
-				.lock()
-				.unwrap()
-				.push(ChannelMessage::Disconnected);
-			for (_, slot) in reader_pending.lock().unwrap().drain() {
-				if let Ok(mut guard) = slot.lock() {
-					if guard.is_none() {
-						*guard = Some(json!({ "_disconnected": true }));
-					}
-				}
+			{
+				reader_inbox
+					.lock()
+					.unwrap()
+					.push(ChannelMessage::Disconnected);
+				reader_notify.notify_all();
+			}
+			for (_, tx) in reader_pending.lock().unwrap().drain() {
+				let _ = tx.send(json!({ "_disconnected": true }));
 			}
 		});
 
@@ -239,6 +242,7 @@ impl GatewayChannel {
 			write: Arc::new(Mutex::new(write)),
 			pending,
 			inbox,
+			inbox_notify,
 			alive,
 			closer,
 		})
@@ -259,7 +263,12 @@ impl GatewayChannel {
 	}
 
 	/// Route one parsed gateway message to its waiter (response) or the inbox.
-	fn dispatch(parsed: &Value, pending: &PendingMap, inbox: &Arc<Mutex<Vec<ChannelMessage>>>) {
+	fn dispatch(
+		parsed: &Value,
+		pending: &PendingMap,
+		inbox: &Arc<Mutex<Vec<ChannelMessage>>>,
+		inbox_notify: &Arc<Condvar>,
+	) {
 		let etype = parsed.get("type").and_then(|t| t.as_str()).unwrap_or("");
 		match etype {
 			"rpc" => {
@@ -274,10 +283,8 @@ impl GatewayChannel {
 					.and_then(|i| i.as_str())
 					.map(|s| s.to_string());
 				if let Some(id) = id {
-					if let Some(slot) = pending.lock().unwrap().get(&id).cloned() {
-						if let Ok(mut guard) = slot.lock() {
-							*guard = Some(frame.clone());
-						}
+					if let Some(tx) = pending.lock().unwrap().remove(&id) {
+						let _ = tx.send(frame);
 						return;
 					}
 				}
@@ -286,6 +293,7 @@ impl GatewayChannel {
 					.lock()
 					.unwrap()
 					.push(ChannelMessage::Event { workspace, frame });
+				inbox_notify.notify_all();
 			}
 			"attach_ok" => {
 				let workspace = parsed
@@ -297,6 +305,7 @@ impl GatewayChannel {
 					.lock()
 					.unwrap()
 					.push(ChannelMessage::AttachOk { workspace });
+				inbox_notify.notify_all();
 			}
 			"list_result" => {
 				let workspaces = parsed
@@ -307,6 +316,7 @@ impl GatewayChannel {
 					.lock()
 					.unwrap()
 					.push(ChannelMessage::ListResult { workspaces });
+				inbox_notify.notify_all();
 			}
 			"channel_op_result" | "workspace_stop_result" => {
 				// Channel-management replies are id-routed like rpc responses,
@@ -316,10 +326,8 @@ impl GatewayChannel {
 					.and_then(|i| i.as_str())
 					.map(|s| s.to_string());
 				if let Some(id) = id {
-					if let Some(slot) = pending.lock().unwrap().get(&id).cloned() {
-						if let Ok(mut guard) = slot.lock() {
-							*guard = Some(parsed.clone());
-						}
+					if let Some(tx) = pending.lock().unwrap().remove(&id) {
+						let _ = tx.send(parsed.clone());
 						return;
 					}
 				}
@@ -331,6 +339,7 @@ impl GatewayChannel {
 					.unwrap_or("gateway error")
 					.to_string();
 				inbox.lock().unwrap().push(ChannelMessage::Error(message));
+				inbox_notify.notify_all();
 			}
 			_ => {}
 		}
@@ -380,11 +389,8 @@ impl GatewayChannel {
 			.and_then(|i| i.as_str())
 			.ok_or_else(|| "rpc frame requires a string id".to_string())?
 			.to_string();
-		let slot: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-		self.pending
-			.lock()
-			.unwrap()
-			.insert(id.clone(), Arc::clone(&slot));
+		let (tx, rx) = mpsc::channel();
+		self.pending.lock().unwrap().insert(id.clone(), tx);
 		// The deadline covers the write too (bounded by WRITE_TIMEOUT).
 		let deadline = std::time::Instant::now() + rpc_timeout(&frame);
 		if let Err(e) =
@@ -393,21 +399,22 @@ impl GatewayChannel {
 			self.pending.lock().unwrap().remove(&id);
 			return Err(e);
 		}
-		// Spin-wait on the slot. The reader thread fills it (or a disconnect
-		// sentinel). Matches the blocking nature of the sidecar reader path.
-		loop {
-			if let Some(value) = slot.lock().unwrap().take() {
-				self.pending.lock().unwrap().remove(&id);
+		let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+		match rx.recv_timeout(remaining) {
+			Ok(value) => {
 				if value.get("_disconnected").is_some() {
 					return Err("gateway connection closed".into());
 				}
-				return Ok(value);
+				Ok(value)
 			}
-			if std::time::Instant::now() > deadline {
+			Err(mpsc::RecvTimeoutError::Disconnected) => {
 				self.pending.lock().unwrap().remove(&id);
-				return Err("rpc timed out waiting for response".into());
+				Err("gateway connection closed".into())
 			}
-			std::thread::sleep(std::time::Duration::from_millis(5));
+			Err(mpsc::RecvTimeoutError::Timeout) => {
+				self.pending.lock().unwrap().remove(&id);
+				Err("rpc timed out waiting for response".into())
+			}
 		}
 	}
 
@@ -458,19 +465,16 @@ impl GatewayChannel {
 			.unwrap_or_else(|| format!("cop_{}", uuid::Uuid::new_v4()));
 		obj.insert("type".to_string(), Value::String(kind.to_string()));
 		obj.insert("id".to_string(), Value::String(id.clone()));
-		let slot: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-		self.pending
-			.lock()
-			.unwrap()
-			.insert(id.clone(), Arc::clone(&slot));
+		let (tx, rx) = mpsc::channel();
+		self.pending.lock().unwrap().insert(id.clone(), tx);
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
 		if let Err(e) = self.write_line(&Value::Object(obj)) {
 			self.pending.lock().unwrap().remove(&id);
 			return Err(e);
 		}
-		loop {
-			if let Some(value) = slot.lock().unwrap().take() {
-				self.pending.lock().unwrap().remove(&id);
+		let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+		match rx.recv_timeout(remaining) {
+			Ok(value) => {
 				if value.get("_disconnected").is_some() {
 					return Err("gateway connection closed".into());
 				}
@@ -482,13 +486,16 @@ impl GatewayChannel {
 					.and_then(|e| e.as_str())
 					.unwrap_or("channel op failed")
 					.to_string();
-				return Err(err);
+				Err(err)
 			}
-			if std::time::Instant::now() > deadline {
+			Err(mpsc::RecvTimeoutError::Disconnected) => {
 				self.pending.lock().unwrap().remove(&id);
-				return Err("channel op timed out".into());
+				Err("gateway connection closed".into())
 			}
-			std::thread::sleep(std::time::Duration::from_millis(5));
+			Err(mpsc::RecvTimeoutError::Timeout) => {
+				self.pending.lock().unwrap().remove(&id);
+				Err("channel op timed out".into())
+			}
 		}
 	}
 
@@ -497,8 +504,30 @@ impl GatewayChannel {
 	/// place so a concurrent `attach()`/`list()` via `wait_inbox` doesn't lose
 	/// its reply to the drainer. Disconnect is also returned so the caller can
 	/// detect a dead connection.
+	#[allow(dead_code)]
 	pub fn drain_events(&self) -> Vec<ChannelMessage> {
 		let mut inbox = self.inbox.lock().unwrap();
+		Self::take_events_locked(&mut inbox)
+	}
+
+	/// Block on the inbox condvar until at least one event or disconnect
+	/// arrives, then drain and return all pending events. Eliminates the 50ms
+	/// polling latency of `drain_events` + `sleep`.
+	pub fn drain_events_blocking(&self) -> Vec<ChannelMessage> {
+		let mut inbox = self.inbox.lock().unwrap();
+		loop {
+			let events = Self::take_events_locked(&mut inbox);
+			if !events.is_empty() {
+				return events;
+			}
+			if !self.is_alive() {
+				return vec![ChannelMessage::Disconnected];
+			}
+			inbox = self.inbox_notify.wait(inbox).unwrap();
+		}
+	}
+
+	fn take_events_locked(inbox: &mut Vec<ChannelMessage>) -> Vec<ChannelMessage> {
 		let (events, rest): (Vec<ChannelMessage>, Vec<ChannelMessage>) =
 			inbox.drain(..).partition(|m| {
 				matches!(
@@ -517,16 +546,28 @@ impl GatewayChannel {
 		F: Fn(&ChannelMessage) -> bool,
 	{
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+		let mut inbox = self.inbox.lock().unwrap();
 		loop {
-			let mut inbox = self.inbox.lock().unwrap();
 			if let Some(pos) = inbox.iter().position(|m| pred(m)) {
 				return Ok(inbox.remove(pos));
 			}
-			drop(inbox);
-			if std::time::Instant::now() > deadline {
+			if !self.is_alive() {
+				return Err("gateway connection closed".into());
+			}
+			let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+				return Err("timed out waiting for gateway response".into());
+			};
+			if remaining.is_zero() {
 				return Err("timed out waiting for gateway response".into());
 			}
-			std::thread::sleep(std::time::Duration::from_millis(5));
+			let (guard, timeout_res) = self.inbox_notify.wait_timeout(inbox, remaining).unwrap();
+			inbox = guard;
+			if timeout_res.timed_out() {
+				if let Some(pos) = inbox.iter().position(|m| pred(m)) {
+					return Ok(inbox.remove(pos));
+				}
+				return Err("timed out waiting for gateway response".into());
+			}
 		}
 	}
 }
@@ -640,70 +681,75 @@ fn ensure_own_gateway(
 	expected_version: Option<&str>,
 ) -> Result<(), String> {
 	use std::process::{Command, Stdio};
-	// Fast path: ping an existing gateway.
-	if gateway_ready(socket_path) {
-		// Version check: if the caller knows its version and the running
-		// gateway reports a different one, it's a stale daemon from before
-		// an upgrade — replace it.
-		if let Some(expected) = expected_version {
-			if let Some(status) = query_gateway_status(socket_path) {
-				if status.version != expected {
-					// Wait for busy agents to finish so we don't kill a mid-turn task.
-					let drain_deadline =
-						std::time::Instant::now() + std::time::Duration::from_secs(30);
-					while status_has_busy_agents(&status)
-						&& std::time::Instant::now() < drain_deadline
-					{
-						std::thread::sleep(std::time::Duration::from_secs(1));
-					}
-					if status_has_busy_agents(&status) {
-						// Agents are STILL busy after the drain window.
-						// Replacing the gateway now would kill mid-turn tasks;
-						// keep the older daemon instead. Version skew is
-						// harmless — the channel protocol is version-tolerant
-						// and the next idle start will upgrade it.
+	// Fast path: probe an existing gateway.
+	match probe_gateway(socket_path) {
+		GatewayProbe::Ready => {
+			// Version check: if the caller knows its version and the running
+			// gateway reports a different one, it's a stale daemon from before
+			// an upgrade — replace it.
+			if let Some(expected) = expected_version {
+				if let Some(status) = query_gateway_status(socket_path) {
+					if status.version != expected {
+						// Wait for busy agents to finish so we don't kill a mid-turn task.
+						let drain_deadline =
+							std::time::Instant::now() + std::time::Duration::from_secs(30);
+						while status_has_busy_agents(&status)
+							&& std::time::Instant::now() < drain_deadline
+						{
+							std::thread::sleep(std::time::Duration::from_secs(1));
+						}
+						if status_has_busy_agents(&status) {
+							// Agents are STILL busy after the drain window.
+							// Replacing the gateway now would kill mid-turn tasks;
+							// keep the older daemon instead. Version skew is
+							// harmless — the channel protocol is version-tolerant
+							// and the next idle start will upgrade it.
+							return Ok(());
+						}
+						// Graceful shutdown. If the gateway refuses to die, REUSE
+						// it — force-unlinking a live gateway's socket orphans the
+						// daemon (and its pooled agents) while a fresh gateway
+						// spawns besides it; duplicate gateways then fight over
+						// workspaces (observed: reconnect storms in the desktop).
+						let stopped = shutdown_gateway(socket_path);
+						if !stopped {
+							return Ok(());
+						}
+						clean_stale_socket(socket_path);
+						// Fall through to spawn a fresh gateway.
+					} else {
 						return Ok(());
 					}
-					// Graceful shutdown. If the gateway refuses to die, REUSE
-					// it — force-unlinking a live gateway's socket orphans the
-					// daemon (and its pooled agents) while a fresh gateway
-					// spawns besides it; duplicate gateways then fight over
-					// workspaces (observed: reconnect storms in the desktop).
+				} else {
+					// Status query failed but ping succeeded — the gateway is
+					// likely an old version that doesn't report `version` in
+					// status. Try to replace it, but never force-unlink a live
+					// socket (see the version-mismatch branch above).
 					let stopped = shutdown_gateway(socket_path);
 					if !stopped {
 						return Ok(());
 					}
 					clean_stale_socket(socket_path);
-					// Fall through to spawn a fresh gateway.
-				} else {
-					return Ok(());
 				}
 			} else {
-				// Status query failed but ping succeeded — the gateway is
-				// likely an old version that doesn't report `version` in
-				// status. Try to replace it, but never force-unlink a live
-				// socket (see the version-mismatch branch above).
-				let stopped = shutdown_gateway(socket_path);
-				if !stopped {
-					return Ok(());
-				}
-				clean_stale_socket(socket_path);
-			}
-		} else {
-			return Ok(());
-		}
-	}
-	// Not ready — but "no answer" may be a transient miss (a busy gateway
-	// fanning out agent events can miss a 2s ping). Re-probe briefly before
-	// deciding the daemon is gone: spawning beside a live gateway is how
-	// duplicate daemons (and duplicate agents) accumulate.
-	{
-		let probe_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-		while std::time::Instant::now() < probe_deadline {
-			std::thread::sleep(std::time::Duration::from_millis(300));
-			if gateway_ready(socket_path) {
 				return Ok(());
 			}
+		}
+		GatewayProbe::Busy => {
+			// A listener exists but missed the 2s ping (e.g. busy fanning out
+			// agent events). Re-probe briefly before deciding the daemon is gone:
+			// spawning beside a live gateway is how duplicate daemons accumulate.
+			let probe_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+			while std::time::Instant::now() < probe_deadline {
+				std::thread::sleep(std::time::Duration::from_millis(200));
+				if gateway_ready(socket_path) {
+					return Ok(());
+				}
+			}
+		}
+		GatewayProbe::Absent => {
+			// No socket file or connection actively refused — nothing is
+			// listening, so skip the 3s re-probe and spawn immediately.
 		}
 	}
 	let env_pizza = std::env::var("PIZZA_BIN").ok();
@@ -780,9 +826,15 @@ fn ensure_own_gateway(
 	// Wait for the socket/pipe to respond. Also watch the child: when the
 	// daemon dies before binding (invalid code signature, missing module),
 	// its exit status is far more useful than a bare timeout.
-	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+	let started = std::time::Instant::now();
+	let deadline = started + std::time::Duration::from_secs(15);
 	while std::time::Instant::now() < deadline {
-		std::thread::sleep(std::time::Duration::from_millis(100));
+		let poll = if started.elapsed() < Duration::from_secs(2) {
+			Duration::from_millis(25)
+		} else {
+			Duration::from_millis(100)
+		};
+		std::thread::sleep(poll);
 		if gateway_ready(socket_path) {
 			// Run outside the gateway's JS event loop: an in-process timer
 			// cannot recover a native spin or blocked event loop.
@@ -1028,6 +1080,108 @@ fn clean_stale_socket(socket_path: &PathBuf) {
 			let _ = std::fs::remove_file(socket_path);
 		}
 	}
+}
+
+/// Result of probing the gateway socket before deciding whether to spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GatewayProbe {
+	/// Gateway answered ping.
+	Ready,
+	/// Socket/pipe does not exist or actively refused connection — definitely no live listener.
+	Absent,
+	/// A listener may exist but did not answer in time (e.g. busy fanning out events).
+	Busy,
+}
+
+/// Probe the gateway socket distinguishing "definitely absent" from "maybe busy".
+#[cfg(unix)]
+fn probe_gateway(socket_path: &PathBuf) -> GatewayProbe {
+	if !socket_path.exists() {
+		return GatewayProbe::Absent;
+	}
+	let stream = match UnixStream::connect(socket_path) {
+		Ok(s) => s,
+		Err(e) => {
+			return match e.kind() {
+				std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+					GatewayProbe::Absent
+				}
+				_ => GatewayProbe::Busy,
+			};
+		}
+	};
+	if stream
+		.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+		.is_err()
+	{
+		return GatewayProbe::Busy;
+	}
+	if stream
+		.set_write_timeout(Some(std::time::Duration::from_secs(2)))
+		.is_err()
+	{
+		return GatewayProbe::Busy;
+	}
+	let payload = match serde_json::to_string(&json!({ "type": "ping" })) {
+		Ok(p) => p,
+		Err(_) => return GatewayProbe::Busy,
+	};
+	let mut writer = match stream.try_clone() {
+		Ok(w) => w,
+		Err(_) => return GatewayProbe::Busy,
+	};
+	if let Err(e) = writer
+		.write_all(payload.as_bytes())
+		.and_then(|_| writer.write_all(b"\n"))
+		.and_then(|_| writer.flush())
+	{
+		return match e.kind() {
+			std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset => {
+				GatewayProbe::Absent
+			}
+			_ => GatewayProbe::Busy,
+		};
+	}
+	let mut reader = BufReader::new(stream);
+	let mut line = String::new();
+	match reader.read_line(&mut line) {
+		Ok(0) => GatewayProbe::Absent, // Peer closed connection immediately without replying (exited/stale)
+		Ok(_) => match serde_json::from_str::<Value>(line.trim()) {
+			Ok(v) if v.get("type").and_then(|t| t.as_str()) == Some("pong") => GatewayProbe::Ready,
+			_ => GatewayProbe::Busy,
+		},
+		Err(e) => match e.kind() {
+			std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe => {
+				GatewayProbe::Absent
+			}
+			_ => GatewayProbe::Busy,
+		},
+	}
+}
+
+#[cfg(windows)]
+fn probe_gateway(socket_path: &PathBuf) -> GatewayProbe {
+	let pipe_name = socket_path.to_string_lossy().to_string();
+	let path = socket_path.clone();
+	let (tx, rx) = std::sync::mpsc::channel();
+	thread::spawn(move || {
+		let outcome = match win_pipe::PipeStream::connect(
+			&pipe_name,
+			Some(Duration::from_secs(2)),
+			Some(Duration::from_secs(2)),
+		) {
+			Ok(pipe) => match ping_with_stream(Box::new(pipe)) {
+				Ok(true) => GatewayProbe::Ready,
+				_ => GatewayProbe::Busy,
+			},
+			Err(e) if e.contains("os error 2)") || e.contains("NotFound") => GatewayProbe::Absent,
+			Err(_) => GatewayProbe::Busy,
+		};
+		let _ = tx.send(outcome);
+	});
+	let _ = path;
+	rx.recv_timeout(Duration::from_secs(2))
+		.unwrap_or(GatewayProbe::Busy)
 }
 
 /// True if the gateway is listening and answers a ping. On Unix the socket
@@ -1388,34 +1542,33 @@ mod tests {
 	fn dispatch_routes_response_by_id_and_events_to_inbox() {
 		let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
 		let inbox: Arc<Mutex<Vec<ChannelMessage>>> = Arc::new(Mutex::new(Vec::new()));
-		let slot: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-		pending
-			.lock()
-			.unwrap()
-			.insert("req_1".to_string(), Arc::clone(&slot));
+		let notify = Arc::new(Condvar::new());
+		let (tx1, rx1) = mpsc::channel();
+		pending.lock().unwrap().insert("req_1".to_string(), tx1);
 
-		// A response with id req_1 → fills the slot, NOT the inbox.
+		// A response with id req_1 → delivers via channel, NOT the inbox.
 		GatewayChannel::dispatch(
 			&json!({ "type": "rpc", "workspace": "/x", "frame": { "id": "req_1", "type": "response" } }),
 			&pending,
 			&inbox,
+			&notify,
 		);
-		assert!(slot.lock().unwrap().is_some());
+		assert!(rx1.try_recv().is_ok());
 		assert!(inbox.lock().unwrap().is_empty());
 
 		// Workspace stop acknowledgements use the same id-routed control path.
-		*slot.lock().unwrap() = None;
+		let (tx2, rx2) = mpsc::channel();
+		pending.lock().unwrap().insert("req_1".to_string(), tx2);
 		GatewayChannel::dispatch(
 			&json!({"type":"workspace_stop_result","id":"req_1","ok":true}),
 			&pending,
 			&inbox,
+			&notify,
 		);
 		assert_eq!(
-			slot.lock()
-				.unwrap()
-				.as_ref()
-				.and_then(|v| v.get("ok"))
-				.and_then(Value::as_bool),
+			rx2.try_recv()
+				.ok()
+				.and_then(|v| v.get("ok").and_then(Value::as_bool)),
 			Some(true)
 		);
 
@@ -1424,6 +1577,7 @@ mod tests {
 			&json!({ "type": "rpc", "workspace": "/x", "frame": { "type": "AGENT_MESSAGE" } }),
 			&pending,
 			&inbox,
+			&notify,
 		);
 		assert!(matches!(
 			inbox.lock().unwrap().last(),
@@ -1435,11 +1589,13 @@ mod tests {
 			&json!({ "type": "attach_ok", "workspace": "/x" }),
 			&pending,
 			&inbox,
+			&notify,
 		);
 		GatewayChannel::dispatch(
 			&json!({ "type": "error", "message": "boom" }),
 			&pending,
 			&inbox,
+			&notify,
 		);
 		assert!(inbox
 			.lock()
@@ -1461,10 +1617,12 @@ mod tests {
 		use std::thread;
 
 		fn tmp_sock() -> PathBuf {
+			static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+			let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
 			let p = std::env::temp_dir().join(format!(
 				"pizza-gw-test-{}-{}-{}.sock",
 				std::process::id(),
-				line!(),
+				seq,
 				random_u32()
 			));
 			let _ = std::fs::remove_file(&p);
@@ -1589,6 +1747,74 @@ mod tests {
 		fn connect_error_on_missing_socket() {
 			let sock = tmp_sock();
 			assert!(GatewayChannel::connect(&sock).is_err());
+		}
+
+		#[test]
+		fn probe_gateway_reports_absent_immediately_for_missing_or_stale_socket() {
+			let missing = tmp_sock();
+			let start = std::time::Instant::now();
+			assert_eq!(probe_gateway(&missing), GatewayProbe::Absent);
+			assert!(
+				start.elapsed() < Duration::from_millis(200),
+				"missing socket probe must not stall"
+			);
+
+			// Bind and drop a listener so a stale socket file remains on disk.
+			let stale = tmp_sock();
+			{
+				let _listener = UnixListener::bind(&stale).expect("bind stale");
+			}
+			let start = std::time::Instant::now();
+			assert_eq!(probe_gateway(&stale), GatewayProbe::Absent);
+			assert!(
+				start.elapsed() < Duration::from_millis(200),
+				"stale socket probe must return Absent immediately"
+			);
+			let _ = std::fs::remove_file(&stale);
+		}
+
+		#[test]
+		fn drain_events_blocking_wakes_immediately_on_event_and_eof() {
+			let sock = tmp_sock();
+			let listener = UnixListener::bind(&sock).expect("bind");
+			thread::spawn(move || {
+				let (mut stream, _) = listener.accept().expect("accept");
+				thread::sleep(Duration::from_millis(30));
+				let evt = json!({
+					"type": "rpc",
+					"workspace": "/proj",
+					"frame": { "type": "AGENT_MESSAGE_CHUNK", "delta": "hi" }
+				});
+				writeln!(stream, "{evt}").unwrap();
+				stream.flush().unwrap();
+				thread::sleep(Duration::from_millis(30));
+			});
+
+			let client = GatewayChannel::connect(&sock).expect("connect");
+			let started = std::time::Instant::now();
+			let batch = client.drain_events_blocking();
+			assert!(
+				batch.iter().any(
+					|m| matches!(m, ChannelMessage::Event { frame, .. } if frame["type"] == "AGENT_MESSAGE_CHUNK")
+				),
+				"expected streamed event"
+			);
+			assert!(
+				started.elapsed() < Duration::from_millis(500),
+				"condvar wakeup should be prompt"
+			);
+
+			let mut saw_disconnect = batch
+				.iter()
+				.any(|m| matches!(m, ChannelMessage::Disconnected));
+			while !saw_disconnect {
+				saw_disconnect = client
+					.drain_events_blocking()
+					.iter()
+					.any(|m| matches!(m, ChannelMessage::Disconnected));
+			}
+			assert!(saw_disconnect);
+			let _ = std::fs::remove_file(&sock);
 		}
 	}
 

@@ -36,6 +36,16 @@ export async function openExternal(url: string): Promise<void> {
 
 // --- Command sending ---
 
+let tauriCorePromise: Promise<typeof import("@tauri-apps/api/core")> | null = null;
+function getTauriCore(): Promise<typeof import("@tauri-apps/api/core")> {
+	return (tauriCorePromise ??= import("@tauri-apps/api/core"));
+}
+
+let tauriEventPromise: Promise<typeof import("@tauri-apps/api/event")> | null = null;
+function getTauriEvent(): Promise<typeof import("@tauri-apps/api/event")> {
+	return (tauriEventPromise ??= import("@tauri-apps/api/event"));
+}
+
 /**
  * Invoke a Tauri command directly. Convenience wrapper around `@tauri-apps/api/core`
  * that no-ops in the browser. Use for non-RPC commands like revealing files
@@ -45,7 +55,7 @@ export async function invoke<T = unknown>(command: string, args?: Record<string,
 	if (typeof window === "undefined") return null;
 	if (!isTauri()) return null;
 	try {
-		const mod = await import("@tauri-apps/api/core");
+		const mod = await getTauriCore();
 		return await mod.invoke<T>(command, args);
 	} catch {
 		return null;
@@ -54,7 +64,7 @@ export async function invoke<T = unknown>(command: string, args?: Record<string,
 
 export async function sendCommandRaw(command: Record<string, unknown>, targetMain = false): Promise<string> {
 	if (isTauri()) {
-		const { invoke } = await import("@tauri-apps/api/core");
+		const { invoke } = await getTauriCore();
 		return invoke<string>("rpc_command", { command, targetMain });
 	}
 	await fetch("/rpc/command", {
@@ -93,67 +103,85 @@ export function setRpcWorkspace(cwd: string | null): void {
 	for (const listener of workspaceListeners) listener();
 }
 
+interface PendingTauriRpc {
+	expectedCwd: string | null;
+	commandType: string;
+	resolve: (response: RpcResponse<unknown>) => void;
+	reject: (error: Error) => void;
+	timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingTauriRpcs = new Map<string, PendingTauriRpc>();
+let responseHubPromise: Promise<void> | null = null;
+
+/**
+ * Single shared `rpc_response` listener for all in-flight Tauri RPC calls.
+ * Avoids registering and tearing down a Tauri IPC event listener on every
+ * single command (reducing per-RPC overhead from 3 IPC round-trips to 1).
+ */
+function ensureResponseHub(): Promise<void> {
+	if (responseHubPromise) return responseHubPromise;
+	responseHubPromise = getTauriEvent()
+		.then(({ listen }) =>
+			listen<RpcResponse<unknown> & { _cwd?: string }>("rpc_response", (event) => {
+				const payload = event.payload;
+				const id = payload?.id;
+				if (!id) return;
+				const waiter = pendingTauriRpcs.get(id);
+				if (!waiter) return;
+				// Stale-source guard: a response from a workspace other than the
+				// one active when this command was issued is dropped; the correct
+				// response (or the timeout) resolves this promise instead.
+				const responseCwd = payload._cwd;
+				if (waiter.expectedCwd && responseCwd && !samePath(responseCwd, waiter.expectedCwd)) return;
+				pendingTauriRpcs.delete(id);
+				clearTimeout(waiter.timer);
+				if (payload.success) {
+					waiter.resolve(payload);
+				} else {
+					waiter.reject(new Error(payload.error ?? `Command "${waiter.commandType}" failed`));
+				}
+			}),
+		)
+		.then(() => undefined)
+		.catch((err) => {
+			// Registration failed (reload race) — allow a retry on the next call.
+			responseHubPromise = null;
+			throw err;
+		});
+	return responseHubPromise;
+}
+
 export async function sendCommandAwait<T = unknown>(
 	command: Record<string, unknown>,
 	timeoutMs = 15000,
 	targetMain = false,
 ): Promise<RpcResponse<T>> {
 	if (isTauri()) {
-		const { listen } = await import("@tauri-apps/api/event");
-		// Generate the ID BEFORE sending so the listener can match the response
+		await ensureResponseHub();
+		// Generate the ID BEFORE sending so the hub can match the response
 		// immediately, even if the sidecar responds before sendCommandRaw resolves.
 		const id = (command.id as string) ?? crypto.randomUUID();
 		command.id = id;
-		// Responses are tagged by the Rust bridge with the workspace that
-		// actually answered (`_cwd`). Capture the expected workspace at issue
-		// time: during a workspace switch an in-flight command may be routed to
-		// the previous workspace — its response must NOT be adopted here, or the
-		// new workspace's view displays the old workspace's data.
 		const expectedCwd = targetMain ? null : rpcWorkspace;
-		return new Promise((resolve, reject) => {
-			// Tear the listener down exactly once. Several paths race to finish a
-			// request (matching response, timeout, send error) and, on page
-			// reload, Tauri's internal registry may already be gone — both cases
-			// otherwise surface as `listeners[eventId].handlerId` errors.
-			let settled = false;
-			let unlistenFn: (() => void) | null = null;
-			const cleanup = () => { try { unlistenFn?.(); } catch { /* registry gone (reload) */ } };
-			const finish = (fn: () => void) => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timer);
-				cleanup();
-				fn();
-			};
+		const commandType = String(command.type ?? "");
+		return new Promise<RpcResponse<T>>((resolve, reject) => {
 			const timer = setTimeout(() => {
-				finish(() => reject(new Error(`Command "${command.type}" timed out after ${timeoutMs}ms`)));
+				if (!pendingTauriRpcs.delete(id)) return;
+				reject(new Error(`Command "${commandType}" timed out after ${timeoutMs}ms`));
 			}, timeoutMs);
-			listen<RpcResponse<T>>("rpc_response", (event) => {
-				const payload = event.payload;
-				if (payload.id !== id) return;
-				// Stale-source guard: a response from a workspace other than the
-				// one active when this command was issued is dropped; the correct
-				// response (or the timeout) resolves this promise instead.
-				const responseCwd = (payload as RpcResponse<T> & { _cwd?: string })._cwd;
-				if (expectedCwd && responseCwd && !samePath(responseCwd, expectedCwd)) return;
-				finish(() => {
-					if (payload.success) {
-						resolve(payload);
-					} else {
-						reject(new Error(payload.error ?? `Command "${command.type}" failed`));
-					}
-				});
-			})
-				.then((fn) => {
-					// If the request already finished (e.g. timed out) before
-					// registration resolved, tear the listener down immediately.
-					if (settled) { try { fn(); } catch { /* ignore */ } }
-					else {
-						unlistenFn = fn;
-						sendCommandRaw(command, targetMain).catch((e) => finish(() => reject(e)));
-					}
-				})
-				.catch((e) => finish(() => reject(e)));
+			pendingTauriRpcs.set(id, {
+				expectedCwd,
+				commandType,
+				resolve: resolve as (response: RpcResponse<unknown>) => void,
+				reject,
+				timer,
+			});
+			sendCommandRaw(command, targetMain).catch((e) => {
+				if (!pendingTauriRpcs.delete(id)) return;
+				clearTimeout(timer);
+				reject(e instanceof Error ? e : new Error(String(e)));
+			});
 		});
 	}
 	// The development bridge owns only one project process and cannot route

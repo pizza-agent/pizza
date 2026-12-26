@@ -44,6 +44,11 @@ it.skipIf(!CHROME_BIN)("connects to real Chrome CDP: Pizza HUD/title, hybrid loc
 
 		server = createServer((req, res) => {
 			const url = req.url ?? "/";
+			if (url.startsWith("/favicon.ico")) {
+				res.writeHead(204);
+				res.end();
+				return;
+			}
 			if (url.startsWith("/page2")) {
 				res.writeHead(200, { "content-type": "text/html" });
 				res.end(`<!doctype html><title>Page Two</title><h1>Second Page</h1><div id="p2ready">READY_P2</div>`);

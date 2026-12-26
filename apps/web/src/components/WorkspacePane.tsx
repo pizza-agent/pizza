@@ -1,15 +1,17 @@
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { PanelRight, PanelBottom } from "lucide-react";
 import { usePersistedState } from "@/lib/usePersistedState";
 import { cn } from "@/lib/utils";
 import { Z } from "@/lib/z-index";
 import { ResizeHandle } from "./ResizeHandle";
-import RightDock, { type RightDockTab } from "./RightDock";
+import type { RightDockTab } from "./RightDock";
 import { MainAgentPet } from "./MainAgentPet";
 import { useMainAgentProfile } from "@/lib/main-agent-profile";
-import BottomDock from "./BottomDock";
+
+const RightDock = lazy(() => import("./RightDock"));
+const BottomDock = lazy(() => import("./BottomDock"));
 
 const RIGHT_MIN = 320;
 const RIGHT_MAX_RATIO = 0.6;
@@ -126,7 +128,9 @@ export default function WorkspacePane({
 							onResize={clampRight}
 						/>
 						<div className="shrink-0" style={{ width: rightWidth }}>
-							<RightDock key={isMain ? "main" : workspace} workspace={workspace} isMain={isMain} selectedTab={isMain ? mainTab : undefined} onTabChange={isMain ? setMainTab : undefined} mainAgent={mainAgent} running={running} connected={connected} headerAction={dockControls} />
+							<Suspense fallback={<div className="h-full bg-surface" />}>
+								<RightDock key={isMain ? "main" : workspace} workspace={workspace} isMain={isMain} selectedTab={isMain ? mainTab : undefined} onTabChange={isMain ? setMainTab : undefined} mainAgent={mainAgent} running={running} connected={connected} headerAction={dockControls} />
+							</Suspense>
 						</div>
 					</>
 				)}
@@ -143,7 +147,9 @@ export default function WorkspacePane({
 						onResize={clampBottom}
 					/>
 					<div className="shrink-0" style={{ height: bottomHeight }}>
-						<BottomDock workspace={workspace} ptyPort={ptyPort} onCollapse={() => setBottomOpen(false)} />
+						<Suspense fallback={<div className="h-full bg-surface" />}>
+							<BottomDock workspace={workspace} ptyPort={ptyPort} onCollapse={() => setBottomOpen(false)} />
+						</Suspense>
 					</div>
 				</>
 			)}

@@ -37,6 +37,9 @@ describe("pet chat routing", () => {
 			return args.command.id;
 		});
 		await expect(sendCommandAwait({ type: "prompt", message: "hello" }, 100, true)).resolves.toMatchObject({ success: true });
-		expect(unlisten).toHaveBeenCalledOnce();
+		// A second RPC reuses the shared rpc_response listener rather than re-registering/unlistening per call.
+		await expect(sendCommandAwait({ type: "get_state" }, 100, true)).resolves.toMatchObject({ success: true });
+		expect(bridge.listen).toHaveBeenCalledOnce();
+		expect(unlisten).not.toHaveBeenCalled();
 	});
 });

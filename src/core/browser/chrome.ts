@@ -317,8 +317,9 @@ class ChromeBackend implements BrowserBackend {
 	private consoleLog: ConsoleEntry[] = [];
 	private networkLog: NetworkEntry[] = [];
 	private networkById = new Map<string, NetworkEntry>();
-	private inFlightRequests = new Set<string>();
+	private inFlightRequests = new Map<string, string>();
 	private lastNetworkActivityAt = 0;
+	private lastCommittedLoaderId?: string;
 	private lastDialog?: DialogRecord;
 	private dialogSeq = 0;
 	private nextDialog: "accept" | "dismiss" | undefined;
@@ -450,6 +451,7 @@ class ChromeBackend implements BrowserBackend {
 		this.tabMeta.clear();
 		this.recentPopups = [];
 		this.inFlightRequests.clear();
+		this.lastCommittedLoaderId = undefined;
 		this.indicatorScriptIds.clear();
 	}
 
@@ -549,37 +551,74 @@ class ChromeBackend implements BrowserBackend {
 			this.pushConsole({ type: "error", text: String(text).slice(0, 2000), sessionId });
 			return;
 		}
+		if (method === "Page.frameNavigated") {
+			if (!sessionId || sessionId === this.sessionId) {
+				const frame = params.frame as { parentId?: string; loaderId?: string } | undefined;
+				if (frame && !frame.parentId && typeof frame.loaderId === "string") {
+					this.lastCommittedLoaderId = frame.loaderId;
+				}
+			}
+			return;
+		}
 		if (method === "Network.requestWillBeSent") {
 			const request = params.request as { url?: string; method?: string } | undefined;
 			const id = String(params.requestId ?? "");
 			if (!id) return;
+			const url = request?.url ?? "";
+			const resourceType = String(params.type ?? "");
 			if (!sessionId || sessionId === this.sessionId) {
-				this.inFlightRequests.add(id);
-				this.lastNetworkActivityAt = Date.now();
+				// Only track finite HTTP(S) requests; long-lived streams (EventSource/WebSocket),
+				// fire-and-forget pings, and data:/blob: URLs do not reliably emit loadingFinished.
+				const trackable =
+					/^https?:/i.test(url) &&
+					resourceType !== "EventSource" &&
+					resourceType !== "WebSocket" &&
+					resourceType !== "Ping";
+				if (trackable) {
+					this.inFlightRequests.set(id, url);
+					this.lastNetworkActivityAt = Date.now();
+				}
 			}
-			this.pushNetwork({ id, method: request?.method ?? "GET", url: request?.url ?? "", sessionId });
+			this.pushNetwork({ id, method: request?.method ?? "GET", url, sessionId });
 			return;
 		}
 		if (method === "Network.responseReceived") {
 			const id = String(params.requestId ?? "");
-			const response = params.response as { status?: number; url?: string } | undefined;
+			const response = params.response as { status?: number; url?: string; headers?: Record<string, string> } | undefined;
 			const existing = this.networkById.get(id);
 			if (existing) existing.status = response?.status;
 			else if (id) this.pushNetwork({ id, method: "GET", url: response?.url ?? "", status: response?.status, sessionId });
+			// Downloads handed off via Content-Disposition: attachment may not emit
+			// Network.loadingFinished/loadingFailed on the page session.
+			if (id && response?.headers) {
+				for (const [k, v] of Object.entries(response.headers)) {
+					if (k.toLowerCase() === "content-disposition" && /\battachment\b/i.test(String(v))) {
+						if (this.inFlightRequests.delete(id)) {
+							this.lastNetworkActivityAt = Date.now();
+						}
+						break;
+					}
+				}
+			}
+			return;
+		}
+		if (method === "Network.requestServedFromCache") {
+			const id = String(params.requestId ?? "");
+			if (id && this.inFlightRequests.delete(id)) {
+				this.lastNetworkActivityAt = Date.now();
+			}
 			return;
 		}
 		if (method === "Network.loadingFinished") {
 			const id = String(params.requestId ?? "");
-			if (id) {
-				this.inFlightRequests.delete(id);
+			if (id && (this.inFlightRequests.delete(id) || !sessionId || sessionId === this.sessionId)) {
 				this.lastNetworkActivityAt = Date.now();
 			}
 			return;
 		}
 		if (method === "Network.loadingFailed") {
 			const id = String(params.requestId ?? "");
-			if (id) {
-				this.inFlightRequests.delete(id);
+			if (id && (this.inFlightRequests.delete(id) || !sessionId || sessionId === this.sessionId)) {
 				this.lastNetworkActivityAt = Date.now();
 			}
 			const existing = this.networkById.get(id);
@@ -592,9 +631,17 @@ class ChromeBackend implements BrowserBackend {
 		}
 		if (method === "Browser.downloadWillBegin") {
 			const guid = String(params.guid ?? "");
+			const downloadUrl = String(params.url ?? "");
+			// Requests converted to browser downloads may never fire Network.loadingFinished.
+			for (const [reqId, reqUrl] of this.inFlightRequests) {
+				if (reqUrl === downloadUrl) {
+					this.inFlightRequests.delete(reqId);
+					this.lastNetworkActivityAt = Date.now();
+				}
+			}
 			this.downloads.push({
 				guid,
-				url: String(params.url ?? ""),
+				url: downloadUrl,
 				suggestedFilename: String(params.suggestedFilename ?? guid),
 				state: "started",
 				path: join(this.downloadDir, String(params.suggestedFilename ?? guid)),
@@ -718,14 +765,25 @@ class ChromeBackend implements BrowserBackend {
 		this.sessionId = res.sessionId;
 		this.axRefs.clear();
 		this.inFlightRequests.clear();
+		this.lastCommittedLoaderId = undefined;
 		await this.enablePage(client, res.sessionId);
 		await this.ensureDownloads(client);
 		await this.syncIndicator(client, res.sessionId);
 		return res.sessionId;
 	}
 
-	private async waitForReadyState(client: CdpClient, sessionId: string, timeoutMs = 4_000): Promise<void> {
+	private async waitForReadyState(
+		client: CdpClient,
+		sessionId: string,
+		timeoutMs = 4_000,
+		expectedLoaderId?: string,
+	): Promise<void> {
 		const deadline = Date.now() + timeoutMs;
+		if (expectedLoaderId) {
+			while (Date.now() < deadline && this.lastCommittedLoaderId !== expectedLoaderId) {
+				await new Promise(r => setTimeout(r, 50));
+			}
+		}
 		while (Date.now() < deadline) {
 			const state = await this.evalInPage(client, sessionId, "document.readyState").catch(() => "");
 			if (state === "interactive" || state === "complete") return;
@@ -1368,8 +1426,9 @@ class ChromeBackend implements BrowserBackend {
 			this.sessionId = undefined;
 			this.axRefs.clear();
 			const sessionId = await this.attach(client, res.targetId);
-			await client.send("Page.navigate", { url }, sessionId);
-			await this.waitForReadyState(client, sessionId, 4_000);
+			this.inFlightRequests.clear();
+			const nav = await client.send<{ loaderId?: string }>("Page.navigate", { url }, sessionId);
+			await this.waitForReadyState(client, sessionId, 4_000, nav?.loaderId);
 			await this.syncIndicator(client, sessionId);
 			return `opened ${url}\nactive tab: ${meta.label} (${res.targetId})`;
 		}
@@ -1497,9 +1556,10 @@ class ChromeBackend implements BrowserBackend {
 			case "goto": {
 				const url = args[0]!;
 				this.axRefs.clear();
+				this.inFlightRequests.clear();
 				await this.updateIndicatorAction(client, sessionId, `Navigating…`);
-				await client.send("Page.navigate", { url }, sessionId);
-				await this.waitForReadyState(client, sessionId, 5_000);
+				const nav = await client.send<{ loaderId?: string }>("Page.navigate", { url }, sessionId);
+				await this.waitForReadyState(client, sessionId, 5_000, nav?.loaderId);
 				await this.syncIndicator(client, sessionId);
 				const finalUrl = await this.evalInPage(client, sessionId, URL_FN).catch(() => url);
 				return `navigated to ${String(finalUrl || url)}`;
@@ -1515,6 +1575,7 @@ class ChromeBackend implements BrowserBackend {
 				const entry = history.entries[nextIdx];
 				if (!entry) throw new Error(`No ${action} history entry`);
 				this.axRefs.clear();
+				this.inFlightRequests.clear();
 				await client.send("Page.navigateToHistoryEntry", { entryId: entry.id }, sessionId);
 				await this.waitForReadyState(client, sessionId, 4_000);
 				await this.syncIndicator(client, sessionId);
@@ -1522,6 +1583,7 @@ class ChromeBackend implements BrowserBackend {
 			}
 			case "reload": {
 				this.axRefs.clear();
+				this.inFlightRequests.clear();
 				await client.send("Page.reload", { ignoreCache: Boolean(flags.ignoreCache) }, sessionId);
 				await this.waitForReadyState(client, sessionId, 4_000);
 				await this.syncIndicator(client, sessionId);
@@ -2010,12 +2072,15 @@ class ChromeBackend implements BrowserBackend {
 					return "done";
 				}
 				const end = Date.now() + ms;
+				let lastPending = "";
 				while (Date.now() < end) {
 					signal?.throwIfAborted();
 					let ok = true;
+					lastPending = "";
 					if (wantUrl && ok) {
 						const url = await this.evalInPage(client, sessionId, URL_FN).catch(() => "");
 						ok = typeof url === "string" && url.includes(wantUrl);
+						if (!ok) lastPending = `url=${String(url)}`;
 					}
 					if (wantText && ok) {
 						ok = (await this.evalInPage(
@@ -2023,6 +2088,7 @@ class ChromeBackend implements BrowserBackend {
 							sessionId,
 							`((needle) => (document.body?.innerText || "").toLowerCase().includes(needle.toLowerCase()))(${JSON.stringify(wantText)})`,
 						).catch(() => false)) === true;
+						if (!ok) lastPending = `text=${wantText}`;
 					}
 					if (wantGone && ok) {
 						ok = (await this.evalInPage(
@@ -2030,6 +2096,7 @@ class ChromeBackend implements BrowserBackend {
 							sessionId,
 							`((needle) => !(document.body?.innerText || "").toLowerCase().includes(needle.toLowerCase()))(${JSON.stringify(wantGone)})`,
 						).catch(() => false)) === true;
+						if (!ok) lastPending = `gone=${wantGone}`;
 					}
 					if (wantSelector && ok) {
 						ok = (await this.evalInPage(
@@ -2037,6 +2104,7 @@ class ChromeBackend implements BrowserBackend {
 							sessionId,
 							`((sel) => { const el = document.querySelector(sel); return Boolean(el && el.getClientRects().length); })(${JSON.stringify(wantSelector)})`,
 						).catch(() => false)) === true;
+						if (!ok) lastPending = `selector=${wantSelector}`;
 					}
 					if (wantHidden && ok) {
 						ok = (await this.evalInPage(
@@ -2044,14 +2112,17 @@ class ChromeBackend implements BrowserBackend {
 							sessionId,
 							`((sel) => { const el = document.querySelector(sel); if (!el) return true; const st = getComputedStyle(el); return st.display === "none" || st.visibility === "hidden" || !el.getClientRects().length; })(${JSON.stringify(wantHidden)})`,
 						).catch(() => false)) === true;
+						if (!ok) lastPending = `hidden=${wantHidden}`;
 					}
 					if (wantNetworkIdle && ok) {
-						ok = this.inFlightRequests.size === 0 && Date.now() - this.lastNetworkActivityAt >= 400;
+						const idleElapsed = Date.now() - this.lastNetworkActivityAt;
+						ok = this.inFlightRequests.size === 0 && idleElapsed >= 400;
+						if (!ok) lastPending = `network-idle (inFlight=${this.inFlightRequests.size}, idleMs=${idleElapsed})`;
 					}
 					if (ok) return "matched";
 					await new Promise(r => setTimeout(r, 150));
 				}
-				throw new Error("Wait timed out");
+				throw new Error(lastPending ? `Wait timed out (${lastPending})` : "Wait timed out");
 			}
 			default:
 				throw new Error(`${action} unavailable`);
