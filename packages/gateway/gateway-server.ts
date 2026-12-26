@@ -35,6 +35,7 @@ import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.js";
 import {
 	type GatewayResponse,
 	type GatewayTellRequest,
+	type GatewayStatusRequest,
 	type GatewayCancelTellRequest,
 	type GatewayChannelRequest,
 	type GatewayChannelOpRequest,
@@ -244,6 +245,44 @@ export interface GatewayServerEvents {
 	conflict: (owner: GatewayLockInfo) => void;
 	/** An unexpected error. */
 	error: (error: Error) => void;
+}
+
+/** Observe the delegated turn before prompting. A different desktop chat
+ * may already be active by the time an RPC for "last assistant text" lands. */
+function watchDelegatedTurn(client: AgentConnection, messageId?: string) {
+	let matched = !messageId;
+	let completed = false;
+	let text: string | null = null;
+	let error: string | undefined;
+	const stop = client.onEvent((event) => {
+		if (completed) return;
+		const e = event as { type?: string; error_message?: string; payload?: { content?: unknown; error_message?: string; stop_reason?: string } };
+		const content = e.payload?.content;
+		if (messageId && e.type === "USER_MESSAGE") {
+			matched = typeof content === "string" && content.startsWith('<message from="agent:') &&
+				content.split("\n", 1)[0].includes(' id="' + messageId + '"');
+			return;
+		}
+		if (!matched) return;
+		if (messageId && e.type === "AGENT_MESSAGE_END" && Array.isArray(content)) {
+			text = e.payload?.stop_reason === "tool_use" ? null : content
+				.filter((block) => block?.type === "text" && typeof block.text === "string")
+				.map((block) => block.text)
+				.join("");
+		}
+		if (e.type === "AGENT_TURN_COMPLETED") {
+			error = e.error_message ?? e.payload?.error_message;
+			completed = true;
+		}
+	});
+	return {
+		stop,
+		async result() {
+			// Legacy calls without an origin retain their previous RPC fallback.
+			if (!messageId) text = await client.getLastAssistantText().catch(() => null);
+			return { reply: messageId && error ? null : text, turnError: error };
+		},
+	};
 }
 
 /**
@@ -567,7 +606,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 		// per-workspace agent does.
 		const interactive = opts?.interactive === true;
 		const isMainAgent = mainDir !== undefined && cwd === mainDir;
-		const extraArgs = isMainAgent ? ["--main"] : undefined;
+		const extraArgs = isMainAgent ? ["--main", "--main-dir", cwd] : undefined;
 		// Trigger login-shell PATH capture in the background (without blocking
 		// agent spawn): start() kicks it off early so later spawns inherit it
 		// via process.env immediately, while cold boot avoids stalling 1.5-3s
@@ -815,15 +854,20 @@ function nextMessageId(): string {
 		// so the originating ledger entry only transitions to `replied` once
 		// the reply has genuinely reached the sender.
 		const messageId = nextMessageId();
-		if (entry.busy && !request.relay) {
-			void deliverTell(request, cwd, entry, messageId, startedAt)
-				.then((error) => {
-					if (error) emitter.emit("tell", cwd, false, Date.now() - startedAt);
-				})
-				.catch(() => {});
-			return { type: "tell_result", id: request.id, ok: true, delivered: true, messageId };
-		}
-		const error = await deliverTell(request, cwd, entry, messageId, startedAt);
+		// Surface immediate failures. Acknowledge a waiting prompt only
+		// once it has actually joined a queue, including a desktop turn
+		// that the gateway didn't know was in progress.
+		const error = await new Promise<string | null>((resolve, reject) => {
+			let queued = false;
+			const onQueued = request.relay ? undefined : () => {
+				queued = true;
+				resolve(null);
+			};
+			deliverTell(request, cwd, entry, messageId, startedAt, onQueued).then((failure) => {
+				if (queued && failure) emitter.emit("tell", cwd, false, Date.now() - startedAt);
+				resolve(failure);
+			}, reject);
+		});
 		if (error) return { type: "tell_result", id: request.id, ok: false, error };
 		return { type: "tell_result", id: request.id, ok: true, delivered: true, messageId };
 	}
@@ -995,6 +1039,7 @@ function nextMessageId(): string {
 		entry: PoolEntry,
 		messageId: string,
 		startedAt: number,
+		onQueued?: () => void,
 	): Promise<string | null> {
 		// Synthesized relay tells (relay: true) are the SECOND half of someone
 		// else's delegation — tracking them would double-count; the original
@@ -1010,6 +1055,7 @@ function nextMessageId(): string {
 			const fromDisplayName = senderCwd ? lookupDisplayName(senderCwd) : request.from?.name;
 			ledgerPut({
 				messageId,
+				origin: request.origin,
 				...(request.from ? { from: `${request.from.kind}:${request.from.id}` } : {}),
 				...(fromDisplayName ? { fromDisplayName } : {}),
 				to: cwd,
@@ -1037,6 +1083,7 @@ function nextMessageId(): string {
 				await new Promise<void>((resolve, reject) => {
 					const waiter = { resolve: () => resolve(), reject };
 					entry.queue.push(waiter);
+					onQueued?.();
 					activeHandle.cancelQueued = () => {
 						const idx = entry.queue.indexOf(waiter);
 						if (idx !== -1) entry.queue.splice(idx, 1);
@@ -1080,11 +1127,33 @@ function nextMessageId(): string {
 		entry.busy = true;
 		entry.lastActivity = Date.now();
 
+		// A correlated reply must never enter prompt/followUp on the currently
+		// visible thread. The RPC side serializes it with other pinned work.
+		if (request.relay && request.origin) {
+			try {
+				if (!request.inReplyTo) throw new Error("Missing delegation correlation id");
+				const response = await entry.client.sendCommand({
+					id: messageId,
+					type: "delegation_reply",
+					message: delivered,
+					origin: request.origin,
+					inReplyTo: request.inReplyTo,
+				}, GATEWAY_REPLY_RELAY_TIMEOUT);
+				if (!response.success) return fail(response.error);
+				return null;
+			} catch (error) {
+				return fail(error instanceof Error ? error.message : String(error));
+			} finally {
+				releaseTurnSlot(entry);
+			}
+		}
+
 		// Subscribe to the turn BEFORE prompting so a fast turn can't complete
 		// between the two calls. Attach a no-op catch immediately: the rejection
 		// is handled where the promise is consumed, and an unobserved rejection
 		// would crash the daemon.
-		const settled = entry.client.waitForIdle(GATEWAY_REPLY_RELAY_TIMEOUT);
+		const observed = willRelay ? watchDelegatedTurn(entry.client, request.origin ? messageId : undefined) : undefined;
+		let settled = entry.client.waitForIdle(GATEWAY_REPLY_RELAY_TIMEOUT);
 		settled.catch(() => {});
 
 		// A refused prompt means the agent is alive but mid-turn on work the
@@ -1095,10 +1164,34 @@ function nextMessageId(): string {
 		// with `autoRelay: false` — otherwise the receiver sees `relay="auto"`,
 		// omits `_tell send`, and the sender's delegation silently black-holes!
 		try {
-			await entry.client.prompt(delivered);
+			try {
+				await entry.client.prompt(delivered);
+			} catch (error) {
+				// A follow-up would lose the return address. Wait out a desktop
+				// turn and subscribe to the delegated turn's own completion.
+				if (!willRelay || !request.origin || !/already processing a prompt/i.test(String(error))) throw error;
+				ledgerUpdate(messageId, "queued");
+				// Never abort the desktop user's turn when cancelling a waiter.
+				const cancelled = new Promise<void>((resolve) => { activeHandle.cancelQueued = resolve; });
+				onQueued?.();
+				await Promise.race([settled, cancelled]);
+				activeHandle.cancelQueued = undefined;
+				if (activeHandle.cancelled) {
+					observed?.stop();
+					activeTells.delete(messageId);
+					releaseTurnSlot(entry);
+					return null;
+				}
+				ledgerUpdate(messageId, "delivering");
+				settled = entry.client.waitForIdle(GATEWAY_REPLY_RELAY_TIMEOUT);
+				settled.catch(() => {});
+				await entry.client.prompt(delivered);
+			}
 		} catch (error) {
+			observed?.stop();
 			const m = error instanceof Error ? error.message : String(error);
 			releaseTurnSlot(entry);
+			if (willRelay && request.origin) return fail(m);
 			try {
 				const followUpDelivered = renderInboundMessage(request.from, request.message, messageId, {
 					autoRelay: false,
@@ -1126,24 +1219,13 @@ function nextMessageId(): string {
 		// assistant text and deliver it back to the sender as an inbound message.
 		// The synthesized tell carries `relay: true` so the turn it triggers is
 		// never relayed again (loop guard: A→B relay, B→A relay, stop).
-		if (willRelay && senderCwd) {
-			let turnError: string | null = null;
-			const stopWatching = entry.client.onEvent((event) => {
-				const e = event as { type?: string; error_message?: string; payload?: { error_message?: string } };
-				if (e.type === "AGENT_TURN_COMPLETED") {
-					turnError = e.error_message ?? e.payload?.error_message ?? null;
-				}
-			});
+		if (observed && senderCwd) {
 			void settled.then(async () => {
-				stopWatching();
+				observed.stop();
 				activeTells.delete(messageId);
 				if (activeHandle.cancelled) return;
-				let reply: string | null = null;
-				try {
-					reply = await entry.client.getLastAssistantText();
-				} catch {
-					reply = null;
-				}
+				const { reply: captured, turnError } = await observed.result();
+				let reply = captured;
 				let replyStatus: "ok" | "error" = "ok";
 				if (!reply || !reply.trim()) {
 					replyStatus = "error";
@@ -1159,6 +1241,7 @@ function nextMessageId(): string {
 					from: { kind: "agent", id: entry.cwd },
 					relay: true,
 					inReplyTo: messageId,
+					origin: request.origin,
 					replyStatus,
 				}).catch((err: unknown) => ({
 					type: "tell_result" as const,
@@ -1181,7 +1264,7 @@ function nextMessageId(): string {
 					ledgerUpdate(messageId, "failed", { error: errMsg, durationMs });
 				}
 			}).catch(() => {
-				stopWatching();
+				observed.stop();
 				activeTells.delete(messageId);
 				if (activeHandle.cancelled) return;
 				const durationMs = Math.max(0, Date.now() - createdAt);
@@ -1198,6 +1281,7 @@ function nextMessageId(): string {
 					from: { kind: "agent", id: entry.cwd },
 					relay: true,
 					inReplyTo: messageId,
+					origin: request.origin,
 					replyStatus: "timeout",
 				}).catch(() => {});
 			});
@@ -1570,7 +1654,9 @@ function nextMessageId(): string {
 						queueLength: e.queue.length,
 						lastActivityMs: now - e.lastActivity,
 					})),
-					tells: snapshotLedger(50),
+					tells: (parsed as GatewayStatusRequest).activeOnly
+						? snapshotLedger(TELL_LEDGER_MAX).filter((tell) => TELL_LEDGER_ACTIVE.has(tell.state))
+						: snapshotLedger(50),
 				});
 				return;
 			}
@@ -1627,7 +1713,7 @@ function nextMessageId(): string {
 		for (const cwd of scheduledCwds) {
 			if (shuttingDown) return;
 			const hasAgent = Array.from(pool.keys()).some((k) => normalizeCwd(k) === cwd);
-			if (hasAgent) continue;
+			if (hasAgent || (cwd === mainDir && mainLockHeld())) continue;
 			try {
 				// Spawn with the VERBATIM mainDir string when this is the main
 				// agent's cwd: getOrCreateAgent compares cwd === mainDir strictly

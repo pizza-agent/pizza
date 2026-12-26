@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ArrowRight, BookOpen, Brain, Check, ChevronRight, Copy, FileText, MessageSquare, PenLine, RefreshCw, Search, UserRound, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, Brain, Check, ChevronRight, Copy, FileText, MessageSquare, Moon, PenLine, RefreshCw, Search, UserRound, X } from "lucide-react";
 import { MainDocumentEditor } from "@/components/MainDocumentEditor";
 import { MainAgentDelegations } from "@/components/MainAgentDelegations";
 import { Markdown } from "@/components/Markdown";
 import { PET_SETTINGS_PATH } from "@/lib/pet";
 import { PetFigure } from "@/components/PetFigure";
-import { Spinner } from "@/components/ui";
-import { getMainDocument, getMainJournals, type MainAgentDocument, type MainAgentProfileState, type MainJournalPage } from "@/lib/main-agent-profile";
+import { MiniSwitch, Spinner } from "@/components/ui";
+import { getMainDocument, getMainJournals, setMainDreaming, type MainAgentDocument, type MainAgentProfileState, type MainJournalPage } from "@/lib/main-agent-profile";
 import { prefillComposer } from "@/lib/composer-prefill";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +37,20 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 	const [journal, setJournal] = useState<MainJournalPage>({ entries: [] });
 	const [journalLoading, setJournalLoading] = useState(false);
 	const [journalError, setJournalError] = useState("");
+	const [dreamSaving, setDreamSaving] = useState(false);
+	const [dreamError, setDreamError] = useState(false);
+	async function toggleDreaming(enabled: boolean) {
+		setDreamSaving(true);
+		setDreamError(false);
+		try {
+			await setMainDreaming(enabled);
+			await refresh();
+		} catch {
+			setDreamError(true);
+		} finally {
+			setDreamSaving(false);
+		}
+	}
 	const scroll = useRef<HTMLDivElement>(null);
 	const savedScroll = useRef(0);
 	const journalGeneration = useRef(0);
@@ -52,6 +66,11 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 		setJournalLoading(false); setJournalError("");
 	}, [profile?.journal]);
 	useEffect(() => () => { journalGeneration.current++; }, []);
+	useEffect(() => {
+		if (!connected || page !== "journal" || profile?.dreaming?.status !== "running") return;
+		const id = window.setInterval(() => void refresh(), 10_000);
+		return () => window.clearInterval(id);
+	}, [connected, page, profile?.dreaming?.status, refresh]);
 	useEffect(() => {
 		let cancelled = false;
 		setDocument(null); setDocumentError("");
@@ -219,7 +238,27 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 					</label>
 					{userProfileRow}{memories.length ? memoryRows(memories) : !userProfileRow && <p className="py-6 text-xs text-muted">{t(query ? "mainAgent.noMatches" : "mainAgent.noMemories")}</p>}{profile.memoriesTruncated && <p className="mt-3 text-[11px] text-muted">{t("mainAgent.memoryLimit")}</p>}
 				</div> : page === "journal" ? <div>
-					<h3 className="mb-3 text-sm font-semibold">{t("mainAgent.journal")}</h3>{journal.entries.length ? renderJournal(journal.entries, true) : empty(t("mainAgent.noJournal"), t("mainAgent.journalPrompt"))}
+					<h3 className="mb-3 text-sm font-semibold">{t("mainAgent.journal")}</h3>
+					{profile.dreaming && <section className="mb-4 rounded-lg border border-border/70 bg-surface-2/40 px-3 py-2.5">
+						<div className="flex items-center justify-between gap-3">
+							<h4 className="flex items-center gap-2 text-xs font-medium"><Moon className="h-3.5 w-3.5 text-accent" />{t("mainAgent.dreaming")}</h4>
+							<MiniSwitch checked={profile.dreaming.enabled} onChange={(value) => void toggleDreaming(value)}
+								disabled={!connected || dreamSaving} tone="accent" aria-label={t("mainAgent.dreaming")} />
+						</div>
+						<p className="mt-1 text-[11px] leading-relaxed text-muted">{t("mainAgent.dreamHint")}</p>
+						{profile.dreaming.status && <p className="mt-1.5 text-[11px] text-fg/80">
+							{profile.dreaming.date} · {t(`mainAgent.dreamStatus.${profile.dreaming.status}`)}
+						</p>}
+						{profile.dreaming.status === "completed" && profile.dreaming.noteCount != null && <>
+							<p className="mt-1 text-[11px] tabular-nums text-fg/80">{t("mainAgent.dreamCounts", {
+								added: profile.dreaming.noteCount, merged: profile.dreaming.mergedCount ?? 0, forgotten: profile.dreaming.forgottenCount ?? 0,
+							})}</p>
+							{Boolean(profile.dreaming.mergedCount || profile.dreaming.forgottenCount) &&
+								<p className="mt-1 break-words text-[11px] text-muted">{t("mainAgent.dreamRecovery")}</p>}
+						</>}
+						{dreamError && <p role="alert" className="mt-1 text-xs text-danger">{t("mainAgent.dreamError")}</p>}
+					</section>}
+					{journal.entries.length ? renderJournal(journal.entries, true) : empty(t("mainAgent.noJournal"), t("mainAgent.journalPrompt"))}
 					{journalError && <p role="alert" className="my-2 text-xs text-danger">{journalError}</p>}{journal.nextBefore && <button className={cn(action, "mt-4")} disabled={journalLoading} onClick={() => { void moreJournal(); }}>{t(journalLoading ? "mainAgent.loading" : "mainAgent.loadMore")}</button>}
 				</div> : <>
 					<section className="pb-4 pt-1">

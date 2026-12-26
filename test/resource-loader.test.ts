@@ -605,7 +605,7 @@ export default function(pizza: ExtensionAPI) {
 			expect(runner.getCommand("browser")).toBeDefined();
 		});
 
-		it("injects the agent-browser skill into the system prompt", async () => {
+		it("keeps browser and desktop details in command help instead of per-turn injections", async () => {
 			const loader = new DefaultResourceLoader({ cwd, agentDir });
 			await loader.reload();
 
@@ -622,11 +622,15 @@ export default function(pizza: ExtensionAPI) {
 			);
 
 			const result = await runner.emitBeforeAgentStart("open example.com", undefined, "BASE PROMPT", {} as never);
-			expect(result?.systemPrompt).toBeDefined();
-			// Chrome is the only browser backend.
-			expect(result?.systemPrompt).toContain("_browser open <url>");
-			expect(result?.systemPrompt).toContain("_browser snapshot");
-			expect(result?.systemPrompt).toContain("_browser connect chrome");
+			const prompt = result?.systemPrompt ?? "BASE PROMPT";
+			expect(prompt).not.toContain("## Chrome browser control");
+			expect(prompt).not.toContain("## desktop automation");
+			for (const [name, detail] of [["_browser", "_browser open <url>"], ["_desktop", "_desktop snapshot --app Notes"]] as const) {
+				const command = extensionsResult.extensions.find((ext) => ext.cliCommands.has(name))?.cliCommands.get(name);
+				expect(command?.help).toContain(detail);
+				expect(command?.promptGuidelines?.join(" ")).not.toContain(detail);
+				expect(prompt).not.toContain(detail);
+			}
 		});
 
 		it("skips built-in extensions when noBuiltinExtensions is true", async () => {

@@ -23,6 +23,8 @@
  *     { "type": "error",  "message": "..." }
  */
 
+import type { DelegationOrigin } from "../protocol/index.js";
+
 /** Base shape every message on the wire shares. */
 export interface GatewayMessageBase {
 	type: string;
@@ -67,6 +69,8 @@ export interface MessageSource {
  */
 export interface GatewayTellRequest extends GatewayMessageBase {
 	type: "tell";
+	/** Reply address of the originating conversation. Absent for legacy callers. */
+	origin?: DelegationOrigin;
 	/** Correlation id echoed back in the matching {@link GatewayTellResult}. */
 	id: string;
 	/**
@@ -137,6 +141,8 @@ export interface GatewayPingRequest extends GatewayMessageBase {
 /** `status` — ask the gateway for pool info (workspaces, busy state, uptime). */
 export interface GatewayStatusRequest extends GatewayMessageBase {
 	type: "status";
+	/** Include all active delegations even when older than the recent history window. */
+	activeOnly?: boolean;
 	/** Correlation id echoed back in the matching {@link GatewayStatusResult}. */
 	id?: string;
 }
@@ -192,6 +198,7 @@ export interface GatewayPong extends GatewayMessageBase {
  *  both halves of the protocol (delivery + auto-relay), so it is the only
  *  component that can answer "which delegations are still in flight". */
 export interface GatewayTellState {
+	origin?: DelegationOrigin;
 	/** Correlation id from the delivery ack. */
 	messageId: string;
 	/** Serialized sender provenance (e.g. "agent:/a/b/web"), when known. */

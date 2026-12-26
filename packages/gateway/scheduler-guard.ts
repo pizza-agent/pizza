@@ -21,6 +21,7 @@
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { pendingDream } from "../../src/core/scheduler/dream-state.js";
 import { readTasks } from "../../src/core/scheduler/store.js";
 import { listKnownWorkspaces } from "../../src/core/event-store/workspace.js";
 import type { ScheduledTask } from "../protocol/index.js";
@@ -54,7 +55,7 @@ export function scheduledCwdsOnDisk(agentDir: string, mainDir?: string): Set<str
 	const out = new Set<string>();
 
 	// Main scope → the main agent's cwd.
-	if (mainDir && readTasks("main").some(isRunnable)) {
+	if (mainDir && (readTasks("main").some(isRunnable) || (process.env.PIZZA_OFFLINE !== "1" && pendingDream(mainDir)))) {
 		out.add(normalizeCwd(mainDir));
 	}
 

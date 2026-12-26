@@ -12,7 +12,7 @@ import {
 import { InteractionDelivery } from "../src/core/interaction/delivery.js";
 import { SessionFacade } from "../src/core/session/session-facade.js";
 import { createInteractionExtension } from "../src/builtin-extensions/interaction/index.js";
-import { enableMainInitiative, setInteractionOrigin } from "../src/core/interaction/initiative.js";
+import { enableMainInitiative, interactionOrigin } from "../src/core/interaction/initiative.js";
 describe("interaction delivery lifecycle", () => {
 	let dir: string, store: SqliteEventStore, services: InteractionDelivery[];
 	beforeEach(() => {
@@ -150,7 +150,10 @@ describe("interaction delivery lifecycle", () => {
 		expect(() =>
 			createInteraction(store, "a", "two", { title: "Two", initiative: false, actions: [{ id: "go", label: "Go" }] }),
 		).toThrow("24 hours");
-		setInteractionOrigin(store, "a", true);
+		store.append({
+			type: "USER_MESSAGE", actor_id: "user", thread_id: "a",
+			payload: { content: "show a form", interaction_origin: interactionOrigin("show a form", "rpc", true) },
+		});
 		expect(
 			createInteraction(store, "a", "explicit", { title: "Explicit", actions: [{ id: "go", label: "Go" }] }).status,
 		).toBe("pending");

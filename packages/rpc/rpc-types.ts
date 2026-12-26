@@ -30,7 +30,7 @@ export {
 
 import type {
 	InteractionRecord,
-	MainAgentProfile, MainAgentDocument, MainGreetResult, MainJournalPage, RpcPetCatalog,
+	MainAgentProfile, MainDreamState, MainAgentDocument, MainGreetResult, MainJournalPage, RpcPetCatalog,
 	RpcSessionState as ProtocolSessionState,
 	RpcHistoryTreeResult,
 	RpcForensicEvent,
@@ -71,6 +71,7 @@ export interface RpcSlashCommand {
 export type RpcResponse =
 	| { id?: string; type: "response"; command: "mcp_command"; success: true; data: { text: string } }
 	// Prompting (async - events follow)
+	| { id?: string; type: "response"; command: "delegation_reply"; success: true }
 	| { id?: string; type: "response"; command: "prompt_audio"; success: true }
 	| { id?: string; type: "response"; command: "prompt"; success: true }
 	| { id?: string; type: "response"; command: "steer"; success: true }
@@ -81,6 +82,7 @@ export type RpcResponse =
 	// State
 	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
 	| { id?: string; type: "response"; command: "main_profile"; success: true; data: MainAgentProfile }
+	| { id?: string; type: "response"; command: "main_dreaming"; success: true; data: MainDreamState }
 	| { id?: string; type: "response"; command: "interaction_list"; success: true; data: InteractionRecord[] }
 	| { id?: string; type: "response"; command: "main_initiative"; success: true; data: {enabled:boolean;canSuggest:boolean;lastSuggestionAt?:number} }
 	| { id?: string; type: "response"; command: "interaction_respond"; success: true; data: { record: InteractionRecord; duplicate: boolean } }

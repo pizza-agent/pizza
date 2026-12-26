@@ -73,20 +73,22 @@ export interface EventStoreExtensionSessionManagerOptions {
 
 export class EventStoreExtensionSessionManager implements ExtensionSessionManager {
 	readonly eventStore: EventStore;
-	readonly projection: SessionProjection;
+	private readonly initialProjection: SessionProjection;
+	get projection(): SessionProjection {
+		return this.sessionManager?.getActiveSession() ?? this.initialProjection;
+	}
 	private cwd: string;
 	private sessionDir: string;
-	private sessionFile: string;
+	private sessionFile?: string;
 	private sessionManager: ProjectionSessionManager | undefined;
 
 	constructor(options: EventStoreExtensionSessionManagerOptions) {
 		this.eventStore = options.store;
-		this.projection = options.projection;
+		this.initialProjection = options.projection;
 		this.cwd = options.cwd;
 		this.sessionManager = options.sessionManager;
-		const descriptor = options.projection.getDescriptor();
 		this.sessionDir = options.sessionDir ?? options.cwd;
-		this.sessionFile = options.sessionFile ?? `event-session:${descriptor.session_id}`;
+		this.sessionFile = options.sessionFile;
 	}
 
 	splitSession(reason?: string, name?: string): { session_id: string; already_split?: boolean } | undefined {
@@ -96,14 +98,16 @@ export class EventStoreExtensionSessionManager implements ExtensionSessionManage
 		// came after the most recent USER_MESSAGE, the session was just split
 		// (e.g. by a previous split within the same turn). Splitting again
 		// would only produce empty sessions and can cause the model to loop.
+		const currentThread = this.projection.getDescriptor().thread_id;
+		const current = (event: EventBase) => !event.thread_id || event.thread_id === currentThread;
 		const recentUserMessages = this.eventStore.query({
 			reverse: true,
 			types: ["USER_MESSAGE"],
-		});
+		}).filter(current);
 		const recentBoundaries = this.eventStore.query({
 			reverse: true,
 			types: ["SESSION_BOUNDARY_INFERRED"],
-		});
+		}).filter(current);
 		const lastUserMsgSeq = recentUserMessages[0]?.sequence;
 		const lastBoundarySeq = recentBoundaries[0]?.sequence;
 		if (lastBoundarySeq !== undefined && lastUserMsgSeq !== undefined && lastBoundarySeq > lastUserMsgSeq) {
@@ -189,7 +193,7 @@ export class EventStoreExtensionSessionManager implements ExtensionSessionManage
 	}
 
 	getSessionFile(): string {
-		return this.sessionFile;
+		return this.sessionFile ?? "event-session:" + this.getSessionId();
 	}
 
 	getLeafId(): string {
@@ -277,7 +281,7 @@ export class EventStoreExtensionSessionManager implements ExtensionSessionManage
 			after: descriptor.event_range.start_event_id === "ORIGIN" ? undefined : descriptor.event_range.start_event_id,
 			before: descriptor.event_range.end_event_id === "HEAD" ? undefined : descriptor.event_range.end_event_id,
 			reverse: false,
-		});
+		}).filter((event) => !event.thread_id || event.thread_id === descriptor.thread_id);
 	}
 
 	private eventToEntry(event: EventBase): SessionEntry | undefined {

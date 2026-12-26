@@ -21,7 +21,8 @@ import { isPersistableThinkingLevel } from "../config/settings-manager.js";
 import type { ModelConfig, ToolDefinition } from "../runtime/llm-types.js";
 import type { RuntimeCompactOptions } from "../runtime/runtime.js";
 import { EventSourcedRuntime } from "../runtime/runtime.js";
-import { setInteractionOrigin } from "../interaction/initiative.js";
+import type { MainDreaming } from "../scheduler/dreaming.js";
+import { interactionOrigin } from "../interaction/initiative.js";
 
 export interface MainAgentRoots { mainDir: string; memoryDir: string }
 
@@ -36,6 +37,7 @@ export interface SessionPromptOptions {
 
 export interface SessionFacadeConfig {
 	mainAgent?: MainAgentRoots;
+	dreaming?: MainDreaming;
 	runtime: EventSourcedRuntime;
 	settingsManager: SettingsManager;
 	extensionRunner?: ExtensionRunner;
@@ -65,6 +67,7 @@ function queuedContentToText(content: string | unknown[]): string {
 
 export class SessionFacade {
 	readonly mainAgent: MainAgentRoots | undefined;
+	readonly dreaming?: MainDreaming;
 	readonly runtime: EventSourcedRuntime;
 	readonly settingsManager: SettingsManager;
 	readonly extensionRunner: ExtensionRunner | undefined;
@@ -77,6 +80,7 @@ export class SessionFacade {
 
 	constructor(config: SessionFacadeConfig) {
 		this.mainAgent = config.mainAgent;
+		this.dreaming = config.dreaming;
 		this.runtime = config.runtime;
 		this.settingsManager = config.settingsManager;
 		this.extensionRunner = config.extensionRunner;
@@ -118,13 +122,6 @@ export class SessionFacade {
 		let currentText = text;
 		let currentImages = images;
 		const runner = this.extensionRunner;
-		const interactionStore = runner?.createContext().sessionManager.eventStore;
-		if (interactionStore) {
-			setInteractionOrigin(
-				interactionStore, this.runtime.getProjection().getDescriptor().thread_id,
-				options?.userRequestedForm === true || options?.source === "interaction",
-			);
-		}
 		if (runner?.hasHandlers("input")) {
 			// The event-store and pi-ai ImageContent types describe the same
 			// blocks but differ in the mime field name — cast at the boundary.
@@ -140,7 +137,8 @@ export class SessionFacade {
 			}
 		}
 
-		return this.runtime.prompt(this.expandSlashText(currentText), currentImages, files, options?.threadId);
+		const origin = this.mainAgent ? interactionOrigin(text, options?.source, options?.userRequestedForm) : undefined;
+		return this.runtime.prompt(this.expandSlashText(currentText), currentImages, files, options?.threadId, origin);
 	}
 
 	steer(text: string, images?: ImageContent[], files?: FileAttachment[]): void {
@@ -150,7 +148,7 @@ export class SessionFacade {
 			void this.executeExtensionCommand(text);
 			return;
 		}
-		this.runtime.steer(this.expandSlashText(text), images, files);
+		this.runtime.steer(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined);
 	}
 
 	followUp(text: string, images?: ImageContent[], files?: FileAttachment[]): void {
@@ -158,7 +156,7 @@ export class SessionFacade {
 			void this.executeExtensionCommand(text);
 			return;
 		}
-		this.runtime.followUp(this.expandSlashText(text), images, files);
+		this.runtime.followUp(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined);
 	}
 
 	/** Resolve `/name` (first token) to a registered extension command. */
@@ -434,6 +432,7 @@ export class SessionFacade {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.dreaming?.dispose();
 		// A throwing disposer must not skip the remaining cleanups — the
 		// runtime.dispose() at the end is what actually closes the event
 		// store, and skipping it leaks the SQLite handle.

@@ -280,6 +280,10 @@ export class SchedulerEngine {
 
 	// --- lifecycle ---
 
+	get canDispatch(): boolean {
+		return !this.disposed && !this.stopped && !this.passive;
+	}
+
 	/** Load tasks from disk and schedule all enabled ones. */
 	load(): void {
 		if (this.disposed) return;

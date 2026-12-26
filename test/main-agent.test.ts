@@ -242,12 +242,15 @@ describe("main-agent", () => {
 	});
 
 	describe("first-run greeting", () => {
-		test("builds a hidden kickoff message that asks for one choice card at a time", () => {
+		test("asks one optional question and records a clear answer immediately", () => {
 			const prompt = buildMainGreetingPrompt("zh-CN");
 			expect(isMainGreetingMessage(prompt)).toBe(true);
 			expect(prompt).toContain('"locale":"zh-CN"');
 			expect(prompt).toContain("_interact show");
-			expect(prompt.indexOf("call you")).toBeLessThan(prompt.indexOf("most want help with"));
+			expect(prompt).toContain("call you");
+			expect(prompt).toContain("save the name immediately");
+			expect(prompt).toContain('"allowSkip":true');
+			expect(prompt).not.toMatch(/Q[2-4]|most want help with/);
 			expect(isMainGreetingMessage("hello")).toBe(false);
 		});
 

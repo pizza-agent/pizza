@@ -58,7 +58,7 @@ export function buildLlmClientFromStreamFn(
 	},
 ): LLMClient {
 	return {
-		async complete({ messages, systemPrompt, tools, onChunk, signal }) {
+		async complete({ messages, systemPrompt, tools, onChunk, signal, maxTokens, disableThinking }) {
 			const model = getModel();
 			if (!model) {
 				throw new Error("No model configured");
@@ -67,7 +67,7 @@ export function buildLlmClientFromStreamFn(
 			// Read the current thinking level at request time (not build time) so
 			// runtime changes via /thinking or setThinkingLevel() are honored.
 			// pi-ai's streamSimple expects this on options.reasoning.
-			const reasoning = options?.getThinkingLevel?.();
+			const reasoning = disableThinking ? undefined : options?.getThinkingLevel?.();
 			const providerReasoning = reasoning && reasoning !== "off" ? reasoning : undefined;
 			const streamTools = tools?.map((tool) => ({
 				name: tool.name,
@@ -101,6 +101,7 @@ export function buildLlmClientFromStreamFn(
 				{
 					apiKey,
 					signal,
+					...(maxTokens !== undefined ? { maxTokens } : {}),
 					onPayload: options?.onPayload,
 					onResponse: options?.onResponse,
 					thinkingBudgets: options?.thinkingBudgets,

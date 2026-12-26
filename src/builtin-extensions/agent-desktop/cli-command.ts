@@ -99,6 +99,8 @@ function helpText(): string {
 		"returned updated snapshot refs (or pass --no-observe and call _desktop snapshot).",
 		"If the user takes over the computer, run `_desktop invalidate` or `_desktop snapshot`.",
 		"",
+		"Check verification before repeating an action. unverified (suspected_noop) means the UI did not change.",
+		"",
 		"Observation:",
 		"  _desktop snapshot --app Notes -i --compact [--skeleton] [--query Save] [--json]",
 		"  _desktop snapshot --root @s1:e1 -i --compact",
@@ -487,9 +489,8 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 	help: helpText(),
 	executionMode: "sequential",
 	promptGuidelines: [
-		"Prefer _browser (agent-browser) for web pages. _desktop may also drive a browser window when needed.",
-		"Call _desktop snapshot (use --skeleton or --query on large apps), act on @<snapshot>:eN refs. Actions automatically return an updated tree diff and fresh refs (pass --no-observe to skip).",
-		"Send, pay, delete, quit, and account-setting actions wait for runtime approval. Do not batch desktop commands.",
+		"Prefer _browser for web pages. For native apps see _desktop --help. Use _desktop snapshot and fresh @<snapshot>:eN refs. Re-snapshot after user input.",
+		"Check verification before retrying. Never batch desktop commands. Send, pay, delete, quit and account changes require approval.",
 	],
 	isAvailable: () => isAgentDesktopEnabled(activeCwd ?? process.cwd()),
 	unavailableReason:

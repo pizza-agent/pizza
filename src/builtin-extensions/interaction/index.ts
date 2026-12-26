@@ -8,7 +8,7 @@ export const INTERACTION_EXTENSION_ID = "interaction";
 const HELP = `_interact capabilities — discover live registered capabilities and their IDs.
 _interact initiative — inspect the main-agent suggestion allowance (read-only; always enabled in main).
 Mark unsolicited suggestions with initiative:true; they require main-agent policy approval and must allow skipping.
-_interact list — inspect cards in this conversation.
+_interact clarify — same JSON as show, only for a single missing input blocking the current user task. One skippable field, no actions, suggestions or account connections.\n_interact list — inspect cards in this conversation.
 _interact show <<'JSON'
 {"title":"Your question","fields":[{"id":"answer","type":"text","label":"Question","required":false}],"allowSkip":true}
 JSON
@@ -61,7 +61,7 @@ async function terminalAnswer(
 export const createInteractionExtension: ExtensionFactory = (pizza) => {
 	pizza.registerCliCommand({
 		name: "_interact",
-		usage: "_interact <show|list|capabilities|initiative>",
+		usage: "_interact <show|clarify|list|capabilities|initiative>",
 		description: "Ask dynamic questions or offer capability actions as persistent, skippable conversation cards.",
 		help: HELP,
 		parseArguments(args, heredoc) {
@@ -78,10 +78,10 @@ export const createInteractionExtension: ExtensionFactory = (pizza) => {
 			}
 			else if (params.op === "capabilities") data = listInteractionCapabilities(store);
 			else if (params.op === "list") data = listInteractions(store, threadId);
-			else if (params.op === "show") {
+			else if (params.op === "show" || params.op === "clarify") {
 				if (typeof params.input !== "string")
 					throw Error("Provide a card JSON object with a heredoc; see _interact --help");
-				let record = createInteraction(store, threadId, toolCallId, JSON.parse(params.input));
+				let record = createInteraction(store, threadId, toolCallId, JSON.parse(params.input), params.op);
 				if (ctx.ui.surface === "tui" && record.status === "pending") {
 					const answer = await terminalAnswer(record, ctx, signal);
 					if (answer) record = answerInteraction(store, threadId, record.id, answer).record;
@@ -100,7 +100,7 @@ export const createInteractionExtension: ExtensionFactory = (pizza) => {
 	// Natural-language answers remain ordinary user messages; only mark the pending card resolved.
 	pizza.on("input", (event, ctx) => {
 		if (!ctx.sessionManager?.eventStore || !ctx.sessionManager.projection) return;
-		if (!["interactive", "rpc"].includes(event.source) || event.text.startsWith("/")) return;
+		if (!["interactive", "rpc"].includes(event.source) || /^(?:\/|<message\b)/i.test(event.text.trimStart())) return;
 		const { store, threadId } = scope(ctx);
 		const pending = listInteractions(store, threadId).filter((r) => r.status === "pending");
 		if (pending.length === 1 && event.text.trim())
