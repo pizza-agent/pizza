@@ -116,6 +116,31 @@ describe("getShortPath", () => {
 	it("falls back to a ~ path with no source info", () => {
 		expect(getShortPath(`${HOME}/.pizza/skills/s.md`, undefined, HOME)).toBe("~/.pizza/skills/s.md");
 	});
+
+	it("handles Windows npm paths without baseDir", () => {
+		const info = src({ source: "npm:@scope/pkg" });
+		expect(getShortPath("C:\\proj\\node_modules\\@scope\\pkg\\dist\\ext.js", info, HOME)).toBe("dist/ext.js");
+	});
+
+	it("handles Windows git cache paths", () => {
+		const info = src({ source: "git:github.com/a/b" });
+		expect(getShortPath("C:\\cache\\git\\github.com\\repo\\extensions\\x.js", info, HOME)).toBe("extensions/x.js");
+	});
+
+	it("relativises Windows package paths against a Windows baseDir", () => {
+		const info = src({
+			source: "npm:@scope/pkg",
+			baseDir: "C:\\Users\\Tester\\AppData\\Roaming\\npm\\node_modules\\@scope\\pkg",
+		});
+		expect(
+			getShortPath("C:\\Users\\Tester\\AppData\\Roaming\\npm\\node_modules\\@scope\\pkg\\skills\\a.md", info, "C:\\Users\\Tester"),
+		).toBe("skills/a.md");
+	});
+
+	it("keeps a Windows path outside its baseDir intact", () => {
+		const info = src({ source: "npm:@scope/pkg", baseDir: "C:\\pkgs\\pkg" });
+		expect(getShortPath("D:\\elsewhere\\a.md", info, "C:\\Users\\Tester")).toBe("D:\\elsewhere\\a.md");
+	});
 });
 
 describe("getCompactPathLabel / segments", () => {

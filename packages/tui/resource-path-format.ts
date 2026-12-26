@@ -45,14 +45,18 @@ export function formatDisplayPath(p: string, homeDir: string = os.homedir()): st
 	return p;
 }
 
+function isWindowsPath(value: string): boolean {
+	return /^[a-z]:[\\/]/i.test(value) || value.startsWith("\\\\");
+}
+
 /** True when `relativePath` stays inside its base (no `..`, not absolute). */
-function isContainedRelativePath(relativePath: string): boolean {
+function isContainedRelativePath(relativePath: string, pathApi: Pick<typeof path.win32, "sep" | "isAbsolute"> = path): boolean {
 	return (
 		relativePath !== "" &&
 		relativePath !== "." &&
 		!relativePath.startsWith("..") &&
-		!relativePath.startsWith(`..${path.sep}`) &&
-		!path.isAbsolute(relativePath)
+		!relativePath.startsWith(`..${pathApi.sep}`) &&
+		!pathApi.isAbsolute(relativePath)
 	);
 }
 
@@ -84,22 +88,26 @@ export function formatContextPath(p: string, cwd: string, homeDir?: string): str
  */
 export function getShortPath(fullPath: string, sourceInfo?: SourceInfo, homeDir?: string): string {
 	const baseDir = sourceInfo?.baseDir;
+	const windowsPath = isWindowsPath(fullPath) || (baseDir ? isWindowsPath(baseDir) : false);
+	const pathApi = windowsPath ? path.win32 : path.posix;
 	if (baseDir && isPackageSource(sourceInfo)) {
-		const relativePath = path.relative(path.resolve(baseDir), path.resolve(fullPath));
-		if (isContainedRelativePath(relativePath)) {
+		const relativePath = pathApi.relative(pathApi.resolve(baseDir), pathApi.resolve(fullPath));
+		if (isContainedRelativePath(relativePath, pathApi)) {
 			return relativePath.replace(/\\/g, "/");
 		}
 	}
 
 	const source = sourceInfo?.source ?? "";
-	const npmMatch = fullPath.match(/node_modules\/(@?[^/]+(?:\/[^/]+)?)\/(.*)/);
+	// Accept both separators: npm/git cache paths can be Windows paths even
+	// when the formatter is exercised on POSIX during tests.
+	const npmMatch = fullPath.match(/node_modules[\\/](@?[^\\/]+(?:[\\/][^\\/]+)?)[\\/](.*)$/);
 	if (npmMatch && source.startsWith("npm:")) {
-		return npmMatch[2]!;
+		return npmMatch[2]!.replace(/\\/g, "/");
 	}
 
-	const gitMatch = fullPath.match(/git\/[^/]+\/[^/]+\/(.*)/);
+	const gitMatch = fullPath.match(/git[\\/][^\\/]+[\\/][^\\/]+[\\/](.*)$/);
 	if (gitMatch && source.startsWith("git:")) {
-		return gitMatch[1]!;
+		return gitMatch[1]!.replace(/\\/g, "/");
 	}
 
 	return formatDisplayPath(fullPath, homeDir);
