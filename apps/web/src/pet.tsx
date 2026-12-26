@@ -7,7 +7,7 @@
  * Interactions:
  *  - the eyes follow the cursor; drag the body to move the window
  *  - click toggles the chat pill (prompt goes to the main session); the round
- *    record button transcribes via Rust `transcribe_audio`
+ *    record button uses the device dictation preference
  *  - double-click docks the pet back into the app; right-click opens the menu
  */
 
@@ -74,7 +74,6 @@ function PetFloat() {
 		try { await sendCommandAwait({ type: "prompt", message: input.trim() }, 60000, true); setInput(""); setSent(true); }
 		catch (e) { setError(String(e)); } finally { setBusy(false); }
 	}, [input, busy]);
-	const transcribe = useCallback((audioB64: string, mimeType: string) => invoke<string>("transcribe_audio", { audioB64, mimeType }), []);
 	const run = (command: Parameters<typeof invokePetWindow>[0]) => { void invokePetWindow(command).catch((e) => setError(String(e))); };
 	const petSize = 64 * Math.min(1.5, Math.max(.7, pet?.scale ?? 1));
 	const showChat = chatOpen || hover || Boolean(input) || busy || Boolean(error);
@@ -109,7 +108,7 @@ function PetFloat() {
 		</div>
 		{showChat && <div data-nodrag onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ position: "absolute", top: 96, left: 22, width: 256, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
 			{pet && <span style={{ ...petChipStyle, fontSize: 10 }}>{name}</span>}
-			<PetChatPill input={input} setInput={setInput} onSend={sendPrompt} onTranscribe={transcribe} sending={busy} error={error} sent={sent} autoFocus={chatOpen} onActive={() => setChatOpen(true)} />
+			<PetChatPill input={input} setInput={setInput} onSend={sendPrompt} sending={busy} error={error} sent={sent} autoFocus={chatOpen} onActive={() => setChatOpen(true)} />
 		</div>}
 		{menu && <PetMenu x={menu.x} y={menu.y} title={name} level={pet?.level} items={items} onDismiss={dismissMenu} />}
 	</div>;

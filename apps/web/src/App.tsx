@@ -139,7 +139,7 @@ function AppInner() {
 		let disposed = false;
 		let unlisten: (() => void) | undefined;
 		void import("@tauri-apps/api/event")
-			.then(({ listen }) => listen("open_pet_settings", () => navigate(PET_SETTINGS_PATH)))
+			.then(({ listen }) => listen<boolean>("open_pet_settings", e => navigate(e.payload ? "/settings?page=voice" : PET_SETTINGS_PATH)))
 			.then((fn) => {
 				if (disposed) fn();
 				else unlisten = fn;

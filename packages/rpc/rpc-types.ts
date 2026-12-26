@@ -56,7 +56,7 @@ import type { SourceInfo } from "../../src/core/skills/source-info.js";
 // ============================================================================
 
 export interface RpcSessionState extends Omit<ProtocolSessionState, "model"> {
-	model?: Model<any>;
+	model?: Model<any> & { audioInput?: boolean };
 }
 
 /** Agent-side RpcSlashCommand with typed sourceInfo */
@@ -71,6 +71,7 @@ export interface RpcSlashCommand {
 export type RpcResponse =
 	| { id?: string; type: "response"; command: "mcp_command"; success: true; data: { text: string } }
 	// Prompting (async - events follow)
+	| { id?: string; type: "response"; command: "prompt_audio"; success: true }
 	| { id?: string; type: "response"; command: "prompt"; success: true }
 	| { id?: string; type: "response"; command: "steer"; success: true }
 	| { id?: string; type: "response"; command: "follow_up"; success: true }
