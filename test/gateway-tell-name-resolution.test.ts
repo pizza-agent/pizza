@@ -102,12 +102,18 @@ describe("gateway tell destination name resolution", () => {
 
 	/** The registry name of a workspace is the LAST PATH COMPONENT of its cwd. */
 	/** Register a fake known workspace in the agent dir. */
-	function registerWorkspace(agentDir: string, workspaceId: string, cwd: string): void {
+	function registerWorkspace(agentDir: string, workspaceId: string, cwd: string, displayName?: string): void {
 		const wsDir = join(agentDir, "workspaces", workspaceId);
 		mkdirSync(wsDir, { recursive: true });
 		writeFileSync(
 			join(wsDir, "meta.json"),
-			JSON.stringify({ workspace_id: workspaceId, cwd, created_at: 0, last_accessed_at: 1 }),
+			JSON.stringify({
+				workspace_id: workspaceId,
+				cwd,
+				created_at: 0,
+				last_accessed_at: 1,
+				...(displayName ? { display_name: displayName } : {}),
+			}),
 		);
 	}
 
@@ -180,5 +186,48 @@ describe("gateway tell destination name resolution", () => {
 		expect(parsed.type).toBe("list_result");
 		const cwds = (parsed.workspaces as Array<{ cwd: string }>).map((ws) => ws.cwd);
 		expect(cwds).toContain(mainWorkspace);
+	});
+
+	it("resolves workspaces by display_name and workspace_id, and rejects ambiguous basenames", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pizza-gw-ambig-"));
+		const agentDir = mkdtempSync(join(tmpdir(), "pizza-gw-name4-"));
+		const webA = join(root, "wt-a", "web");
+		const webB = join(root, "wt-b", "web");
+		mkdirSync(webA, { recursive: true });
+		mkdirSync(webB, { recursive: true });
+		dirs.push(root, agentDir);
+
+		registerWorkspace(agentDir, "ws_web_a", webA, "Frontend Alpha");
+		registerWorkspace(agentDir, "ws_web_b", webB);
+
+		const agents = new Map<string, RecordingAgent>();
+		await startServer(agentDir, join(tmpdir(), `pizza-gw-unrelated-${process.pid}`), (cwd) => {
+			const agent = new RecordingAgent(cwd);
+			agents.set(cwd, agent);
+			return agent;
+		});
+
+		// 1. Ambiguous basename "web" must fail loudly with candidate paths instead of guessing.
+		const ambig = JSON.parse(
+			await sendAndWait(server!.socketPath, { type: "tell", id: "a1", to: "web", message: "hello" }),
+		);
+		expect(ambig.ok).toBe(false);
+		expect(ambig.error).toContain("Ambiguous");
+		expect(ambig.error).toContain(webA);
+		expect(ambig.error).toContain(webB);
+
+		// 2. Resolving by display_name (case-insensitive) succeeds unambiguously.
+		const byDisplay = JSON.parse(
+			await sendAndWait(server!.socketPath, { type: "tell", id: "a2", to: "frontend alpha", message: "hi alpha" }),
+		);
+		expect(byDisplay.ok).toBe(true);
+		expect(agents.get(webA)?.received[0]).toContain("hi alpha");
+
+		// 3. Resolving by workspace_id succeeds unambiguously.
+		const byId = JSON.parse(
+			await sendAndWait(server!.socketPath, { type: "tell", id: "a3", to: "ws_web_b", message: "hi beta" }),
+		);
+		expect(byId.ok).toBe(true);
+		expect(agents.get(webB)?.received[0]).toContain("hi beta");
 	});
 });

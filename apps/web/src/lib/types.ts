@@ -50,6 +50,20 @@ export interface AgentMessage {
 	[key: string]: unknown;
 }
 
+export interface WorkspaceWorktreeMeta {
+	/** Canonical cwd of the parent repository's main working tree. */
+	repo_root: string;
+	/** Stable hash of the git common-dir, used to group worktrees of one repo. */
+	repo_id: string;
+	/** Branch name of the worktree, when not detached. */
+	branch?: string;
+	/** Base ref the worktree was branched from (e.g. "main"). */
+	base_ref?: string;
+	/** True when created under ~/.pizza/worktrees/<repo>/<slug>. */
+	managed: boolean;
+	created_by?: "user" | "agent" | "delegation";
+}
+
 // ---- Workspace metadata (from ~/.pizza/agent/workspaces/*/meta.json) ----
 export interface WorkspaceMeta {
 	workspace_id: string;
@@ -63,6 +77,15 @@ export interface WorkspaceMeta {
 	/** False when the project directory was removed externally — the entry is
 	 * stale: switching must be blocked, deletion offered instead. */
 	dir_exists?: boolean;
+	/** Fast filesystem-detected git repo & worktree linkage fields from list_workspaces. */
+	is_git_repo?: boolean;
+	is_worktree?: boolean;
+	git_repo_id?: string;
+	git_repo_root?: string;
+	git_branch?: string;
+	worktree?: WorkspaceWorktreeMeta;
+	/** True when backed by a Pizza-managed built-in folder under ~/.pizza/spaces/. */
+	managed_space?: boolean;
 	remote?: {
 		ssh_target: string;
 		port?: number | null;

@@ -25,13 +25,19 @@ export interface AgentMessageInfo {
 	/** Source kind — "agent" for workspace-to-workspace, a channel type
 	 *  ("telegram"/"lark"/…) for an outside party reaching in. */
 	kind: string;
+	/** Originator id after `kind:` (e.g. "/Users/tom/code/web"). */
+	fromId: string;
 	/** Human-readable sender name (envelope `sender` attr), when the
 	 *  channel provided one — prefer this over the opaque id. */
 	senderName?: string;
 	/** Short workspace label (last path segment of the sender id). */
 	fromName: string;
-	/** Gateway-generated message id, for future inReplyTo threading. */
+	/** Gateway-generated message id, for reply threading. */
 	id?: string;
+	/** Originating delegation messageId when this message is an auto-relayed reply. */
+	inReplyTo?: string;
+	/** Outcome status of an auto-relayed reply, when provided by the gateway. */
+	replyStatus?: "ok" | "error" | "timeout";
 	/** True when the gateway relays this agent's reply back automatically. */
 	autoRelay: boolean;
 	/** Message body with the envelope stripped and HTML entities unescaped. */
@@ -97,12 +103,21 @@ export function parseAgentMessage(text: string): AgentMessageInfo | null {
 	const fromId = colon === -1 ? from : from.slice(colon + 1);
 	const id = attrs.get("id");
 	const sender = attrs.get("sender");
+	const inReplyTo = attrs.get("inreplyto");
+	const rawReplyStatus = attrs.get("replystatus");
+	const replyStatus =
+		rawReplyStatus === "ok" || rawReplyStatus === "error" || rawReplyStatus === "timeout"
+			? rawReplyStatus
+			: undefined;
 	return {
 		from,
 		kind,
+		fromId: unescapeEntities(fromId),
 		senderName: sender ? unescapeEntities(sender) : undefined,
 		fromName: workspaceNameFrom(fromId),
 		id: id || undefined,
+		inReplyTo: inReplyTo ? unescapeEntities(inReplyTo) : undefined,
+		replyStatus,
 		autoRelay: attrs.get("relay") === "auto",
 		body,
 	};
@@ -117,14 +132,73 @@ export function parseTellCommand(command: string): TellCommandInfo | null {
 	if (!m) return null;
 	const action = m[1] as "send" | "list" | "status";
 	if (action !== "send") return { action };
-	// Flag form first: --to "x" / --to x.
-	const flag = /--to\s+(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command);
+	// Flag form first: --to "x" / --to x / -t x.
+	const flag = /(?:--to|-t)\s+(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command);
 	if (flag) return { action, to: flag[1] ?? flag[2] ?? flag[3] };
 	// Positional form: _tell send <to> <message...>.
 	const rest = command.slice(m[0].length).trimStart();
 	const pos = /^(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(rest);
 	if (pos) return { action, to: pos[1] ?? pos[2] ?? pos[3] };
 	return { action };
+}
+
+function unescapeShellDoubleQuoted(value: string): string {
+	return value.replace(/\\(["\\nrt])/g, (_m, ch: string) => {
+		if (ch === "n") return "\n";
+		if (ch === "r") return "\r";
+		if (ch === "t") return "\t";
+		return ch;
+	});
+}
+
+/**
+ * Extract the clean delegated message body from a `_tell send ...` CLI command,
+ * supporting heredocs (`<<EOF`), `--message` / `-m`, and positional forms.
+ */
+export function parseTellSendBody(command: string): string {
+	if (!command) return "";
+	// 1. Heredoc form: `_tell send ... <<'EOF'\n...\nEOF`
+	const heredoc = /<<-?\s*(['"]?)([A-Za-z_][\w-]*)\1[^\n]*\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?:\n|$)|$)/.exec(command);
+	if (heredoc && heredoc[3] !== undefined) {
+		return heredoc[3].trim();
+	}
+	// 2. Flag form: `--message "..."` / `-m '...'` / `--message=...`
+	const msgFlag = /(?:^|\s)(?:--message|-m)(?:=|\s+)(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/.exec(command);
+	if (msgFlag) {
+		if (msgFlag[1] !== undefined) return unescapeShellDoubleQuoted(msgFlag[1]).trim();
+		if (msgFlag[2] !== undefined) return msgFlag[2].trim();
+		if (msgFlag[3] !== undefined) return msgFlag[3].trim();
+	}
+	// 3. Positional form: `_tell send [flags] <to> <message...>`
+	const head = /^\s*_tell\s+send\b/.exec(command);
+	if (!head) return "";
+	let rest = command.slice(head[0].length).trim();
+	// Strip known leading/trailing flags.
+	rest = rest.replace(/(?:^|\s)--async\b/g, " ").replace(/(?:^|\s)--timeout(?:=|\s+)\S+/g, " ").trim();
+	// Strip `--to <val>` if present, otherwise strip the first positional `<to>`.
+	if (/(?:^|\s)(?:--to|-t)(?:=|\s+)/.test(rest)) {
+		rest = rest.replace(/(?:^|\s)(?:--to|-t)(?:=|\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/, "").trim();
+	} else {
+		rest = rest.replace(/^(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, "").trim();
+	}
+	if (!rest) return "";
+	if (rest.startsWith('"') && rest.endsWith('"') && rest.length >= 2) {
+		return unescapeShellDoubleQuoted(rest.slice(1, -1)).trim();
+	}
+	if (rest.startsWith("'") && rest.endsWith("'") && rest.length >= 2) {
+		return rest.slice(1, -1).trim();
+	}
+	return rest;
+}
+
+/**
+ * Extract the gateway `messageId` from a `_tell send` tool result string, e.g.:
+ * `Delivered to web. messageId=m_abc_1. The gateway will relay...`
+ */
+export function extractTellDeliveryMessageId(toolResult?: string): string | undefined {
+	if (!toolResult) return undefined;
+	const m = /\bmessageId=([A-Za-z0-9_-]+)/.exec(toolResult);
+	return m?.[1];
 }
 // ── Voice clips ───────────────────────────────────────────────────────────
 

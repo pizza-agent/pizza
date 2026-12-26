@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import {
 	GitBranch,
 	GitCommitHorizontal,
+	GitFork,
+	Plus,
 	ArrowUp,
 	ArrowDown,
 	RefreshCw,
@@ -28,13 +30,17 @@ import {
 	gitLog,
 	gitShow,
 	gitBranches,
+	gitWorktreeList,
 	openInEditor,
 	type GitStatusSummary,
 	type GitStatusEntry,
 	type GitDiffMode,
 	type GitLogEntry,
 	type GitBranchEntry,
+	type GitWorktreeItem,
 } from "@/lib/transport";
+import { requestWorkspaceSelect } from "@/lib/workspace-select";
+import { samePath } from "@/lib/utils";
 import { EmptyState, ErrorBanner, Spinner, IconButton } from "@/components/ui";
 import { DiffViewer } from "@/components/DiffViewer";
 import { ResizeHandle } from "@/components/ResizeHandle";
@@ -75,6 +81,7 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 	const [commitsError, setCommitsError] = useState("");
 	const [branches, setBranches] = useState<GitBranchEntry[]>([]);
 	const [branchesError, setBranchesError] = useState("");
+	const [worktrees, setWorktrees] = useState<GitWorktreeItem[]>([]);
 	const [branchMenuOpen, setBranchMenuOpen] = useState(false);
 	const [branchQuery, setBranchQuery] = useState("");
 	const branchMenuRef = useRef<HTMLDivElement>(null);
@@ -97,7 +104,8 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 		if (!cwd) {
 			setSummary(null);
 			setCommits([]);
-		setBranches([]);
+			setBranches([]);
+			setWorktrees([]);
 			setLoading(false);
 			return;
 		}
@@ -125,6 +133,11 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 			setBranchesError(e instanceof Error ? e.message : String(e));
 			setBranches([]);
 		}
+		try {
+			setWorktrees(await gitWorktreeList(cwd));
+		} catch {
+			setWorktrees([]);
+		}
 	}, [cwd]);
 
 	useEffect(() => {
@@ -132,6 +145,7 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 		setSummary(null);
 		setCommits([]);
 		setBranches([]);
+		setWorktrees([]);
 		setSelection(null);
 		setDiff("");
 		void load();
@@ -265,12 +279,20 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 	}, []);
 
 	const clean = !!summary && summary.entries.length === 0;
+	const currentWorktree = useMemo(
+		() => worktrees.find((w) => samePath(w.path, cwd)),
+		[worktrees, cwd],
+	);
 
 	return (
 		<div className="flex h-full flex-col">
 			{/* Branch bar */}
 			<div className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
-				<GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" />
+				{currentWorktree && !currentWorktree.isMain ? (
+					<GitFork className="h-3.5 w-3.5 shrink-0 text-accent" />
+				) : (
+					<GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" />
+				)}
 				<div className="relative">
 					<button
 						type="button"
@@ -320,6 +342,16 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 				)}
 				<div className="ml-auto flex shrink-0 items-center gap-1.5">
 					<DiffStatBadge added={totals.added} removed={totals.removed} />
+					{summary?.is_repo && (
+						<IconButton
+							onClick={() => {
+								window.dispatchEvent(new CustomEvent("pizza:new-worktree", { detail: { repoCwd: cwd } }));
+							}}
+							title={t("git.newWorktree")}
+						>
+							<Plus className="h-3.5 w-3.5" />
+						</IconButton>
+					)}
 					<IconButton onClick={() => void refresh()} title={t("git.refresh")}>
 						<RefreshCw className="h-3.5 w-3.5" />
 					</IconButton>
@@ -361,6 +393,83 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 									onSelect={(path) => void openDiff(path, group.mode)}
 								/>
 							))
+						)}
+
+						{/* Sibling worktrees for this repo — click any to switch (auto-importing external worktrees). */}
+						{worktrees.length > 1 && (
+							<div className="border-t border-border/60">
+								<button
+									type="button"
+									onClick={() => toggleGroup("worktrees")}
+									className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-medium text-muted transition-colors hover:bg-surface-2/60 hover:text-fg"
+								>
+									{collapsed.has("worktrees") ? (
+										<ChevronRight className="h-3 w-3 shrink-0" />
+									) : (
+										<ChevronDown className="h-3 w-3 shrink-0" />
+									)}
+									<GitFork className="h-3 w-3 shrink-0" />
+									<span>{t("git.worktrees")}</span>
+									<span className="ml-auto font-mono text-[10px] tabular-nums text-muted/70">
+										{worktrees.length}
+									</span>
+								</button>
+								{!collapsed.has("worktrees") && (
+									<div className="pb-1.5">
+										{worktrees.map((wt) => {
+											const isCurrent = samePath(wt.path, cwd);
+											const missing = Boolean(wt.prunable || wt.exists === false);
+											const label = wt.branch || (wt.detached ? wt.head : wt.path.split(/[\\/]/).pop() || wt.path);
+											return (
+												<button
+													key={wt.path}
+													type="button"
+													disabled={isCurrent || missing}
+													onClick={() => requestWorkspaceSelect(wt.path, { fromWorkspace: cwd, allowOpen: true })}
+													title={
+														missing
+															? t("layout.staleWorkspaceTitle", { cwd: wt.path })
+															: isCurrent
+																? wt.path
+																: `${wt.path}\n${t("git.worktreeImportHint")}`
+													}
+													className={cn(
+														"flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors",
+														isCurrent
+															? "bg-surface-2/70 font-medium text-fg"
+															: missing
+																? "cursor-not-allowed text-muted opacity-60"
+																: "text-fg/85 hover:bg-surface-2/50",
+													)}
+												>
+													<GitBranch className={cn("h-3 w-3 shrink-0", isCurrent ? "text-accent" : "text-muted")} />
+													<span className="min-w-0 flex-1 truncate font-mono text-[11px]">{label}</span>
+													{wt.isMain && (
+														<span className="shrink-0 rounded bg-surface-2 px-1 py-0.5 text-[9px] text-muted">
+															{t("git.worktreeMainBadge")}
+														</span>
+													)}
+													{missing && (
+														<span className="shrink-0 rounded bg-warning/15 px-1 py-0.5 text-[9px] text-warning">
+															{t("layout.staleWorkspaceBadge")}
+														</span>
+													)}
+													{!missing && wt.dirtyCount > 0 && (
+														<span className="shrink-0 font-mono text-[10px] text-warning">
+															{wt.dirtyCount}
+														</span>
+													)}
+													{!isCurrent && !missing && (
+														<span className="shrink-0 text-[10px] text-accent opacity-80">
+															{t("git.worktreeOpenAction")}
+														</span>
+													)}
+												</button>
+											);
+										})}
+									</div>
+								)}
+							</div>
 						)}
 
 						{/* Read-only commit history. Always shown (even when clean) so the

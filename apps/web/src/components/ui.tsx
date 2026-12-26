@@ -236,7 +236,7 @@ export function EmptyState({
 export function ErrorBanner({ message }: { message: string }) {
 	const { t } = useTranslation();
 	return (
-		<div className="mb-4">
+		<div className="mb-4 min-w-0 [overflow-wrap:anywhere] [&_*]:min-w-0">
 			<PixelAlert tone="red" label={t("common.error")} message={message} />
 		</div>
 	);
@@ -492,6 +492,7 @@ export function ContextMenu({ x, y, items, onDismiss }: ContextMenuProps) {
 			className={cn("fixed min-w-52 max-w-72 rounded-xl border border-border bg-surface p-1 shadow-lg", Z.menu)}
 			style={{ left: pos.left, top: pos.top }}
 			onMouseDown={(e) => e.stopPropagation()}
+			onClick={(e) => e.stopPropagation()}
 		>
 			{items.map((item, i) => (
 				item.divider ? (

@@ -74,8 +74,12 @@ export class GatewayClient {
 			return; // ignore malformed lines
 		}
 		const response = data as GatewayResponse;
-		// tell_result and status_result carry an id we can correlate.
-		if (response.type === "tell_result" || response.type === "status_result") {
+		// tell_result, status_result, and workspace_stop_result carry an id we can correlate.
+		if (
+			response.type === "tell_result" ||
+			response.type === "status_result" ||
+			response.type === "workspace_stop_result"
+		) {
 			const id = (response as { id?: string }).id;
 			if (id !== undefined) {
 				const pending = this.pending.get(id);
@@ -174,6 +178,23 @@ export class GatewayClient {
 	 */
 	async tellAsync(to: string, message: string, from: MessageSource): Promise<TellDelivery> {
 		return this.tell(to, message, from);
+	}
+
+	/** Stop and evict a workspace's pooled agent in the gateway (used before removing a worktree). */
+	async stopWorkspace(workspace: string): Promise<void> {
+		if (!this.socket) {
+			throw new Error("GatewayClient is not connected — call connect() first");
+		}
+		const id = `sw_${++this.requestId}`;
+		const result = (await this.sendTell(
+			{ type: "stop_workspace", id, workspace },
+			id,
+			10_000,
+			`stop_workspace(${workspace}) timed out`,
+		)) as unknown as import("./protocol.js").GatewayWorkspaceStopResult;
+		if (!result.ok) {
+			throw new Error(result.error ?? `Failed to stop workspace "${workspace}"`);
+		}
 	}
 
 	/** Close the connection. Safe to call multiple times. */

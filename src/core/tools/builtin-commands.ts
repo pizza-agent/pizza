@@ -16,6 +16,7 @@ import { CRON_ACTIONS, type CronAction } from "./cron.js";
 import { HISTORY_TREE_ACTIONS, type HistoryTreeAction } from "./history-tree.js";
 import { SKILL_ACTIONS, type SkillAction } from "./skill.js";
 import { TELL_ACTIONS, type TellAction } from "./tell.js";
+import { WORKTREE_ACTIONS, type WorktreeAction } from "./worktree.js";
 
 // ============================================================================
 // Heredoc Parser
@@ -97,6 +98,20 @@ export type ParsedBuiltinToolInput =
 				message?: string;
 				timeout?: number;
 				asyncSend?: boolean;
+			};
+	  }
+	  |
+		{
+			command: "worktree";
+			input: {
+				action: WorktreeAction;
+				target?: string;
+				repo?: string;
+				from?: string;
+				name?: string;
+				deleteBranch?: boolean;
+				force?: boolean;
+				noSetup?: boolean;
 			};
 	  };
 
@@ -194,6 +209,8 @@ export function parseBuiltinToolInput(
 			return { command: "cron", input: parseCronInput(args, heredoc) };
 		case "tell":
 			return { command: "tell", input: parseTellInput(args, heredoc) };
+		case "worktree":
+			return { command: "worktree", input: parseWorktreeInput(args) };
 		default:
 			return null;
 	}
@@ -635,6 +652,77 @@ function parseCronInput(args: string[], heredoc?: string): {
 	return { action, taskId, schedule, cronExpr, prompt, name, once, newSession, verbose, all, maxRuns };
 }
 
+function parseWorktreeInput(args: string[]): {
+	action: WorktreeAction;
+	target?: string;
+	repo?: string;
+	from?: string;
+	name?: string;
+	deleteBranch?: boolean;
+	force?: boolean;
+	noSetup?: boolean;
+} {
+	let action: WorktreeAction | undefined;
+	let target: string | undefined;
+	let repo: string | undefined;
+	let from: string | undefined;
+	let name: string | undefined;
+	let deleteBranch: boolean | undefined;
+	let force: boolean | undefined;
+	let noSetup: boolean | undefined;
+	const positionals: string[] = [];
+
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--repo" || arg === "-r") {
+			repo = args[++i];
+		} else if (arg.startsWith("--repo=")) {
+			repo = arg.slice("--repo=".length);
+		} else if (arg === "--from" || arg === "--base" || arg === "-b") {
+			from = args[++i];
+		} else if (arg.startsWith("--from=")) {
+			from = arg.slice("--from=".length);
+		} else if (arg.startsWith("--base=")) {
+			from = arg.slice("--base=".length);
+		} else if (arg === "--name" || arg === "-n") {
+			name = args[++i];
+		} else if (arg.startsWith("--name=")) {
+			name = arg.slice("--name=".length);
+		} else if (arg === "--branch") {
+			target = args[++i];
+		} else if (arg.startsWith("--branch=")) {
+			target = arg.slice("--branch=".length);
+		} else if (arg === "--delete-branch" || arg === "-d") {
+			deleteBranch = true;
+		} else if (arg === "--force" || arg === "-f") {
+			force = true;
+		} else if (arg === "--no-setup") {
+			noSetup = true;
+		} else {
+			positionals.push(arg);
+		}
+	}
+
+	if (positionals.length > 0) {
+		const candidate = positionals[0]!.toLowerCase();
+		if ((WORKTREE_ACTIONS as readonly string[]).includes(candidate)) {
+			action = candidate as WorktreeAction;
+		} else {
+			throw new Error(
+				`worktree: unknown action "${positionals[0]}". Valid actions: ${WORKTREE_ACTIONS.join(", ")}`,
+			);
+		}
+	}
+	if (!action) {
+		throw new Error(`worktree: action required. Valid actions: ${WORKTREE_ACTIONS.join(", ")}`);
+	}
+	if (target === undefined && positionals.length > 1) {
+		target = positionals[1];
+	}
+
+	return { action, target, repo, from, name, deleteBranch, force, noSetup };
+}
+
 function parseEditInput(
 	args: string[],
 	options?: ParseBuiltinToolInputOptions,
@@ -1034,6 +1122,36 @@ export function getBuiltinCommandHelp(command: string): string | undefined {
 				"  _cron run st_abc123",
 				"",
 			].join("\n");
+		case "worktree":
+			return [
+				"_worktree - Manage Git worktrees as isolated Pizza workspaces",
+				"",
+				"Description:",
+				"  Create, inspect, list, and safely remove isolated Git worktrees stored under",
+				"  ~/.pizza/worktrees/<repo>/<slug>. Each worktree is registered as its own Pizza",
+				"  workspace so you can run parallel tasks via `_tell send` without branch or file collisions.",
+				"",
+				"Actions:",
+				"  list                         List all worktrees of the repo (path, branch, dirty/ahead status).",
+				"  create [branch]              Create a new worktree and register its workspace.",
+				"  status [path|branch]         Check dirty files, unpushed commits, and merge status.",
+				"  remove <path|branch>         Stop its agent, remove the worktree, and delete its workspace history.",
+				"",
+				"Parameters:",
+				"  --repo, -r <path|name>       Target git repo (path, display_name, or workspace name; default: cwd).",
+				"  --from, --base, -b <ref>     Base ref to branch from (default: current branch or main).",
+				"  --name, -n <slug>            Optional directory slug / display name.",
+				"  --delete-branch, -d          remove only: also delete the local branch.",
+				"  --force, -f                  remove only: force removal despite uncommitted/unmerged changes.",
+				"  --no-setup                   create only: skip `.pizza/worktree.json` setupCommand.",
+				"  -h, --help                   Show this help.",
+				"",
+				"Examples:",
+				"  _worktree list --repo pizza",
+				"  _worktree create feat/auth-fix --repo pizza --from main",
+				"  _worktree status feat/auth-fix --repo pizza",
+				"  _worktree remove feat/auth-fix --repo pizza --delete-branch",
+			].join("\n");
 		default:
 			return undefined;
 	}
@@ -1044,5 +1162,5 @@ export function getBuiltinCommandHelpForArgs(command: string, args: string[]): s
 	return getBuiltinCommandHelp(command);
 }
 
-export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_cron", "_tell"] as const;
+export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_cron", "_tell", "_worktree"] as const;
 export type BuiltinCommand = (typeof BUILTIN_COMMANDS)[number];

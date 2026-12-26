@@ -53,6 +53,7 @@ export type ActivityEntry =
 export type ConversationBlock =
 	| { kind: "item"; item: TimelineItem }
 	| { kind: "interaction"; item: TimelineItem; record: InteractionRecord }
+	| { kind: "delegation"; item: TimelineItem; tellInfo: TellCommandInfo }
 	| { kind: "activity"; id: string; entries: ActivityEntry[]; waitingNext?: boolean };
 
 export interface ActivityGroupSummary {
@@ -329,6 +330,27 @@ export function describeToolCall(item: TimelineItem): ToolCallPresentation {
 			};
 		}
 
+		if (head === "_worktree") {
+			const action = tokens[1] ?? "";
+			const verbKey =
+				action === "create"
+					? "worktreeCreate"
+					: action === "list"
+						? "worktreeList"
+						: action === "status"
+							? "worktreeStatus"
+							: action === "remove"
+								? "worktreeRemove"
+								: "worktree";
+			return {
+				category: "session",
+				command,
+				firstLine,
+				verbKey,
+				subject: tokens.slice(2).join(" "),
+			};
+		}
+
 		if (head === "_desktop") {
 			return {
 				category: "desktop",
@@ -554,6 +576,15 @@ export function buildConversationBlocks(
 			if (item.pendingApproval?.status === "pending") {
 				flushPending();
 				blocks.push({ kind: "item", item });
+				continue;
+			}
+			// Outbound `_tell send` delegations are high-signal milestones (with
+			// live status, clickable destination, and reply anchor) — keep them
+			// standalone rather than burying them inside a collapsed tool group.
+			const described = describeToolCall(item);
+			if (described.tellInfo?.action === "send") {
+				flushPending();
+				blocks.push({ kind: "delegation", item, tellInfo: described.tellInfo });
 				continue;
 			}
 			pendingWaitingNext = false;

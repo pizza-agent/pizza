@@ -384,7 +384,7 @@ describe("gateway tell provenance", () => {
 		// The delivered block announces the auto-relay.
 		expect(target.received[0]).toContain('relay="auto"');
 
-		// The told turn settles → the reply is relayed to the sender.
+		// The told turn settles → the reply is relayed to the sender with inReplyTo + replyStatus.
 		target.finishTurn();
 		const deadline = Date.now() + 3000;
 		while (sender.received.length === 0 && Date.now() < deadline) {
@@ -393,6 +393,8 @@ describe("gateway tell provenance", () => {
 		expect(sender.received).toHaveLength(1);
 		const relayed = sender.received[0]!;
 		expect(relayed).toContain(`<message from="agent:${targetCwd}"`);
+		expect(relayed).toContain(`inReplyTo="${res.messageId}"`);
+		expect(relayed).toContain('replyStatus="ok"');
 		expect(relayed).toContain("the answer");
 		// Loop guard: the relayed turn is never relayed again (no reply back to
 		// the target, and the sender's block does not promise auto-relay).
@@ -400,6 +402,183 @@ describe("gateway tell provenance", () => {
 		await new Promise((r) => setTimeout(r, 100));
 		expect(sender.received).toHaveLength(1);
 		expect(target.received).toHaveLength(1);
+
+		// Ledger records replied state + replyPreview + durationMs.
+		const statusRes = JSON.parse(await sendAndWait(server!.socketPath, { type: "status", id: "st_relayed" }));
+		const entry = (statusRes.tells as Array<Record<string, unknown>>).find((t) => t.messageId === res.messageId);
+		expect(entry).toBeDefined();
+		expect(entry?.state).toBe("replied");
+		expect(entry?.replyPreview).toBe("the answer");
+		expect(typeof entry?.durationMs).toBe("number");
+	});
+
+	it("omits relay=auto when falling back to followUp so the receiver knows to reply explicitly", async () => {
+		const cwd = "/proj/web";
+		const fake = await startWithFake(cwd);
+		fake.refusePrompt = true;
+
+		const res = JSON.parse(
+			await sendAndWait(server!.socketPath, {
+				type: "tell",
+				id: "r_fu_norelay",
+				to: cwd,
+				message: "please answer via tell",
+				from: { kind: "agent", id: "/proj/pizza" },
+			}),
+		);
+		expect(res.ok).toBe(true);
+		expect(fake.followUps).toHaveLength(1);
+		expect(fake.followUps[0]).toContain("please answer via tell");
+		expect(fake.followUps[0]).not.toContain('relay="auto"');
+	});
+
+	it("marks queued tells as queued in ledger and supports cancelling via cancel_tell", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pizza-gw-prov-"));
+		dirs.push(dir);
+		const targetCwd = join(dir, "web");
+		const senderCwd = join(dir, "pizza");
+		const target = new RecordingAgent(targetCwd);
+		const sender = new RecordingAgent(senderCwd);
+		const abortedCommands: string[] = [];
+		target.sendCommand = async (cmd) => {
+			abortedCommands.push(cmd.type);
+			return { id: cmd.id, type: "response", command: cmd.type, success: true } as unknown as RpcResponse;
+		};
+		target.holdTurn = true;
+		target.lastAssistantText = "done";
+
+		const socketPath = uniqueSocketPath();
+		sockets.push(socketPath);
+		server = createGatewayServer({
+			socketPath,
+			agentDir: dir,
+			createAgent: (cwd) => (cwd === targetCwd ? target : sender),
+		});
+		await server.start();
+
+		const first = JSON.parse(
+			await sendAndWait(server.socketPath, {
+				type: "tell",
+				id: "c1",
+				to: targetCwd,
+				message: "first task",
+				from: { kind: "agent", id: senderCwd },
+			}),
+		);
+		const second = JSON.parse(
+			await sendAndWait(server.socketPath, {
+				type: "tell",
+				id: "c2",
+				to: targetCwd,
+				message: "queued second task",
+				from: { kind: "agent", id: senderCwd },
+			}),
+		);
+
+		// Second tell is waiting behind first → ledger state must be "queued", not "delivering".
+		const st1 = JSON.parse(await sendAndWait(server.socketPath, { type: "status", id: "st1" }));
+		const rec2 = (st1.tells as Array<{ messageId: string; state: string }>).find((t) => t.messageId === second.messageId);
+		expect(rec2?.state).toBe("queued");
+
+		// Cancel the queued tell → removed from queue, marked cancelled.
+		const cancel2 = JSON.parse(
+			await sendAndWait(server.socketPath, { type: "cancel_tell", id: "can2", messageId: second.messageId }),
+		);
+		expect(cancel2.ok).toBe(true);
+		expect(cancel2.tell.state).toBe("cancelled");
+
+		// Cancel the in-flight first tell → aborts target agent and suppresses relay.
+		const cancel1 = JSON.parse(
+			await sendAndWait(server.socketPath, { type: "cancel_tell", id: "can1", messageId: first.messageId }),
+		);
+		expect(cancel1.ok).toBe(true);
+		expect(cancel1.tell.state).toBe("cancelled");
+		await expect.poll(() => abortedCommands.includes("abort"), { timeout: 2000 }).toBe(true);
+
+		target.holdTurn = false;
+		target.finishTurn();
+		await new Promise((r) => setTimeout(r, 100));
+		// Neither the cancelled first tell's reply nor the cancelled second tell should run.
+		expect(sender.received).toHaveLength(0);
+		expect(target.received).toHaveLength(1);
+	});
+
+	it("pushes TELL_LEDGER_UPDATED to subscribed channels and persists ledger across restarts", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pizza-gw-prov-"));
+		dirs.push(dir);
+		const targetCwd = join(dir, "web");
+		const senderCwd = join(dir, "pizza");
+		const target = new RecordingAgent(targetCwd);
+		const sender = new RecordingAgent(senderCwd);
+		target.lastAssistantText = "persisted answer";
+
+		const socketPath = uniqueSocketPath();
+		sockets.push(socketPath);
+		server = createGatewayServer({
+			socketPath,
+			agentDir: dir,
+			createAgent: (cwd) => (cwd === targetCwd ? target : sender),
+		});
+		await server.start();
+
+		// Attach a channel subscriber and collect pushed frames.
+		const pushed: Array<{ frame?: { type?: string } }> = [];
+		const sub: Socket = connect(socketPath);
+		await new Promise<void>((resolve, reject) => {
+			sub.once("error", reject);
+			sub.once("connect", () => {
+				sub.write(`${serializeJsonLine({ type: "attach", workspace: senderCwd })}\n`);
+			});
+			let buf = "";
+			sub.on("data", (chunk) => {
+				buf += chunk.toString();
+				for (let idx = buf.indexOf("\n"); idx !== -1; idx = buf.indexOf("\n")) {
+					const line = buf.slice(0, idx);
+					buf = buf.slice(idx + 1);
+					const msg = JSON.parse(line);
+					if (msg.type === "attach_ok") resolve();
+					else if (msg.type === "rpc") pushed.push(msg);
+				}
+			});
+		});
+
+		const sent = JSON.parse(
+			await sendAndWait(socketPath, {
+				type: "tell",
+				id: "p1",
+				to: targetCwd,
+				message: "check persistence",
+				from: { kind: "agent", id: senderCwd },
+			}),
+		);
+		expect(sent.ok).toBe(true);
+
+		await expect
+			.poll(() => pushed.some((m) => m.frame?.type === "TELL_LEDGER_UPDATED"), { timeout: 2000 })
+			.toBe(true);
+		await expect
+			.poll(async () => {
+				const st = JSON.parse(await sendAndWait(socketPath, { type: "status", id: "st_done" }));
+				return (st.tells as Array<{ messageId: string; state: string }>).find((t) => t.messageId === sent.messageId)?.state;
+			}, { timeout: 2000 })
+			.toBe("replied");
+		sub.destroy();
+
+		// Restart gateway against the same agentDir → ledger is hydrated from disk.
+		await server.stop();
+		server = createGatewayServer({
+			socketPath,
+			agentDir: dir,
+			createAgent: (cwd) => (cwd === targetCwd ? target : sender),
+		});
+		await server.start();
+
+		const afterRestart = JSON.parse(await sendAndWait(socketPath, { type: "status", id: "st_after" }));
+		const hydrated = (afterRestart.tells as Array<{ messageId: string; state: string; replyPreview?: string }>).find(
+			(t) => t.messageId === sent.messageId,
+		);
+		expect(hydrated?.state).toBe("replied");
+		expect(hydrated?.replyPreview).toBe("persisted answer");
 	});
 
 	it("relays a failure notice back when the told turn produces no reply", async () => {
