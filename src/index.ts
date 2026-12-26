@@ -298,7 +298,7 @@ export {
 export { copyToClipboard } from "./utils/clipboard.js";
 export { parseFrontmatter, stripFrontmatter } from "./utils/frontmatter.js";
 // Shell utilities
-export { getShellConfig } from "./utils/shell.js";
+export { clearShellConfigCache, getShellConfig, resolveShellConfig } from "./utils/shell.js";
 
 export * from "./core/event-store/async-storage.js";
 export * from "./core/event-store/async-projection-store.js";

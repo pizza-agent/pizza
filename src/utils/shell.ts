@@ -8,17 +8,30 @@ export interface ShellConfig {
 	args: string[];
 }
 
+export interface ShellResolutionDeps {
+	platform?: NodeJS.Platform;
+	env?: NodeJS.ProcessEnv;
+	exists?: (path: string) => boolean;
+	findBash?: () => string | null;
+}
+
+let cachedDefaultShell: { key: string; config: ShellConfig } | undefined;
+
+function shellCacheKey(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
+	return [platform, env.ProgramFiles ?? "", env["ProgramFiles(x86)"] ?? "", env.PATH ?? env.Path ?? ""].join("\u0000");
+}
+
 /**
  * Find bash executable on PATH (cross-platform)
  */
-function findBashOnPath(): string | null {
-	if (process.platform === "win32") {
+function findBashOnPath(platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): string | null {
+	if (platform === "win32") {
 		// Windows: Use 'where' and verify file exists (where can return non-existent paths)
 		try {
 			const result = spawnSync("where", ["bash.exe"], { encoding: "utf-8", timeout: 5000, windowsHide: true });
 			if (result.status === 0 && result.stdout) {
 				const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-				if (firstMatch && existsSync(firstMatch)) {
+				if (firstMatch && exists(firstMatch)) {
 					return firstMatch;
 				}
 			}
@@ -44,41 +57,44 @@ function findBashOnPath(): string | null {
 }
 
 /**
- * Resolve shell configuration based on platform and an optional explicit shell path.
- * Resolution order:
- * 1. User-specified shellPath
- * 2. On Windows: Git Bash in known locations, then bash on PATH
- * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
+ * Pure shell resolution with injectable platform/filesystem/PATH lookup.
+ * Keeping this dependency-injected makes the Windows branch testable on Linux
+ * and avoids spawning a `where` process in tests.
  */
-export function getShellConfig(customShellPath?: string): ShellConfig {
+export function resolveShellConfig(customShellPath?: string, deps: ShellResolutionDeps = {}): ShellConfig {
+	const platform = deps.platform ?? process.platform;
+	const env = deps.env ?? process.env;
+	const exists = deps.exists ?? existsSync;
+	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists));
+
 	// 1. Check user-specified shell path
 	if (customShellPath) {
-		if (existsSync(customShellPath)) {
+		if (exists(customShellPath)) {
 			return { shell: customShellPath, args: ["-c"] };
 		}
 		throw new Error(`Custom shell path not found: ${customShellPath}`);
 	}
 
-	if (process.platform === "win32") {
+	if (platform === "win32") {
 		// 2. Try Git Bash in known locations
 		const paths: string[] = [];
-		const programFiles = process.env.ProgramFiles;
+		const programFiles = env.ProgramFiles;
 		if (programFiles) {
 			paths.push(`${programFiles}\\Git\\bin\\bash.exe`);
 		}
-		const programFilesX86 = process.env["ProgramFiles(x86)"];
+		const programFilesX86 = env["ProgramFiles(x86)"];
 		if (programFilesX86) {
 			paths.push(`${programFilesX86}\\Git\\bin\\bash.exe`);
 		}
 
 		for (const path of paths) {
-			if (existsSync(path)) {
+			if (exists(path)) {
 				return { shell: path, args: ["-c"] };
 			}
 		}
 
 		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, WSL, etc.)
-		const bashOnPath = findBashOnPath();
+		const bashOnPath = findBash();
 		if (bashOnPath) {
 			return { shell: bashOnPath, args: ["-c"] };
 		}
@@ -93,16 +109,31 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 	}
 
 	// Unix: try /bin/bash, then bash on PATH, then fallback to sh
-	if (existsSync("/bin/bash")) {
+	if (exists("/bin/bash")) {
 		return { shell: "/bin/bash", args: ["-c"] };
 	}
 
-	const bashOnPath = findBashOnPath();
+	const bashOnPath = findBash();
 	if (bashOnPath) {
 		return { shell: bashOnPath, args: ["-c"] };
 	}
 
 	return { shell: "sh", args: ["-c"] };
+}
+
+/** Resolve the shell configuration, caching the default (no custom path). */
+export function getShellConfig(customShellPath?: string): ShellConfig {
+	if (customShellPath) return resolveShellConfig(customShellPath);
+	const key = shellCacheKey(process.platform, process.env);
+	if (cachedDefaultShell?.key === key) return cachedDefaultShell.config;
+	const config = resolveShellConfig();
+	cachedDefaultShell = { key, config };
+	return config;
+}
+
+/** Clear the default cache (settings reload or tests). */
+export function clearShellConfigCache(): void {
+	cachedDefaultShell = undefined;
 }
 
 export function getShellEnv(): NodeJS.ProcessEnv {
