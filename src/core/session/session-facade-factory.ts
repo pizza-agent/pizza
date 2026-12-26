@@ -164,6 +164,8 @@ export interface CreateSessionFacadeOptions {
 
 	/** Whether this session is the persistent (main) agent. */
 	isMainAgent?: boolean;
+	/** Opt in only for long-lived app sessions holding the Main lock. */
+	enableDreaming?: boolean;
 	/** Main agent working directory (defaults to cwd when isMainAgent). */
 	mainDir?: string;
 	/** Main agent memory directory (defaults to <mainDir>/memory). */
@@ -529,8 +531,21 @@ export async function createSessionFacade(
 	const detachPet = attachPetToSession(store, extensionRunner.getPetContributions());
 	await extensionRunner.emit(options.sessionStartEvent ?? { type: "session_start", reason: "startup" });
 
+	const mainAgent = isMainAgent ? { mainDir, memoryDir: memoryDir ?? getMainMemoryDir(mainDir) } : undefined;
+	let dreaming: SessionFacade["dreaming"];
+	if (mainAgent && options.enableDreaming && !options.threadId && !options.tools) {
+		const { MainDreaming } = await import("../scheduler/dreaming.js");
+		const mainRuntime = runtime;
+		dreaming = new MainDreaming({
+			roots: mainAgent, store,
+			busy: () => mainRuntime.isRunning || mainRuntime.isCompacting,
+			model: () => mainRuntime.getModel(),
+			client: () => mainRuntime.getLlmClient(),
+		});
+	}
 	facade = new SessionFacade({
-		mainAgent: isMainAgent ? { mainDir, memoryDir: memoryDir ?? getMainMemoryDir(mainDir) } : undefined,
+		mainAgent,
+		dreaming,
 		runtime,
 		settingsManager,
 		modelRegistry,

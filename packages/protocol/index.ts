@@ -328,6 +328,7 @@ export type RpcCommand =
 	// State
 	| { id?: string; type: "get_state" }
 	| { id?: string; type: "main_profile" }
+	| { id?: string; type: "main_dreaming"; enabled: boolean }
 	| { id?: string; type: "interaction_list" }
 	| { id?: string; type: "main_initiative" }
 	| { id?: string; type: "interaction_respond"; requestId: string; answer: InteractionAnswer }
@@ -665,7 +666,15 @@ export interface MainGreetResult {
 	started: boolean;
 	reason?: "soul_defined" | "already_greeted" | "busy" | "no_model" | "interactions_unavailable";
 }
+export interface MainDreamState {
+	enabled: boolean;
+	/** Local calendar day being reviewed, not the date of the overnight run. */
+	date?: string;
+	status?: "running" | "completed" | "empty" | "failed" | "interrupted";
+	noteCount?: number;
+}
 export interface MainAgentProfile {
+	dreaming?: MainDreamState;
 	soul: { initialized: boolean; name?: string; summary: string; sourceId: string };
 	userProfile: { summary: string; sourceId: string } | null;
 	pet: { speciesId: string } | null;
@@ -816,6 +825,7 @@ export type RpcResponse =
 	// State
 	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
 	| { id?: string; type: "response"; command: "main_profile"; success: true; data: MainAgentProfile }
+	| { id?: string; type: "response"; command: "main_dreaming"; success: true; data: MainDreamState }
 	| { id?: string; type: "response"; command: "interaction_list"; success: true; data: InteractionRecord[] }
 	| { id?: string; type: "response"; command: "main_initiative"; success: true; data: {enabled:boolean;canSuggest:boolean;lastSuggestionAt?:number} }
 	| { id?: string; type: "response"; command: "interaction_respond"; success: true; data: { record: InteractionRecord; duplicate: boolean } }

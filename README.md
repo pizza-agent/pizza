@@ -33,6 +33,9 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 - **Why New Session**
   In Pizza, you do not need to manually create a new session. Think of it as a long-term task for a friend you can chat with for ten years. A friend will manage their own context.
 
+- **Nightly dreams**
+  Enabled by default. Turn them off in **Agent profile → Journal**. Between 03:00 and 06:00 local time, Main or its gateway must be online. After 30 idle minutes, Main sends excerpts of yesterday’s chats, relevant memories and open items to the current model. This runs at most once per night, skips days without eligible chats, and may incur charges. Main appends a reflection to yesterday’s journal and saves lasting notes in `memory/dreams/notes.md`, leaving your profile intact. Missed or interrupted reviews are skipped.
+
 - **Extreme token efficiency**
   One tool means one small schema on every call — the model never carries a pile of tool definitions. And when context fills up it compacts automatically: old tool results masked for free, a summary only when needed.
 

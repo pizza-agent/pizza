@@ -732,6 +732,17 @@ export interface DesktopActionEvent extends EventBase {
 // Type Exports
 // ============================================================================
 
+/** Main-only background review. Never store the model's input or output here. */
+export interface DreamRunEvent extends EventBase {
+	type: "DREAM_RUN";
+	payload: {
+		date: string;
+		status: NonNullable<import("../../../packages/protocol/index.js").MainDreamState["status"]>;
+		noteCount?: number;
+		usage?: import("./types.js").TokenUsage;
+	};
+}
+
 /** All event types with their payloads */
 export type TypedEvent =
 	| UserMessageEvent
@@ -783,6 +794,7 @@ export type TypedEvent =
 	| CheckpointCreatedEvent
 	| ModelChangedEvent
 	| ThinkingLevelChangedEvent
+	| DreamRunEvent
 	| RuntimeErrorEvent
 	| BrowserTabOpenedEvent
 	| BrowserTabActivatedEvent

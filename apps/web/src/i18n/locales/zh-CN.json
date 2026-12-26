@@ -34,6 +34,16 @@
 		"memories": "长期记忆",
 		"recentJournal": "最近的日记",
 		"journal": "日记",
+		"dreaming": "夜间梦境",
+		"dreamHint": "本地时间 03:00–06:00，助理空闲满 30 分钟后，用当前模型回顾前一天的对话，整理记忆并写日记。有新对话才运行，每晚最多一次，可能产生费用。",
+		"dreamError": "未能保存梦境设置，请重试。",
+		"dreamStatus": {
+			"running": "正在回顾",
+			"completed": "已写入日记",
+			"empty": "没有可回顾的对话",
+			"interrupted": "回顾已中断",
+			"failed": "回顾未完成"
+		},
 		"viewAll": "全部",
 		"edit": "编辑",
 		"back": "返回",

@@ -318,6 +318,10 @@ export class EventSourcedRuntime {
 		return this._isProcessing;
 	}
 
+	get isCompacting(): boolean {
+		return Boolean(this._idleCompaction || this.reactor?.isCompacting);
+	}
+
 	get signal(): AbortSignal | undefined {
 		return this.reactor?.signal;
 	}
@@ -661,6 +665,11 @@ export class EventSourcedRuntime {
 	 */
 	setLlmClient(llmClient: LLMClient): void {
 		this.config.llmClient = llmClient;
+	}
+
+	/** Current client, including a provider configured after startup. */
+	getLlmClient(): LLMClient | undefined {
+		return this.config.llmClient;
 	}
 
 	getModel(): ModelConfig {

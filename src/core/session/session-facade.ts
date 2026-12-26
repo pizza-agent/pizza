@@ -21,6 +21,7 @@ import { isPersistableThinkingLevel } from "../config/settings-manager.js";
 import type { ModelConfig, ToolDefinition } from "../runtime/llm-types.js";
 import type { RuntimeCompactOptions } from "../runtime/runtime.js";
 import { EventSourcedRuntime } from "../runtime/runtime.js";
+import type { MainDreaming } from "../scheduler/dreaming.js";
 import { interactionOrigin } from "../interaction/initiative.js";
 
 export interface MainAgentRoots { mainDir: string; memoryDir: string }
@@ -36,6 +37,7 @@ export interface SessionPromptOptions {
 
 export interface SessionFacadeConfig {
 	mainAgent?: MainAgentRoots;
+	dreaming?: MainDreaming;
 	runtime: EventSourcedRuntime;
 	settingsManager: SettingsManager;
 	extensionRunner?: ExtensionRunner;
@@ -65,6 +67,7 @@ function queuedContentToText(content: string | unknown[]): string {
 
 export class SessionFacade {
 	readonly mainAgent: MainAgentRoots | undefined;
+	readonly dreaming?: MainDreaming;
 	readonly runtime: EventSourcedRuntime;
 	readonly settingsManager: SettingsManager;
 	readonly extensionRunner: ExtensionRunner | undefined;
@@ -77,6 +80,7 @@ export class SessionFacade {
 
 	constructor(config: SessionFacadeConfig) {
 		this.mainAgent = config.mainAgent;
+		this.dreaming = config.dreaming;
 		this.runtime = config.runtime;
 		this.settingsManager = config.settingsManager;
 		this.extensionRunner = config.extensionRunner;
@@ -428,6 +432,7 @@ export class SessionFacade {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.dreaming?.dispose();
 		// A throwing disposer must not skip the remaining cleanups — the
 		// runtime.dispose() at the end is what actually closes the event
 		// store, and skipping it leaks the SQLite handle.

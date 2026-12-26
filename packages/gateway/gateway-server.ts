@@ -1713,7 +1713,7 @@ function nextMessageId(): string {
 		for (const cwd of scheduledCwds) {
 			if (shuttingDown) return;
 			const hasAgent = Array.from(pool.keys()).some((k) => normalizeCwd(k) === cwd);
-			if (hasAgent) continue;
+			if (hasAgent || (cwd === mainDir && mainLockHeld())) continue;
 			try {
 				// Spawn with the VERBATIM mainDir string when this is the main
 				// agent's cwd: getOrCreateAgent compares cwd === mainDir strictly

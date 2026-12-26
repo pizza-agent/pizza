@@ -34,6 +34,16 @@
 		"memories": "Long-term memory",
 		"recentJournal": "Recent journal",
 		"journal": "Journal",
+		"dreaming": "Nightly dreams",
+		"dreamHint": "Between 03:00 and 06:00 local time, after 30 idle minutes, your current model reviews yesterday’s chats, saves memories and writes a journal entry. Runs at most once per night and only with new chats. Usage charges may apply.",
+		"dreamError": "Couldn’t save this setting. Please try again.",
+		"dreamStatus": {
+			"running": "Reviewing chats",
+			"completed": "Journal updated",
+			"empty": "No chats to review",
+			"interrupted": "Review interrupted",
+			"failed": "Review incomplete"
+		},
 		"viewAll": "View all",
 		"edit": "Edit",
 		"back": "Back",

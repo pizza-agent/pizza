@@ -1,5 +1,5 @@
 /** File-backed projections of the main agent's existing identity and memories. */
-import { open, readdir, realpath, writeFile, rename, unlink, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, writeFile, rename, unlink, stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { MainAgentDocument, MainAgentProfile, MainJournalPage, MainMemorySummary } from "../../../packages/protocol/index.js";
@@ -52,7 +52,7 @@ export async function readMainDocument(roots: MainAgentRoots | undefined, source
 // Serialize writes to the same canonical file so two UI saves cannot both
 // pass the revision check. Files remain the source of truth for external edits.
 const writes = new Map<string, Promise<unknown>>();
-export async function writeMainDocument(input: MainAgentRoots | undefined, sourceId: string, content: string, expectedRevision: string): Promise<MainAgentDocument> {
+export async function writeMainDocument(input: MainAgentRoots | undefined, sourceId: string, content: string, expectedRevision: string, signal?: AbortSignal): Promise<MainAgentDocument> {
 	const roots = requireMain(input);
 	if (typeof content !== "string" || Buffer.byteLength(content, "utf8") > MAX_DOCUMENT_BYTES) throw new Error("Document exceeds 512 KiB");
 	if (typeof expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(expectedRevision)) throw new Error("A document revision is required to save changes");
@@ -68,6 +68,7 @@ export async function writeMainDocument(input: MainAgentRoots | undefined, sourc
 			// Recheck external changes and links just before the atomic replacement.
 			const latest = await readMainDocument(roots, sourceId);
 			if (latest.path !== current.path || latest.revision !== expectedRevision) throw new Error("DOCUMENT_CONFLICT: This file changed elsewhere. Your draft has not been saved.");
+			signal?.throwIfAborted();
 			await rename(temporary, current.path);
 			return { ...current, content, revision: createHash("sha256").update(content).digest("hex") };
 		} finally { await unlink(temporary).catch(() => {}); }
@@ -145,8 +146,32 @@ function soulName(content: string): { name: string; line: string } | undefined {
 	return undefined;
 }
 
-async function optionalDocument(roots: MainAgentRoots, id: string): Promise<MainAgentDocument | null> {
+export async function optionalDocument(roots: MainAgentRoots, id: string): Promise<MainAgentDocument | null> {
 	try { return await readMainDocument(roots, id); } catch (error) { if (missing(error)) return null; throw error; }
+}
+
+export const DREAM_NOTES = "memory/dreams/notes.md";
+
+/** Only fixed destinations may be created by the nightly review. Reject
+ * aliases even inside memory so a symlink cannot target a hand-written file. */
+export async function appendDreamDocument(
+	roots: MainAgentRoots, sourceId: string, original: MainAgentDocument | null, section: string, signal: AbortSignal,
+): Promise<void> {
+	if (sourceId !== DREAM_NOTES && !/^memory\/journal\/\d{4}-\d{2}-\d{2}\.md$/.test(sourceId)) throw new Error("Invalid dream destination");
+	const root = await realpath(roots.memoryDir);
+	const path = join(root, sourceId.slice("memory/".length));
+	const dir = dirname(path);
+	signal.throwIfAborted();
+	await mkdir(dir, { recursive: true });
+	if ((await lstat(dir)).isSymbolicLink() || await realpath(dir) !== dir) throw new Error("Invalid dream directory");
+	if (original) {
+		if (original.sourceId !== sourceId || original.path !== path) throw new Error("Invalid dream file");
+		const content = original.content + (original.content ? "\n\n" : "") + section + "\n";
+		await writeMainDocument(roots, sourceId, content, original.revision, signal);
+	} else {
+		signal.throwIfAborted();
+		await writeFile(path, section + "\n", { flag: "wx", mode: 0o600 });
+	}
 }
 
 function validDate(value: string): boolean {
@@ -182,6 +207,11 @@ export async function loadMainProfile(input?: MainAgentRoots): Promise<MainAgent
 	let files: string[];
 	try { files = (await readdir(roots.memoryDir, { withFileTypes: true })).filter((entry) => !entry.isDirectory() && entry.name.endsWith(".md") && entry.name !== "_index.md").map((entry) => entry.name); }
 	catch (error) { if (!missing(error)) throw error; files = []; }
+	// The nested notebook is visible in the profile but stays out of the
+	// automatically injected top-level file list.
+	try {
+		if ((await lstat(join(roots.memoryDir, "dreams", "notes.md"))).isFile()) files.unshift("dreams/notes.md");
+	} catch (error) { if (!missing(error)) throw error; }
 	const indexed = parseMemoryIndex(index?.content ?? "");
 	const onDisk = new Map(files.sort().map((file) => [file.normalize("NFC"), file]));
 	// user-profile.md is a first-class document like SOUL.md: it is shown in

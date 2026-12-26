@@ -892,6 +892,7 @@ export async function runRpcModeWithFacade(
 		},
 	});
 	scheduler.load();
+	facade.dreaming?.start(() => scheduler.canDispatch && !foregroundPrompt && !foregroundSession);
 	// Hand the live engine to the facade's cli tool so the agent-facing
 	// `_cron` built-in command can list/create/pause/resume/delete/run the
 	// same tasks the UI manages via the schedule_* RPCs.
@@ -1232,7 +1233,11 @@ export async function runRpcModeWithFacade(
 
 			case "main_profile":
 				ensureMainFiles();
-				return success(id, "main_profile", await loadMainProfile(facade.mainAgent));
+				return success(id, "main_profile", { ...await loadMainProfile(facade.mainAgent), dreaming: facade.dreaming?.state });
+			case "main_dreaming":
+				if (!facade.dreaming) throw Error("Nightly dreams require an online Main session");
+				if (typeof command.enabled !== "boolean") throw Error("Expected a boolean for enabled");
+				return success(id, "main_dreaming", facade.dreaming.setEnabled(command.enabled));
 			case "main_initiative": {
 				if (!facade.mainAgent) throw Error("Main agent only");
 				const store = facade.extensionRunner?.createContext().sessionManager.eventStore;

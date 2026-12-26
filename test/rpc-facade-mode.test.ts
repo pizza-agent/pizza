@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initializeMainAgent } from "../src/core/agent/main-agent.js";
 import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
 import type { ContentBlock, EventBase } from "../src/core/event-store/types.js";
 import type { ToolRegistry } from "../src/core/intent/types.js";
@@ -156,6 +157,8 @@ describe("runRpcModeWithFacade", () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
 		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		rpcIo.lineHandler!(JSON.stringify({ id: "denied-dream", type: "main_dreaming", enabled: true }));
+		await vi.waitFor(() => expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "denied-dream", success: false })));
 		rpcIo.lineHandler!(JSON.stringify({ id: "denied", type: "main_profile" }));
 		await vi.waitFor(() => expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "denied", success: false })));
 		const mainDir = makeTempDir();
@@ -169,6 +172,42 @@ describe("runRpcModeWithFacade", () => {
 			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "profile", success: true, data: expect.objectContaining({ soul: expect.objectContaining({ name: "Atlas", initialized: true }) }) }));
 			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "main-state", data: expect.objectContaining({ isMainAgent: true, capabilities: { mcpManagement: true, mainProfile: true, interactions: false } }) }));
 			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "document", success: true, data: expect.objectContaining({ sourceId: "SOUL.md" }) }));
+		});
+	});
+
+	it("exposes the nightly toggle only on a persistent Main and keeps dream runs out of chat", async () => {
+		const cwd = makeTempDir();
+		initializeMainAgent(cwd);
+		const { facade } = await createSessionFacade({
+			cwd, agentDir: makeTempDir(), storagePath: ":memory:", isMainAgent: true, enableDreaming: true,
+			authStorage: AuthStorage.inMemory(), modelRegistry: RealModelRegistry.inMemory(AuthStorage.inMemory()),
+			settingsManager: SettingsManager.inMemory(),
+		});
+		openFacades.push(facade);
+		facade.dreaming!.setEnabled(false);
+		const client = vi.fn(async () => makeTextResponse(JSON.stringify({ summary: "A quiet day.", lessons: [], open: [], conflicts: [], memories: [] })));
+		facade.runtime.setLlmClient({ complete: client });
+		const manager = facade.runtime.sessionManager!;
+		facade.runtime.store.append({ type: "USER_MESSAGE", actor_id: "user", timestamp: new Date(2026, 4, 1, 12).getTime(), payload: { content: "A small milestone." } });
+		manager.createThread("blank");
+		const selected = manager.getActiveSessionId();
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const send = (request: object) => rpcIo.lineHandler!(JSON.stringify(request));
+		send({ id: "wrong", type: "main_dreaming", enabled: "false" });
+		send({ id: "on", type: "main_dreaming", enabled: true });
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "wrong", success: false }));
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "on", data: { enabled: true } }));
+		});
+		await facade.dreaming!.tick(new Date(2026, 4, 2, 3).getTime());
+		expect(client).toHaveBeenCalledOnce();
+		expect(manager.getActiveSessionId()).toBe(selected);
+		send({ id: "state", type: "main_profile" });
+		send({ id: "chat", type: "get_messages" });
+		await vi.waitFor(() => {
+			expect(parseOutputLines().find(r => r.id === "state")).toMatchObject({ data: { dreaming: { enabled: true, status: "completed", date: "2026-05-01" } } });
+			expect(parseOutputLines().find(r => r.id === "chat")).toMatchObject({ data: { messages: [] } });
 		});
 	});
 

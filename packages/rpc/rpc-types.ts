@@ -30,7 +30,7 @@ export {
 
 import type {
 	InteractionRecord,
-	MainAgentProfile, MainAgentDocument, MainGreetResult, MainJournalPage, RpcPetCatalog,
+	MainAgentProfile, MainDreamState, MainAgentDocument, MainGreetResult, MainJournalPage, RpcPetCatalog,
 	RpcSessionState as ProtocolSessionState,
 	RpcHistoryTreeResult,
 	RpcForensicEvent,
@@ -81,6 +81,7 @@ export type RpcResponse =
 	// State
 	| { id?: string; type: "response"; command: "get_state"; success: true; data: RpcSessionState }
 	| { id?: string; type: "response"; command: "main_profile"; success: true; data: MainAgentProfile }
+	| { id?: string; type: "response"; command: "main_dreaming"; success: true; data: MainDreamState }
 	| { id?: string; type: "response"; command: "interaction_list"; success: true; data: InteractionRecord[] }
 	| { id?: string; type: "response"; command: "main_initiative"; success: true; data: {enabled:boolean;canSuggest:boolean;lastSuggestionAt?:number} }
 	| { id?: string; type: "response"; command: "interaction_respond"; success: true; data: { record: InteractionRecord; duplicate: boolean } }
