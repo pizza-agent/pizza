@@ -53,8 +53,8 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 		classify: (p) => ({ category: "file_read", affectedFiles: pathOf(p), description: `Read ${p.path ?? ""}` }),
 	},
 	_write: {
-		description: "Create or overwrite a file (positional content, --content, or a <<EOF heredoc)",
-		usage: "_write <path> <content>  |  _write <path> <<EOF ... EOF",
+		description: "Create or overwrite a file (positional, --content, or <<EOF heredoc)",
+		usage: "_write <path> <content> | <<EOF ... EOF",
 		classify: (p) => ({ category: "file_write", gate: "writes", affectedFiles: pathOf(p), description: `Write to ${p.path ?? ""}` }),
 	},
 	_edit: {
@@ -89,8 +89,8 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 		description: "Send a message to another workspace's agent and get its reply",
 		usage: "_tell <action> [to] [message]",
 		classify: (p) => ({
-			category: p.action === "list" ? "shell_safe" : "shell_moderate",
-			description: p.action === "list" ? "List workspaces" : `Tell ${p.to ?? ""}`,
+			category: p.action === "list" || p.action === "status" ? "shell_safe" : "shell_moderate",
+			description: p.action === "list" ? "List workspaces" : p.action === "status" ? "Check delegation status" : `Tell ${p.to ?? ""}`,
 		}),
 	},
 };

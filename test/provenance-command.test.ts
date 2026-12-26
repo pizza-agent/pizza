@@ -90,4 +90,13 @@ describe("_why command", () => {
 		expect(parsed.title).toContain("src/a.ts");
 		expect(Array.isArray(parsed.evidence)).toBe(true);
 	});
+
+	it("returns a non-error result when no provenance exists for a path", async () => {
+		const result = await whyCommand.execute("why_3", { path: "src/missing.ts" }, undefined, undefined, ctx);
+		const text = (result.content[0] as { text: string }).text;
+		expect(text).toContain("No provenance found for src/missing.ts");
+
+		const jsonResult = await whyCommand.execute("why_4", { path: "src/missing.ts", json: true }, undefined, undefined, ctx);
+		expect(JSON.parse((jsonResult.content[0] as { text: string }).text)).toMatchObject({ found: false });
+	});
 });

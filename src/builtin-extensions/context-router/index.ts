@@ -155,7 +155,8 @@ function asResult(selection: ContextSelection, json: boolean | undefined): Agent
 export const contextCommand: CliCommandDefinition<ContextArgs> = {
 	name: "_context",
 	description: "Read-only context selectors plus explicit user-owned memory pins.",
-	usage: USAGE,
+	usage: "_context <pins|recent|path|route|audit|remember|forget|memories|export> [flags]",
+	help: `Context selectors and memory\n\n${USAGE}`,
 	promptGuidelines: [
 		"Use _context pins for early user constraints, and _context recent for next-action work.",
 		"Use _context audit to see whether early pins are absent from the recent window before choosing a strategy.",

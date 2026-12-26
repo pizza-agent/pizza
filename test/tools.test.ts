@@ -467,6 +467,11 @@ describe("Coding Agent Tools", () => {
 			expect(parsed.message).toBe("hello there");
 		});
 
+		it("parses tell status for checking the delegation ledger", () => {
+			const parsed = parseTellInput(["status"], undefined);
+			expect(parsed.action).toBe("status");
+		});
+
 		it("should route tell list through the cli tool when the tell option is set", async () => {
 			// cli tool with tell option: tell routes to the tell definition.
 			const tool = createCliTestTool(process.cwd(), { tell: { agentDir: "/tmp/no-such-agent-dir" } });
@@ -491,7 +496,14 @@ describe("Coding Agent Tools", () => {
 			// Chaining: a `;` after a built-in must not execute the trailing shell command.
 			await expect(
 				tool.execute("test-edit-chain", { command: "_edit x.ts search a b ; echo pwned" }),
-			).rejects.toThrow(/does not support shell operators/);
+			).rejects.toThrow(/--edits '\[\{"op":"replace"/);
+		});
+
+		it("hints at the underscore prefix when a shell command fails with a built-in name", async () => {
+			const tool = createCliTestTool(process.cwd(), { tell: { agentDir: "/tmp/no-such-agent-dir" } });
+			await expect(
+				tool.execute("test-unprefixed-tell", { command: "tell list" }),
+			).rejects.toThrow(/Did you mean Pizza's underscore command `_tell`/);
 		});
 
 		it("should still route a pure built-in command (operators inside quoted args are fine)", async () => {

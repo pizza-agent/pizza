@@ -12,6 +12,10 @@
 
 import type { Edit } from "./edit-diff.js";
 import { splitShellWordsWithMeta } from "../exec/shell-words.js";
+import { CRON_ACTIONS, type CronAction } from "./cron.js";
+import { HISTORY_TREE_ACTIONS, type HistoryTreeAction } from "./history-tree.js";
+import { SKILL_ACTIONS, type SkillAction } from "./skill.js";
+import { TELL_ACTIONS, type TellAction } from "./tell.js";
 
 // ============================================================================
 // Heredoc Parser
@@ -51,7 +55,7 @@ export type ParsedBuiltinToolInput =
 	| {
 			command: "history_tree";
 			input: {
-				action: "list" | "view" | "jump" | "fork";
+				action: HistoryTreeAction;
 				session_id?: string;
 				query?: string;
 				max_messages?: number;
@@ -61,7 +65,7 @@ export type ParsedBuiltinToolInput =
 	| {
 			command: "skill";
 			input: {
-				action: "list" | "load" | "read";
+				action: SkillAction;
 				name?: string;
 				query?: string;
 				file?: string;
@@ -71,7 +75,7 @@ export type ParsedBuiltinToolInput =
 		{
 			command: "cron";
 			input: {
-				action: "list" | "show" | "create" | "update" | "pause" | "resume" | "delete" | "run";
+				action: CronAction;
 				taskId?: string;
 				schedule?: string;
 				cronExpr?: string;
@@ -88,7 +92,7 @@ export type ParsedBuiltinToolInput =
 		{
 			command: "tell";
 			input: {
-				action: "send" | "list";
+				action: TellAction;
 				to?: string;
 				message?: string;
 				timeout?: number;
@@ -328,9 +332,6 @@ function parseSessionSplitInput(args: string[]): { reason?: string; name?: strin
 	return { reason, name };
 }
 
-const HISTORY_TREE_ACTIONS = ["list", "view", "jump", "fork"] as const;
-type HistoryTreeAction = (typeof HISTORY_TREE_ACTIONS)[number];
-
 function parseHistoryTreeInput(args: string[]): {
 	action: HistoryTreeAction;
 	session_id?: string;
@@ -378,14 +379,12 @@ function parseHistoryTreeInput(args: string[]): {
 	return { action, session_id: sessionId, query, max_messages: maxMessages, reason };
 }
 
-const TELL_ACTIONS = ["send", "list"] as const;
-type TellAction = (typeof TELL_ACTIONS)[number];
-
 /**
  * Parse the `tell` command args:
  *   tell send <to> <message>
  *   tell send --to <cwd|name> --message "..." [--timeout N]
  *   tell list
+ *   tell status
  *
  * For `send`, the first positional after the action is the destination (`to`)
  * and the rest is joined into the message. `--to` / `--message` flags override
@@ -465,12 +464,12 @@ export function parseTellInput(args: string[], heredoc?: string): {
 }
 
 function parseSkillInput(args: string[]): {
-	action: "list" | "load" | "read";
+	action: SkillAction;
 	name?: string;
 	query?: string;
 	file?: string;
 } {
-	let action: "list" | "load" | "read" | undefined;
+	let action: SkillAction | undefined;
 	let name: string | undefined;
 	let query: string | undefined;
 	let file: string | undefined;
@@ -491,8 +490,8 @@ function parseSkillInput(args: string[]): {
 
 	if (positional.length > 0 && action === undefined) {
 		const candidate = positional[0].toLowerCase();
-		if (candidate === "list" || candidate === "load" || candidate === "read") {
-			action = candidate;
+		if ((SKILL_ACTIONS as readonly string[]).includes(candidate)) {
+			action = candidate as SkillAction;
 		} else {
 			throw new Error(
 				`skill: unknown action "${positional[0]}". Valid actions: list, load, read`,
@@ -521,9 +520,6 @@ function parseSkillInput(args: string[]): {
 
 	return { action, name, query, file };
 }
-
-const CRON_ACTIONS = ["list", "show", "create", "update", "pause", "resume", "delete", "run"] as const;
-type CronAction = (typeof CRON_ACTIONS)[number];
 
 /**
  * Parse the `cron` command args:

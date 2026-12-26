@@ -10,6 +10,18 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${AGENT_DESKTOP_SRC:-$ROOT/.agent-desktop-src}"
+
+case "$(uname -s)" in
+	Darwin) LIB=libagent_desktop_ffi.dylib ;;
+	Linux)  LIB=libagent_desktop_ffi.so ;;
+	*)      LIB=agent_desktop_ffi.dll ;;
+esac
+
+if [ "${1:-}" = "--if-missing" ] && [ -f "$ROOT/.desktop-ffi/$LIB" ]; then
+	echo "using cached .desktop-ffi/$LIB"
+	exit 0
+fi
+
 VERSION="$(node -e 'console.log(require(process.argv[1]).optionalDependencies["agent-desktop"].replace(/[^0-9.]/g,""))' "$ROOT/package.json")"
 
 if [ ! -d "$SRC/crates/ffi" ]; then
@@ -17,12 +29,6 @@ if [ ! -d "$SRC/crates/ffi" ]; then
 	git clone --depth 1 --branch "v$VERSION" https://github.com/vercel-labs/agent-desktop "$SRC" || \
 	git clone --depth 1 https://github.com/vercel-labs/agent-desktop "$SRC"
 fi
-
-case "$(uname -s)" in
-	Darwin) LIB=libagent_desktop_ffi.dylib ;;
-	Linux)  LIB=libagent_desktop_ffi.so ;;
-	*)      LIB=agent_desktop_ffi.dll ;;
-esac
 
 (cd "$SRC" && cargo build --profile release-ffi -p agent-desktop-ffi)
 # Cache outside dist/ — `npm run clean` wipes dist/ at the start of

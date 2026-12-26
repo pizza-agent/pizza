@@ -204,22 +204,14 @@ function describeCli(available: CliCommandDefinition[], shell: ShellOptions | un
 	const list = names.join(", ") || "(none)";
 	const hasVerbatimCommands = names.includes("_edit") || names.includes("_write");
 	const shellPart = shell
-		? " Anything else is a shell command (grep, find, ls, cat, sed, git, npm, ...) with full shell syntax."
-		: " Shell commands are disabled in this session: only the underscore commands above can run.";
+		? " Anything else runs in the shell with full syntax (pipes, redirects, globs)."
+		: " Shell commands are disabled in this session.";
 	const description =
-		"Execute a CLI command in the current working directory. Underscore commands are prefixed with _ and handled " +
-		`internally (they never reach the shell): ${list}. Run "<name> --help" for usage.${shellPart} ` +
-		"IMPORTANT: underscore commands do NOT support shell operators — no pipes (|), redirects (> <), chaining (; & &&), " +
-		"command substitution, or newlines; issue each as a single pure command." +
-		(shell ? " To use a pipeline or redirection, run a plain shell command instead." : "") +
+		`Execute a CLI command in the working directory. Internal underscore commands (single pure command, no shell operators; "<name> --help" for usage): ${list}.${shellPart}` +
 		(hasVerbatimCommands
-			? " For _edit/_write, a value containing quotes, multiple spaces, or newlines must go through a verbatim channel — " +
-				"_edit with --edits JSON (e.g. --edits '[{\"op\":\"replace\",\"range\":\"12#abcd\",\"new\":\"line1\\nline2\"}]'), " +
-				"_write with --content or a <<EOF heredoc, or wrap the whole value in quotes. Do NOT pass such a value as bare " +
-				"positional tokens — its inner quotes/spaces get silently mangled."
+			? " For _edit/_write values containing quotes, spaces, or newlines, use --edits JSON, --content, or <<EOF heredoc (bare tokens strip quotes)."
 			: "") +
-		(shell ? ` Shell output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB.` : "") +
-		(shell ? ` Shell commands are killed after ${DEFAULT_CLI_SHELL_TIMEOUT_MS / 60000} minutes by default; pass \"timeout\" explicitly for longer-running commands, or 0 to disable.` : "");
+		(shell ? ` Shell output truncates at ${DEFAULT_MAX_LINES} lines / ${DEFAULT_MAX_BYTES / 1024}KB; default timeout ${DEFAULT_CLI_SHELL_TIMEOUT_MS / 60000}m (pass timeout ms or 0 to disable).` : "");
 	const snippet =
 		`Execute CLI commands: underscore commands (${names.join("/") || "none"}) are pure single commands with NO shell operators` +
 		(shell ? "; use shell commands (grep, find, ls, cat, git, npm) for pipes/redirections" : "; shell commands are disabled");

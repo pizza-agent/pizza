@@ -546,7 +546,8 @@
 		},
 		"tell": {
 			"send": "Tell →",
-			"list": "Tell (list workspaces)"
+			"list": "Tell (list workspaces)",
+			"status": "Tell (delegation status)"
 		},
 		"toolVerbs": {
 			"read": "Read",
@@ -557,6 +558,7 @@
 			"tell": "Tell",
 			"tellSend": "Tell →",
 			"tellList": "List workspaces",
+			"tellStatus": "Delegation status",
 			"skill": "Skill",
 			"skillLoad": "Load skill",
 			"skillList": "List skills",

@@ -6,9 +6,34 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: Detect changed modules
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.filter.outputs.core }}
+      web: ${{ steps.filter.outputs.web }}
+      website: ${{ steps.filter.outputs.website }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: filter
+        name: Classify changed paths
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: node scripts/ci-changes.mjs
+
   test:
     name: Test (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -30,8 +55,9 @@ jobs:
 
   web:
     name: Web (lint + build)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
     defaults:
       run:
         working-directory: apps/web
@@ -57,8 +83,9 @@ jobs:
 
   website:
     name: Website + Cloudflare OAuth runtime
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.website == 'true'
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v5
       - name: Use Node.js 22
@@ -80,8 +107,9 @@ jobs:
 
   desktop:
     name: Desktop (fmt + check)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-22.04
-    if: github.event_name == 'pull_request'
     defaults:
       run:
         working-directory: apps/desktop
@@ -123,8 +151,9 @@ jobs:
     # The gateway channel's named-pipe transport is `#[cfg(windows)]` and is
     # neither compiled nor tested by the Linux job above.
     name: Desktop (Windows tests)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.desktop == 'true'
     runs-on: windows-2022
-    if: github.event_name == 'pull_request'
     defaults:
       run:
         working-directory: apps/desktop

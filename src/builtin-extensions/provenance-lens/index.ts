@@ -68,7 +68,8 @@ function errorResult(message: string): never {
 export const whyCommand: CliCommandDefinition<WhyArgs> = {
 	name: "_why",
 	description: "Explain why a file/event changed, using the event causal chain (read-only).",
-	usage: USAGE,
+	usage: "_why <path> | --event <id> | --tool-call <id>",
+	help: `_why — explain a change from the event log\n\nUsage:\n  ${USAGE}\n\nExamples:\n  _why src/auth.ts\n  _why --event 01J...\n  _why --tool-call tc_123\n  _why src/auth.ts --json`,
 	promptGuidelines: [
 		"Use _why <path> to retrieve the compact evidence chain behind a file change before re-reading the whole session.",
 	],
@@ -122,7 +123,14 @@ export const whyCommand: CliCommandDefinition<WhyArgs> = {
 				details: result,
 			};
 		} catch (error) {
-			return errorResult(error instanceof Error ? error.message : String(error));
+			const message = error instanceof Error ? error.message : String(error);
+			if (message.startsWith("No provenance found for ")) {
+				return {
+					content: [{ type: "text", text: params.json ? JSON.stringify({ found: false, message }, null, 2) : message }],
+					details: { found: false, message },
+				};
+			}
+			return errorResult(message);
 		}
 	},
 };

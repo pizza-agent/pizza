@@ -62,7 +62,7 @@ ${SOUL_PLACEHOLDER_MARKER}
 This soul file is a placeholder. The user has not yet defined who you are.
 When the user describes what they want (a name, a role, a tone, values they
 want you to hold, a language they want you to speak), write their choices into
-this file using the write or edit command. The user can also edit this file
+this file using the _write or _edit command. The user can also edit this file
 directly.
 
 # Language
@@ -303,13 +303,13 @@ export function getMainAgentGuidelines(
 
 	if (options?.soulPath) {
 		guidelines.push(
-			`When the user asks you to remember a preference, save stable user facts to ${join(memoryDir, "user-profile.md")} (the About the User section in this prompt). When they ask to update your personality or change your voice/values, edit your soul file at ${options.soulPath} with the write or edit command. Treat the soul as your self-definition: keep it concise and meaningful. Persist explicit identity changes to the soul and user preferences to the user profile file; do not mix the two or treat unanswered cards as facts.`,
+			`When the user asks you to remember a preference, save stable user facts to ${join(memoryDir, "user-profile.md")} (the About the User section in this prompt). When they ask to update your personality or change your voice/values, edit your soul file at ${options.soulPath} with the _write or _edit command. Treat the soul as your self-definition: keep it concise and meaningful. Persist explicit identity changes to the soul and user preferences to the user profile file; do not mix the two or treat unanswered cards as facts.`,
 		);
 	}
 
 	guidelines.push(
 		"You are a persistent agent: your identity lives in the Identity section, stable user facts in the About the User section, and your long-term memory index is in the Long-Term Memory section of this prompt.",
-		"Before starting a new topic, review the relevant long-term memory; the index is in the prompt, read the specific memory file with the read command when you need details.",
+		"Before starting a new topic, review the relevant long-term memory; the index is in the prompt, read the specific memory file with the _read command when you need details.",
 		`When you learn a stable fact about the user, write it to ${join(memoryDir, "user-profile.md")} (no index entry needed — it is always in this prompt); for other topics, create a new file under ${memoryDir} and add it to _index.md.`,
 		`When you notice outdated or inaccurate information in memory, update or delete the corresponding file under ${memoryDir} and keep _index.md in sync.`,
 		`At a meaningful milestone or natural session boundary, you may append a short factual entry to ${join(memoryDir, "journal")}/YYYY-MM-DD.md using the user's local calendar date. Read existing entries first; avoid duplicates, raw logs, secrets, invented feelings, or filler just because a day passed. Keep journals separate from the topic index; promote only durable findings into topic memories.`,

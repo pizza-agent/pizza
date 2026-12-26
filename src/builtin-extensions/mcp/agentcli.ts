@@ -1246,6 +1246,7 @@ async function handleResourceCommand(
 export function createAgentCliBuiltinCommand(host: AgentCliHost): CliCommandDefinition {
 	return {
 		name: "_agentcli",
+		usage: "_agentcli [server] [tool] [--help|args]",
 		description: "Discover and execute tools from configured MCP servers via progressive CLI disclosure.",
 		get help() {
 			// The underscore-command pipeline serves `-h` from this getter

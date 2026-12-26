@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { PxlKitSurfaceProvider } from "@pxlkit/ui-kit";
 import Layout from "@/components/Layout";
 import AgentView from "@/views/AgentView";
-import SettingsView from "@/views/SettingsView";
+const SettingsView = lazy(() => import("@/views/SettingsView"));
 import { subscribeSidecarExit, subscribeEvents, initSidecar, catchUpEvents, sendCommandAwait, listWorkspaces, deleteWorkspace, restartSidecar, stopMainAgent, setRpcWorkspace, setWorkspaceDisplayName } from "@/lib/transport";
 import { refreshCustomThemes } from "@/lib/theme";
 import { BrandIcon } from "@/components/BrandIcon";
@@ -759,6 +759,7 @@ function AppInner() {
 							}
 						/>
 						<Route path="/settings" element={
+							<Suspense fallback={<div className="flex h-full items-center justify-center bg-bg text-xs text-muted">…</div>}>
 							<SettingsView
 								state={state}
 								workspace={workspace ?? undefined}
@@ -785,6 +786,7 @@ function AppInner() {
 									}
 								}}
 							/>
+							</Suspense>
 						} />
 					<Route path="*" element={<Navigate to="/" replace />} />
 					</Route>

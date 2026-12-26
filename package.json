@@ -1,6 +1,6 @@
 {
 	"name": "@tomsun28/pizza",
-	"version": "0.7.0",
+	"version": "0.7.1",
 	"description": "Pizza - Pizza is an event-driven agent, without while true. Every conversation, tool call, and file edit is an event in an immutable log. Your UI, the LLM context, and the session tree are all projections of that log.",
 	"type": "module",
 	"pizzaConfig": {
@@ -62,7 +62,7 @@
 		"test:pg": "cross-env PIZZA_OFFLINE=1 vitest --run test/postgres-storage.integration.test.ts",
 		"install:local": "npm run build && npm link",
 		"prepublishOnly": "npm run clean && npm run build && npm run vendor-tools",
-		"build:desktop-local": "npm run build:desktop && bash scripts/sign-desktop-local.sh"
+		"build:desktop-local": "bash scripts/build-desktop-ffi.sh --if-missing && npm run build:desktop && bash scripts/sign-desktop-local.sh"
 	},
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.10.0",

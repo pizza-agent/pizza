@@ -77,10 +77,15 @@ describe("describeToolCall", () => {
 		expect(tellInfo.category).toBe("tell");
 		expect(tellInfo.tellInfo).toEqual({ action: "send", to: "backend" });
 
-		const badTell = describeToolCall(cliTool("m2", "_tell status"));
+		const statusTell = describeToolCall(cliTool("m2", "_tell status"));
+		expect(statusTell.category).toBe("tell");
+		expect(statusTell.verbKey).toBe("tellStatus");
+		expect(statusTell.tellInfo).toEqual({ action: "status" });
+
+		const badTell = describeToolCall(cliTool("m3", "_tell unknown"));
 		expect(badTell.category).toBe("tell");
 		expect(badTell.verbKey).toBe("tell");
-		expect(badTell.subject).toBe("status");
+		expect(badTell.subject).toBe("unknown");
 	});
 });
 

@@ -215,6 +215,20 @@ export function checkShellPolicy(command: string, policy: ShellPolicy | undefine
  * not a table command), which reports "_read: command not found". The result
  * is used to append advisory text after a non-zero exit — never to block.
  */
+/**
+ * Detect a command-table name that was invoked without its leading underscore
+ * (e.g. `tell list` instead of `_tell list`). Failure heuristic only: runs only
+ * when the shell command already exited non-zero so legitimate shell commands
+ * are never intercepted.
+ */
+export function detectUnprefixedBuiltin(command: string, tokens: readonly string[]): string | null {
+	const firstWord = splitShellWords(command.trim())[0]?.toLowerCase() ?? "";
+	if (!firstWord || firstWord.startsWith("_")) return null;
+	const names = new Set(tokens.map((token) => token.toLowerCase()));
+	const candidate = `_${firstWord}`;
+	return names.has(candidate) ? candidate : null;
+}
+
 export function detectChainedBuiltin(command: string, tokens: readonly string[]): string | null {
 	const names = new Set(tokens.map((token) => token.toLowerCase()));
 	const segments = splitShellSegments(command);
@@ -335,6 +349,14 @@ export function runShellCommand(command: string, options: RunShellCommandOptions
 							`chained after shell operators like &&, ||, ;, or | — the shell ran it ` +
 							`as an unknown command. Reissue it as a single pure command, e.g. ` +
 							`cli("${chained} <args>").)`;
+					} else {
+						const unprefixed = detectUnprefixedBuiltin(command, options.commandNames);
+						if (unprefixed) {
+							outputText +=
+								"\n\n" +
+								`(Did you mean Pizza's underscore command \`${unprefixed}\`? ` +
+								`Built-in commands require the leading underscore, e.g. cli("${unprefixed} <args>").)`;
+						}
 					}
 					reject(new Error(outputText));
 				} else {

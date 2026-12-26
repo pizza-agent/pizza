@@ -9,6 +9,7 @@ use std::process::Command;
 #[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
 use crate::hidden_process;
 use serde_json::Value;
 

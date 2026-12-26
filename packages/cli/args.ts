@@ -259,9 +259,9 @@ ${chalk.bold("Usage:")}
   ${APP_NAME} [options] [@files...] [messages...]
 
 ${chalk.bold("Built-in Commands (handled internally by the cli tool):")}
-  builtin read <path> [--offset N] [--limit N]  # Read file with 2-hex line anchors
-  builtin write <path> <content>               # Write file
-  builtin edit <path> <op> <range> [new]      # Edit anchored whole line(s)
+  builtin _read <path> [--offset N] [--limit N]  # Read file with 4-hex line anchors
+  builtin _write <path> <content>                # Write file
+  builtin _edit <path> <op> <range> [new]        # Edit anchored whole line(s)
 
 All other commands (grep, find, ls, git, npm, etc.) are passed to the system shell as-is.
 If grep/find/ls are missing from PATH, Pizza injects temporary shims only for those missing commands.
