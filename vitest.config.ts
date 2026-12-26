@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 // Web sources dynamically import @tauri-apps/*, which only exist under
 // apps/web/node_modules — root `npm test` (CI `npm ci` installs no web deps)
@@ -9,6 +9,7 @@ const stubDir = fileURLToPath(new URL('./test/stubs', import.meta.url));
 export default defineConfig({
   test: {
     globals: true,
+    exclude: [...configDefaults.exclude, '.agent-desktop-src/**', '.desktop-ffi/**'],
     setupFiles: ['./test/setup-isolation.ts'],
     environment: 'node',
     testTimeout: 60000, // 60 seconds — CI runners are slower than local
