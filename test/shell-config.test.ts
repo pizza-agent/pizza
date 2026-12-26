@@ -16,7 +16,7 @@ describe("shell config resolution", () => {
 				return "C:\\cygwin\\bin\\bash.exe";
 			},
 		});
-		expect(config).toEqual({ shell: path, args: ["-c"] });
+		expect(config).toEqual({ shell: path, args: ["-c"], kind: "bash" });
 		expect(searched).toBe(false);
 	});
 
@@ -27,7 +27,7 @@ describe("shell config resolution", () => {
 			exists: () => false,
 			findBash: () => "C:\\msys64\\usr\\bin\\bash.exe",
 		});
-		expect(config).toEqual({ shell: "C:\\msys64\\usr\\bin\\bash.exe", args: ["-c"] });
+		expect(config).toEqual({ shell: "C:\\msys64\\usr\\bin\\bash.exe", args: ["-c"], kind: "bash" });
 	});
 
 	it("reports searched Windows locations when no bash exists", () => {
@@ -36,7 +36,8 @@ describe("shell config resolution", () => {
 			env: { ProgramFiles: "C:\\Program Files" },
 			exists: () => false,
 			findBash: () => null,
-		})).toThrow(/Program Files.*Git.*bash\.exe/);
+			findPowerShell: () => null,
+		})).toThrow(/PowerShell 7/);
 	});
 
 	it("prefers a custom shell path and rejects a missing one", () => {
@@ -44,7 +45,7 @@ describe("shell config resolution", () => {
 			platform: "win32",
 			exists: () => true,
 			findBash: () => null,
-		})).toEqual({ shell: "C:\\custom\\bash.exe", args: ["-c"] });
+		})).toEqual({ shell: "C:\\custom\\bash.exe", args: ["-c"], kind: "bash" });
 		expect(() => resolveShellConfig("C:\\missing\\bash.exe", {
 			platform: "win32",
 			exists: () => false,
@@ -52,12 +53,72 @@ describe("shell config resolution", () => {
 		})).toThrow(/Custom shell path not found/);
 	});
 
+	it("falls back to PowerShell 7 in Program Files when bash is unavailable", () => {
+		const path = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+		const config = resolveShellConfig(undefined, {
+			platform: "win32",
+			env: { ProgramFiles: "C:\\Program Files" },
+			exists: (candidate) => candidate === path,
+			findBash: () => null,
+			findPowerShell: () => {
+				throw new Error("should not search PATH");
+			},
+		});
+		expect(config).toEqual({
+			shell: path,
+			args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+			kind: "powershell",
+		});
+	});
+
+	it("finds PowerShell 7 on PATH before giving up", () => {
+		const path = "C:\\Tools\\pwsh\\pwsh.exe";
+		const config = resolveShellConfig(undefined, {
+			platform: "win32",
+			env: { ProgramFiles: "C:\\Program Files" },
+			exists: () => false,
+			findBash: () => null,
+			findPowerShell: () => path,
+		});
+		expect(config).toEqual({
+			shell: path,
+			args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+			kind: "powershell",
+		});
+	});
+
+	it("prefers bash over PowerShell 7 when both exist", () => {
+		const config = resolveShellConfig(undefined, {
+			platform: "win32",
+			env: { ProgramFiles: "C:\\Program Files" },
+			exists: () => false,
+			findBash: () => "C:\\cygwin\\bin\\bash.exe",
+			findPowerShell: () => {
+				throw new Error("PowerShell should not be searched");
+			},
+		});
+		expect(config).toMatchObject({ shell: "C:\\cygwin\\bin\\bash.exe", kind: "bash" });
+	});
+
+	it("uses PowerShell arguments for an explicit pwsh.exe shellPath", () => {
+		expect(resolveShellConfig("C:\\Program Files\\PowerShell\\7\\pwsh.exe", {
+			platform: "win32",
+			exists: () => true,
+			findBash: () => null,
+			findPowerShell: () => null,
+		})).toEqual({
+			shell: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+			args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+			kind: "powershell",
+		});
+	});
+
 	it("falls back to sh on Unix when bash is unavailable", () => {
 		expect(resolveShellConfig(undefined, {
 			platform: "linux",
 			exists: () => false,
 			findBash: () => null,
-		})).toEqual({ shell: "sh", args: ["-c"] });
+		})).toEqual({ shell: "sh", args: ["-c"], kind: "bash" });
 	});
 
 	it("caches the default resolution but not custom paths", () => {
