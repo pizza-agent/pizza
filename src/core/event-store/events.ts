@@ -11,6 +11,9 @@ import type { EventBase } from "./types.js";
 // User Events
 // ============================================================================
 
+/** Set from the original request, never from model-supplied card fields. */
+export type InteractionOrigin = "requested" | "direct" | "background";
+
 /** User sends a message */
 export interface UserMessageEvent extends EventBase {
 	type: "USER_MESSAGE";
@@ -21,6 +24,7 @@ export interface UserMessageEvent extends EventBase {
 		files?: import("./types.js").FileAttachment[];
 		/** Raw input before expansion */
 		raw_input?: string;
+		interaction_origin?: InteractionOrigin;
 	};
 }
 
@@ -53,6 +57,7 @@ export interface UserRejectionEvent extends EventBase {
 export interface UserInterruptEvent extends EventBase {
 	type: "USER_INTERRUPT";
 	payload: {
+		interaction_origin?: InteractionOrigin;
 		content?: string | import("./types.js").ContentBlock[];
 		images?: import("./types.js").ImageContent[];
 		files?: import("./types.js").FileAttachment[];
@@ -64,6 +69,7 @@ export interface UserInterruptEvent extends EventBase {
 export interface UserFollowupQueuedEvent extends EventBase {
 	type: "USER_FOLLOWUP_QUEUED";
 	payload: {
+		interaction_origin?: InteractionOrigin;
 		content: string | import("./types.js").ContentBlock[];
 		images?: import("./types.js").ImageContent[];
 		files?: import("./types.js").FileAttachment[];

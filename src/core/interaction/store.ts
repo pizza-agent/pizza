@@ -25,9 +25,14 @@ export function createInteraction(
 	threadId: string,
 	toolCallId: string,
 	input: unknown,
+	mode: "show" | "clarify" = "show",
 ): InteractionRecord {
 	const card = interactionCardSchema.parse(input);
-	if (isProactiveCard(store, threadId)) card.initiative = true;
+	const clarify = mode === "clarify";
+	if (clarify && (card.initiative || card.actions?.length || card.fields?.length !== 1 || !card.allowSkip)) {
+		throw Error("Clarify requires one skippable question without actions or suggestions");
+	}
+	if (isProactiveCard(store, threadId, clarify)) card.initiative = true;
 	const records = listInteractions(store, threadId);
 	const existing = records.find((r) => r.toolCallId === toolCallId);
 	if (existing) return existing;

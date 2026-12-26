@@ -27,6 +27,10 @@ const MAX_RUN_STEPS = 20;
 const help = `_browser — control the user's Chrome via native remote debugging (CDP)
 Targets (<target>) accept: @eN (snapshot ref), css=<sel>, text=<str>, role=<role>[name="..."]
 
+Prefer _browser goto <url> to reuse the active tab. Use _browser open <url> for a new tab.
+Use _browser snapshot -i or --query on large pages, then act on @eN refs.
+Destructive actions, mutating fetch/storage/cookies, upload, and eval require approval.
+
 Connection & Branding:
   connect [chrome|ws://...|http://127.0.0.1:9222|9222] [--title "..."] [--no-indicator]
   disconnect | status                release or check connection
@@ -589,7 +593,11 @@ export function redactBrowserCommandLine(command: string): string {
 export const browserBuiltinCommand: CliCommandDefinition<BrowserParsedStep> = {
 	name: "_browser",
 	usage: "_browser <connect|status|label|handoff|tabs|goto|snapshot|click|type|extract|fetch|run|...> [args]",
-	description: "Control the user's Chrome via native remote debugging (tabs, goto, snapshot, hybrid locators, click/drag/mouse, type, select, extract, fetch, viewport, pdf, run, custom Pizza browser banner).",
+	description: "Control the user's Chrome via CDP. See _browser --help for actions and locators.",
+	promptGuidelines: [
+		"For web pages, check _browser status first. If disconnected, use _browser connect chrome. Prefer goto to reuse the tab, then snapshot and act on @eN refs.",
+		"Use _browser handoff for login, 2FA or CAPTCHA. Destructive browser actions require approval.",
+	],
 	help,
 	parseArguments(args, heredoc) {
 		return parseSingleStep(args, heredoc, true);

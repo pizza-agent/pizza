@@ -5,7 +5,11 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { MainAgentDocument, MainAgentProfile, MainJournalPage, MainMemorySummary } from "../../../packages/protocol/index.js";
 import type { MainAgentRoots } from "../session/session-facade.js";
 import { loadPetSave } from "../pet/store.js";
-import { SOUL_PLACEHOLDER_MARKER } from "./main-agent.js";
+import { parseMemoryIndex } from "./memory-index.js";
+import { buildDefaultSoulTemplate, isMainGreetingMessage, SOUL_PLACEHOLDER_MARKER } from "./main-agent.js";
+import type { InteractionRecord } from "../../../packages/protocol/interaction.js";
+import type { EventStore } from "../event-store/store.js";
+import type { UserMessageEvent } from "../event-store/events.js";
 
 const MAX_DOCUMENT_BYTES = 512 * 1024;
 const MAX_MEMORIES = 200;
@@ -71,6 +75,31 @@ export async function writeMainDocument(input: MainAgentRoots | undefined, sourc
 	writes.set(initial.path, pending);
 	try { return await pending; }
 	finally { if (writes.get(initial.path) === pending) writes.delete(initial.path); }
+}
+
+/** Match the app's introduction, never a generic card with a field called name. */
+export function isMainGreetingCard(store: EventStore, threadId: string, record: InteractionRecord): boolean {
+	const event = store.query({
+		types: ["USER_MESSAGE"], thread_id: threadId, before: record.id, reverse: true, limit: 1,
+	})[0] as UserMessageEvent | undefined;
+	return event?.payload.interaction_origin === "requested" && isMainGreetingMessage(event.payload.content);
+}
+
+/** Persist an explicit option even if the next model call fails. Free text
+ * and hand-edited identities need interpretation in the conversation. */
+export async function saveMainGreetingChoice(
+	roots: MainAgentRoots, store: EventStore, threadId: string, record: InteractionRecord,
+): Promise<void> {
+	const { answer, card } = record;
+	if (answer?.kind !== "submit" || card.fields?.length !== 1 || card.actions?.length) return;
+	const field = card.fields[0];
+	if (field.id !== "name" || field.type !== "select") return;
+	const name = field.options?.find((option) => option.id === answer.values.name)?.label.trim();
+	if (!name || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ·.'-]{0,39}$/u.test(name)) return;
+	if (!isMainGreetingCard(store, threadId, record)) return;
+	const soul = await readMainDocument(roots, "SOUL.md");
+	if (soul.content !== buildDefaultSoulTemplate()) return;
+	await writeMainDocument(roots, "SOUL.md", "# Identity\n\nName: " + name + "\n", soul.revision);
 }
 
 /** Keep source prose, without trying to infer personality or user facts. */
@@ -153,21 +182,18 @@ export async function loadMainProfile(input?: MainAgentRoots): Promise<MainAgent
 	let files: string[];
 	try { files = (await readdir(roots.memoryDir, { withFileTypes: true })).filter((entry) => !entry.isDirectory() && entry.name.endsWith(".md") && entry.name !== "_index.md").map((entry) => entry.name); }
 	catch (error) { if (!missing(error)) throw error; files = []; }
-	const indexed = new Map<string, string>();
-	for (const line of (index?.content ?? "").split(/\r?\n/)) {
-		const match = /^\s*[-*]\s+(?:\[[^\]]+\]\(([^/\\]+\.md)\)|`?([^/\\\s`]+\.md)`?)(?:\s*[—–:-]\s*|\s+)?(.*)$/.exec(line);
-		if (match) indexed.set(match[1] || match[2], match[3].trim());
-	}
+	const indexed = parseMemoryIndex(index?.content ?? "");
+	const onDisk = new Map(files.sort().map((file) => [file.normalize("NFC"), file]));
 	// user-profile.md is a first-class document like SOUL.md: it is shown in
 	// the dedicated "About you" section and injected into the prompt, so it
 	// is excluded from the generic memory list to avoid showing it twice.
-	const all = [...new Set([...files.sort(), ...indexed.keys()])].filter(
+	const all = [...new Set([...onDisk.keys(), ...indexed.keys()])].filter(
 		(file) => file !== "_index.md" && file !== "user-profile.md",
 	);
 	const memories: MainMemorySummary[] = await Promise.all(all.slice(0, MAX_MEMORIES).map(async (file) => {
-		const sourceId = `memory/${file}`;
+		const sourceId = "memory/" + (onDisk.get(file) ?? file);
 		const summary = indexed.get(file) ?? "";
-		if (!files.includes(file)) return { sourceId, title: file.replace(/\.md$/, ""), summary, status: "stale" as const };
+		if (!onDisk.has(file)) return { sourceId, title: file.replace(/\.md$/, ""), summary, status: "stale" as const };
 		try {
 			const doc = await readMainDocument(roots, sourceId);
 			return { sourceId, title: title(doc.content, file), summary: summary || preview(doc.content, 140), status: indexed.has(file) ? "indexed" as const : "unindexed" as const };

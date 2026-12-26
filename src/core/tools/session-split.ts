@@ -36,9 +36,7 @@ export function createSessionSplitToolDefinition(): ToolDefinition<typeof sessio
 			"to the new session — proceed directly with the user's requested task.",
 		promptSnippet: "Split the conversation session when the user shifts to a new topic",
 		promptGuidelines: [
-			"Prefer to _session_split promptly when the user starts a new task or a clearly different topic — err on the side of splitting when the previous context is no longer useful.",
-			"Only skip the split when the new message is a follow-up, clarification, or refinement of the SAME task in progress.",
-			"Call _session_split at most once per turn. After the split, your context is refreshed — proceed with the task.",
+			"Call _session_split promptly for new tasks or topics, at most once per turn. Continue after context refresh. Skip splits for follow-ups, clarifications and refinements.",
 		],
 		parameters: sessionSplitSchema,
 		renderShell: "self",

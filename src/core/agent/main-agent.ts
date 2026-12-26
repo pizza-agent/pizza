@@ -1,10 +1,10 @@
 /**
  * Persistent ("main") agent support.
  *
- * The main agent is a single, long-lived coding companion that lives in its own
+ * The main agent is a long-lived personal assistant that lives in its own
  * working directory (default `~/.pizza/main`). Unlike per-project workspaces it
- * has an identity ("soul") file and a long-term memory library that are injected
- * into the system prompt on every session boundary.
+ * has an identity ("soul") file and a long-term memory library that are refreshed
+ * at the start of each normal prompt and at session boundaries.
  *
  * This module owns:
  *  - first-run initialization of the main dir (SOUL.md + memory scaffold)
@@ -24,8 +24,9 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
-import { APP_NAME, getMainMemoryDir, getMainSoulPath } from "../../config.js";
+import { join } from "node:path";
+import { reconcileIndex } from "./memory-index.js";
+import { getMainMemoryDir, getMainSoulPath } from "../../config.js";
 
 export interface SoulFile {
 	path: string;
@@ -50,28 +51,14 @@ export const SOUL_PLACEHOLDER_MARKER = "[NOT YET DEFINED]";
  * on the user's behalf during conversation) fills it in to define the agent's
  * identity, values, and voice.
  */
-function buildDefaultSoulTemplate(_appName: string): string {
-	return `---
-description: Soul not yet defined — talk to your agent to define its identity.
-tags: [identity, soul, persistent-agent, memory]
----
-# Identity
+export function buildDefaultSoulTemplate(): string {
+	return `# Identity
 
 ${SOUL_PLACEHOLDER_MARKER}
-
-This soul file is a placeholder. The user has not yet defined who you are.
-When the user describes what they want (a name, a role, a tone, values they
-want you to hold, a language they want you to speak), write their choices into
-this file using the _write or _edit command. The user can also edit this file
-directly.
 
 # Language
 
 ${SOUL_PLACEHOLDER_MARKER}
-
-The language(s) you should use when talking to the user. Can be a single
-language (e.g. "中文", "English") or a preference (e.g. "match the user's
-language", "English for code, 中文 for chat").
 
 # Values
 
@@ -99,11 +86,7 @@ export function isSoulUninitialized(content: string, _appName: string): boolean 
 
 const DEFAULT_INDEX_TEMPLATE = `# Memory Index
 
-This file indexes the long-term memory library. Each entry links a memory file
-to a short summary so the agent knows what exists without loading everything.
-
-user-profile.md is a first-class document (like SOUL.md): its content is always
-in the prompt, so it needs no index entry. List topic memory files here.
+List topic files as "- filename.md — short summary". Keep user-profile.md and journal/ separate.
 `;
 
 const DEFAULT_USER_PROFILE_TEMPLATE = `# User Profile
@@ -127,7 +110,7 @@ export function initializeMainAgent(mainDir: string, memoryDir?: string): boolea
 	mkdirSync(join(resolvedMemoryDir, "journal"), { recursive: true });
 
 	if (!existsSync(soulPath)) {
-		writeFileSync(soulPath, buildDefaultSoulTemplate(APP_NAME), "utf-8");
+		writeFileSync(soulPath, buildDefaultSoulTemplate(), "utf-8");
 		setMainGreetingPending(mainDir, true);
 	}
 
@@ -234,45 +217,6 @@ function listMemoryFiles(memoryDir: string): string[] {
 	}
 }
 
-/**
- * Append consistency notes to the raw index content so the agent always sees an
- * accurate picture of the memory directory even if `_index.md` drifted.
- *
- * Only filenames that appear as the first token of a list item (`- foo.md ...`)
- * are treated as indexed entries, so prose mentions of `README.md` inside a
- * description do not produce false "stale" reports.
- */
-function reconcileIndex(indexContent: string, memoryFiles: string[]): string {
-	const listedFiles = new Set<string>();
-	// Match the first filename-like token of each bullet list item. Anchoring
-	// to the start of a line + bullet avoids matching `.md` mentions in prose.
-	for (const match of indexContent.matchAll(/^\s*[-*]\s+([A-Za-z0-9._-]+\.md)\b/gm)) {
-		listedFiles.add(basename(match[1]));
-	}
-
-	// user-profile.md is not a topic memory — its content is always injected,
-	// so an index entry is optional and its absence must not be flagged.
-	const unindexed = memoryFiles.filter(
-		(file) => file !== "user-profile.md" && !listedFiles.has(file),
-	);
-	const stale = [...listedFiles].filter(
-		(file) => file !== "_index.md" && !memoryFiles.includes(file),
-	);
-
-	let result = indexContent.trimEnd();
-	if (unindexed.length > 0 || stale.length > 0) {
-		result += "\n\n<!-- consistency check (auto-generated) -->";
-		for (const file of unindexed) {
-			result += `\n- ${file} (unindexed)`;
-		}
-		for (const file of stale) {
-			result += `\n- ${file} (stale — listed but not found on disk)`;
-		}
-	}
-
-	return result.length > 0 ? `${result}\n` : "";
-}
-
 /** Options for {@link getMainAgentGuidelines}. */
 export interface MainAgentGuidelinesOptions {
 	/** Path to the soul file, so the agent can edit it. */
@@ -281,42 +225,23 @@ export interface MainAgentGuidelinesOptions {
 	soulUninitialized?: boolean;
 }
 
-/**
- * Guidelines appended to the system prompt when running as the main agent.
- *
- * When `soulUninitialized` is true, an extra guideline is prepended instructing
- * the agent to proactively invite the user to define its identity — either by
- * editing the soul file directly or by describing what they want in
- * conversation, in which case the agent updates the file itself.
- */
-export function getMainAgentGuidelines(
-	memoryDir: string,
-	options?: MainAgentGuidelinesOptions,
-): string[] {
+/** Main-specific instructions only. CLI commands document their own mechanics. */
+export function getMainAgentGuidelines(memoryDir: string, options?: MainAgentGuidelinesOptions): string[] {
 	const guidelines: string[] = [];
-
-	if (options?.soulUninitialized && options?.soulPath) {
-		guidelines.push(
-			`Your soul file (${options.soulPath}) still contains [NOT YET DEFINED]. Offer a short, optional introduction when it fits the conversation; do not interrupt the user's task or require onboarding before helping. Your identity and the known user facts are already in this prompt (Identity and About the User sections) — ask only for information that is actually missing. If _interact is available, discover its help and use one small, skippable dynamic card with questions suited to this user. Do not use a fixed sequence, repeat answered questions, or insist on a name. Let the user answer in chat or decline. Discover _interact capabilities before suggesting account connections; offer them when relevant to the user's needs, never connect automatically. Exception: after an app-sent ${MAIN_GREETING_PREFIX.trim()} message, follow its guided introduction (one question card at a time) until it finishes or the user moves on.`,
-		);
-	}
-
 	if (options?.soulPath) {
-		guidelines.push(
-			`When the user asks you to remember a preference, save stable user facts to ${join(memoryDir, "user-profile.md")} (the About the User section in this prompt). When they ask to update your personality or change your voice/values, edit your soul file at ${options.soulPath} with the _write or _edit command. Treat the soul as your self-definition: keep it concise and meaningful. Persist explicit identity changes to the soul and user preferences to the user profile file; do not mix the two or treat unanswered cards as facts.`,
-		);
+		if (options.soulUninitialized) {
+			guidelines.push(
+				`${options.soulPath} has [NOT YET DEFINED] fields. The app may ask one optional _interact question. Respect skips, do not interrupt work or repeat onboarding.`,
+			);
+		}
+		guidelines.push(`When asked to update your personality, name or voice, save confirmed choices immediately in ${options.soulPath}. Leave unknowns unspecified.`);
 	}
-
 	guidelines.push(
-		"You are a persistent agent: your identity lives in the Identity section, stable user facts in the About the User section, and your long-term memory index is in the Long-Term Memory section of this prompt.",
-		"Before starting a new topic, review the relevant long-term memory; the index is in the prompt, read the specific memory file with the _read command when you need details.",
-		`When you learn a stable fact about the user, write it to ${join(memoryDir, "user-profile.md")} (no index entry needed — it is always in this prompt); for other topics, create a new file under ${memoryDir} and add it to _index.md.`,
-		`When you notice outdated or inaccurate information in memory, update or delete the corresponding file under ${memoryDir} and keep _index.md in sync.`,
-		`At a meaningful milestone or natural session boundary, you may append a short factual entry to ${join(memoryDir, "journal")}/YYYY-MM-DD.md using the user's local calendar date. Read existing entries first; avoid duplicates, raw logs, secrets, invented feelings, or filler just because a day passed. Keep journals separate from the topic index; promote only durable findings into topic memories.`,
-		"Memory you write during a session — including the soul and user profile — is loaded into the system prompt at the next session boundary (after _session_split), not immediately.",
-		"You can delegate a task to a sub-agent in another project directory (workspace) with the built-in `_tell` cli command. Run `_tell list` first to see which workspaces are available — each shows a name (the last path component, e.g. \"web\"), its cwd, and metadata. Then `_tell send --to <name> --message \"...\"` (or a project path) to hand off the task. The target agent runs in its own workspace (kept alive by the gateway) and only its reply enters this conversation — keep other projects' context out of this conversation by delegating instead of handling them inline. When running multiple tasks in parallel on the same Git repository, create isolated worktrees with `_worktree create <branch> --repo <repo>` first and delegate each task to its own worktree path.",
+		`As a persistent agent, keep lasting preferences confirmed by the user in ${join(memoryDir, "user-profile.md")} (About the User). Never store secrets, guesses or temporary choices. Delegation results are not user preferences.`,
+		"Reserve _context remember for explicitly requested scoped or expiring pins. Keep project details in the project workspace. Avoid duplicate records.",
+		`Read relevant topic files from ${memoryDir} on demand with _read. Merge related facts by topic under descriptive filenames. Maintain _index.md (- filename.md — summary). Keep important topics first and summaries short. Resolve conflicting facts with the user.`,
+		"Optionally log milestones once in memory/journal/YYYY-MM-DD.md (local date). Identity, profile and index refresh on the next regular prompt.",
 	);
-
 	return guidelines;
 }
 
@@ -351,30 +276,16 @@ export function setMainGreetingPending(mainDir: string, pending: boolean): void 
 	else rmSync(greetingMarkerPath(mainDir), { force: true });
 }
 
-/**
- * Build the app-sent message that asks the main agent to greet the user and
- * walk them through a short, skippable guided introduction with choice cards.
- */
+/** One optional question. Later preferences come from ordinary conversation. */
 export function buildMainGreetingPrompt(locale?: string): string {
-	const language = locale?.trim() || "the user's system language";
-	const product = APP_NAME.charAt(0).toUpperCase() + APP_NAME.slice(1);
+	const language = locale?.trim() || "the user's language";
 	return `${MAIN_GREETING_PREFIX}${JSON.stringify({ locale: locale?.trim() || undefined })}
-The app sent this message because your identity was just created from scratch — the user is meeting you for the first time, or reset you to start over. This is a fresh start: earlier messages, cards and answers in this conversation do not define who you are now and must not be reused or inspected. The user did not type this message — never quote or mention it.
-Run a short, warm guided introduction in ${language}. Ask these questions in this order, one card per turn — first who you are, then how you will work for them:
-  Q1. What should the user call you? Offer 4–5 short, friendly name suggestions.
-  Q2. What personality / tone should you have? (for example concise and efficient, warm and patient, playful, rigorous and professional)
-  Q3. What do they most want help with? (for example coding, researching and organizing information, writing, planning and reminders, automating repetitive work)
-  Q4. How do they prefer results delivered? Tailor the options to the Q3 answer.
-1. Greet the user in one or two short sentences: say hi, say you are their new personal ${product} agent and do not have a name yet, and lead into Q1. No lists, no feature tour.
-2. In the same turn, ask Q1 with \`_interact show\`: one single-select card whose title and field label are the same short question, with 4–5 concrete options and allowSkip true. Do not add an "Other" option; the app adds it (users type their own answer there).
-3. As soon as the card tool returns, end your turn immediately: no further text, no "waiting for you" filler, and no other tool calls (never run \`_interact list\`). Each answer arrives as an [interaction_response] message. Reply with one short sentence that reflects the choice — once you have a name, speak as that name — then ask the next question with a new card. Never repeat a question.
-4. If the user skips a card or types something unrelated, end the introduction and help with what they said.
-5. After Q4, save your identity to your soul file (Identity: the name, Language: ${language}, Voice/Values: the chosen personality), replacing the [NOT YET DEFINED] sections, and save the user's needs and delivery preference to the user profile. Then summarize in one or two sentences what you will remember and invite their first task.
-Do not read files, browse, or run other tools before the first card.
-Card format:
+This private app message starts a fresh introduction. Ignore previous identity answers. Greet the user briefly in ${language} as their new personal Pizza agent.
+Ask only what they would like to call you. Offer 4 short names in one skippable card. Use just the names as option labels. The app adds free text. Use no other tools or follow-up questions. End the turn immediately after showing the card.
 _interact show <<'JSON'
-{"title":"<question>","fields":[{"id":"choice","type":"select","label":"<question>","options":[{"id":"a","label":"<option>"}]}],"allowSkip":true}
-JSON`;
+{"title":"<question>","fields":[{"id":"name","type":"select","label":"<question>","options":[{"id":"a","label":"<name>"}]}],"allowSkip":true}
+JSON
+If the user chooses a name, check Identity first. If missing, save the name immediately in SOUL.md under # Identity as "Name: <name>", preserving any defined preferences. Omit empty template sections. Briefly acknowledge and help with their task. If skipped or the user moves on, just continue without saving a name.`;
 }
 
 // ── Single-instance lockfile ───────────────────────────────────────────────

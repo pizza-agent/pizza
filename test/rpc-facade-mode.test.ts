@@ -17,6 +17,7 @@ import type { LLMClient, LLMResponse } from "../src/core/runtime/llm-types.js";
 import { EventSourcedRuntime } from "../src/core/runtime/runtime.js";
 import { DefaultPackageManager } from "../src/core/skills/package-manager.js";
 import type { ResourceLoader } from "../src/core/config/resource-loader.js";
+import { createSessionFacade } from "../src/core/session/session-facade-factory.js";
 import { SessionFacade } from "../src/core/session/session-facade.js";
 import { SettingsManager } from "../src/core/config/settings-manager.js";
 import { runRpcModeWithFacade } from "../packages/rpc/rpc-mode.js";
@@ -322,6 +323,59 @@ describe("runRpcModeWithFacade", () => {
   facade.runtime.sessionManager!.createThread("Other");release();await failed;
   expect(facade.runtime.store.query({types:["USER_MESSAGE"]})).toHaveLength(0);
  });
+
+	it("delivers a late reply to its original conversation without changing the visible chat", async () => {
+		const { facade } = await createSessionFacade({
+			cwd: makeTempDir(), agentDir: makeTempDir(), storagePath: ":memory:", isMainAgent: true,
+			authStorage: AuthStorage.inMemory(), modelRegistry: RealModelRegistry.inMemory(AuthStorage.inMemory()),
+			settingsManager: SettingsManager.inMemory(),
+		});
+		openFacades.push(facade);
+		let finishReply: (() => void) | undefined;
+		const prompts: string[] = [];
+		facade.runtime.setLlmClient({ complete: async ({ systemPrompt }) => {
+			prompts.push(systemPrompt ?? "");
+			if (prompts.length === 1) await new Promise<void>((resolve) => { finishReply = resolve; });
+			return makeTextResponse("done");
+		} });
+		const manager = facade.runtime.sessionManager!;
+		const extensionSession = facade.extensionRunner!.createContext().sessionManager;
+		const a = manager.getActiveSession().getDescriptor();
+		const origin = { workspaceId: a.workspace_id, threadId: a.thread_id, sessionId: a.session_id };
+		manager.createThread("B");
+		const visible = manager.getActiveSessionId();
+		expect(extensionSession.projection?.getDescriptor().session_id).toBe(visible);
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const message = '<message from="agent:/target" inReplyTo="m_1">\nresult\n</message>';
+		const cmd = { type: "delegation_reply", message, origin, inReplyTo: "m_1" };
+		rpcIo.lineHandler!(JSON.stringify({ ...cmd, id: "late" }));
+		await vi.waitFor(() => expect(finishReply).toBeDefined());
+		expect(extensionSession.projection?.getDescriptor().session_id).toBe(a.session_id);
+		expect(prompts[0]).toContain("_tasks [--offset N]");
+		rpcIo.lineHandler!(JSON.stringify({ type: "get_state", id: "visible-state" }));
+		rpcIo.lineHandler!(JSON.stringify({ type: "get_messages", id: "visible-messages" }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines().find((item) => item.id === "visible-state")).toMatchObject({ data: { sessionId: visible } });
+			expect(parseOutputLines().find((item) => item.id === "visible-messages")).toMatchObject({ data: { messages: [] } });
+		});
+		rpcIo.lineHandler!(JSON.stringify({ type: "follow_up", id: "next", message: "给我一个表单" }));
+		finishReply!();
+		await vi.waitFor(() => expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "late", success: true })));
+		expect(manager.getActiveSessionId()).toBe(visible);
+		await vi.waitFor(() => expect(prompts).toHaveLength(2));
+		expect(manager.getActiveSession().buildContext().messages[0]).toMatchObject({ content: "给我一个表单" });
+		const original = manager.getSessionProjection(a.session_id)!.buildContext().messages;
+		expect(original[0]).toMatchObject({ content: message });
+		expect(original).toHaveLength(2);
+		const users = facade.runtime.store.query({ types: ["USER_MESSAGE"] });
+		expect(users.map((event) => event.payload)).toMatchObject([
+			{ interaction_origin: "background" }, { interaction_origin: "requested" },
+		]);
+		rpcIo.lineHandler!(JSON.stringify({ ...cmd, id: "wrong", origin: { ...origin, threadId: "other" } }));
+		await vi.waitFor(() => expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "wrong", success: false })));
+		expect(facade.runtime.store.query({ types: ["USER_MESSAGE"] })).toHaveLength(2);
+	});
 
 	it("emits command responses and typed events over JSONL", async () => {
 		const facade = createFacade();

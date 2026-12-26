@@ -5,6 +5,7 @@
 import { existsSync } from "fs";
 import { execSync } from "child_process";
 import * as os from "node:os";
+import { compactMemoryIndex, memoryExcerpt } from "../agent/memory-index.js";
 import { getShellConfig } from "../../utils/shell.js";
 import { DEFAULT_CLI_SHELL_TIMEOUT_MS } from "../tools/shell.js";
 import { type Skill } from "../skills/skills.js";
@@ -119,6 +120,8 @@ export interface PromptCliInfo {
 }
 
 export interface BuildSystemPromptOptions {
+	/** Main keeps its role even when a profile file is missing. */
+	isMainAgent?: boolean;
 	/** Custom system prompt (replaces default). */
 	customPrompt?: string;
 	/** Function tools to include in prompt. */
@@ -147,22 +150,11 @@ export interface BuildSystemPromptOptions {
 	userProfile?: { path: string; content: string };
 	/** Long-term memory entries placed after the soul, before the body (main agent only). */
 	longTermMemory?: Array<{ path: string; content: string }>;
-	/**
-	 * A mandatory-action banner placed at the very top of the prompt (before
-	 * Identity) when the main agent's soul is still a placeholder. The model
-	 * is instructed to address this before answering the user.
-	 */
+	/** Optional first-run context for an unconfigured identity. */
 	mainAgentBanner?: string;
 }
 
-/**
- * Build the identity/long-term-memory prefix injected at the top of the prompt
- * for the persistent main agent. Returns an empty string for normal workspaces.
- */
-/** Cap on the always-injected user profile — it accumulates over time and
- * must not grow the prompt unboundedly. Longer profiles stay on disk. */
-const MAX_USER_PROFILE_CHARS = 2048;
-
+/** Keep the same limits for default and custom prompts. Files stay intact. */
 function buildMainAgentPrefix(options: {
 	soulFile?: { path: string; content: string };
 	userProfile?: { path: string; content: string };
@@ -171,32 +163,32 @@ function buildMainAgentPrefix(options: {
 }): string {
 	let prefix = "";
 
-	// The banner goes ABOVE Identity so it is the very first thing the model
-	// sees — this maximizes the chance the model acts on it before answering.
 	if (options.mainAgentBanner) {
 		prefix += `${options.mainAgentBanner}\n\n---\n\n`;
 	}
 
 	if (options.soulFile) {
-		prefix += `# Identity\n\n${options.soulFile.content.trim()}\n\n`;
+		const { content, path } = options.soulFile;
+		const identity = content.trim().replace(/^# Identity\s*\n/i, "");
+		prefix += `# Identity\n\n${memoryExcerpt(identity, 300, "…(truncated — the full identity is at " + path + ")")}\n\n`;
 	}
 
 	if (options.userProfile) {
-		let content = options.userProfile.content.trim();
-		if (content.length > MAX_USER_PROFILE_CHARS) {
-			content = `${content.slice(0, MAX_USER_PROFILE_CHARS).trimEnd()}\n\n…(truncated — the full profile is at ${options.userProfile.path})`;
-		}
-		prefix += `# About the User\n\n## ${options.userProfile.path}\n\n${content}\n\n`;
+		const { content, path } = options.userProfile;
+		const profile = memoryExcerpt(content, 500, "…(truncated — the full profile is at " + path + ")");
+		prefix += `# About the User\n\n## ${path}\n\n${profile}\n\n`;
 	}
 
 	const memory = options.longTermMemory ?? [];
 	if (memory.length > 0) {
 		prefix += "# Long-Term Memory\n\n";
-		prefix +=
-			"Your long-term memory index is below. Read the referenced files on demand with the _read command.\n\n";
-		for (const { path: filePath, content } of memory) {
-			prefix += `## ${filePath}\n\n${content.trim()}\n\n`;
-		}
+		// The standard loader supplies one index. Share the same budget
+		// across all entries when an SDK loader supplies several.
+		const index = memory.map(({ path, content }) => `## ${path}\n\n${content.trim()}`).join("\n\n");
+		const view = memory.length === 1
+			? `## ${memory[0].path}\n\n${compactMemoryIndex(memory[0].content)}`
+			: memoryExcerpt(index, 500, "…(truncated — read the full memory files on demand)");
+		prefix += view + "\n\n";
 	}
 
 	return prefix;
@@ -253,10 +245,7 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 	} = options;
 	const resolvedCwd = cwd;
 	const mainAgentPrefix = buildMainAgentPrefix({ soulFile, userProfile, longTermMemory, mainAgentBanner });
-	// The persistent main assistant is the only agent with a soul file (or a
-	// first-run banner). It is NOT a workspace-bound coding agent — its prompt
-	// describes a home directory and a long-term role instead.
-	const isMainAgent = Boolean(soulFile ?? mainAgentBanner ?? userProfile);
+	const isMainAgent = options.isMainAgent ?? Boolean(soulFile ?? mainAgentBanner ?? userProfile);
 	const promptCwd = resolvedCwd.replace(/\\/g, "/");
 
 	const now = new Date();
@@ -344,6 +333,12 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 			: "Prefer relative paths; the working directory is fixed at the workspace root for every command. Avoid accessing files outside the workspace unless the user explicitly asks",
 	);
 
+	if (!isMainAgent) {
+		addGuideline(
+			"In unfamiliar projects, use directory listings and filenames to locate relevant files. Read them to verify assumptions and reuse what you learn across related tasks.",
+		);
+	}
+
 	for (const guideline of promptGuidelines ?? []) {
 		const normalized = guideline.trim();
 		if (normalized.length > 0) {
@@ -402,27 +397,26 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 						].join("\n"),
 			);
 		}
-		const underscoreExamples: Array<[string, string]> = [
-			["_read", '- cli("_read src/main.ts") - Read a file; text lines include <line>#<4-hex-hash> anchors'],
-			["_read", '- cli("_read src/main.ts 10 50") - Read lines 10-59 (offset=10, limit=50)'],
-			["_write", '- cli("_write output.txt Hello World") - Write to a file'],
-			["_edit", '- cli("_edit src/main.ts replace 12#abcd \"const value = 2\"") - Replace an anchored line'],
-			["_edit", '- cli("_edit src/main.ts insert_after 12#abcd \"const next = 3\"") - Insert after an anchored line'],
-			["_edit", '- cli("_edit src/main.ts delete 12#abcd..14#def0") - Delete an anchored range'],
-			["_edit", '- cli("_edit src/main.ts search \"const a = 1\" \"const a = 2\"") - Search-and-replace without line anchors (fallback when anchors are stale or unavailable)'],
-			["_edit", '- cli("_edit src/main.ts --edits \'[{\"op\":\"replace\",\"range\":\"12#abcd\",\"new\":\"x = f(\\\"a\\\")\"}]\'") - PREFER --edits JSON for values with quotes/spaces/newlines (kept verbatim)'],
-			["_cron", '- cli("_cron create --name \\"check\\" --schedule \\"every 1h\\" --prompt \\"Check status\\"") - Schedule a recurring prompt'],
-			["_session_split", '- cli("_session_split topic_change") - Split when the conversation topic changes'],
-			["_session_split", '- cli("_session_split --reason topic_change --name \"Fix auth\"") - Split and name the new session'],
-			["_history_tree", '- cli("_history_tree list") - Show the session history tree'],
-			["_history_tree", '- cli("_history_tree jump sess_0042") - Return to a previous session and continue there'],
+		const underscoreExamples: Array<[string, string]> = isMainAgent ? [
+			['_edit notes.md --edits \'[{"op":"replace","range":"12#abcd","new":"Revised note"}]\'', "Update using a fresh _read anchor"],
+			['_cron create --schedule "30m" --max-runs 1 --prompt "Check status"', "One authorized follow-up"],
+		] : [
+			["_read src/main.ts 10 50", "Read lines 10-59 (offset, limit)"],
+			['_edit src/main.ts insert_after 12#abcd "const next = 3"', "Insert after a fresh anchor"],
+			["_edit src/main.ts delete 12#abcd..14#def0", "Delete an anchored range"],
+			['_edit src/main.ts search "const a = 1" "const a = 2"', "Replace a unique match without anchors"],
+			[`_edit src/main.ts --edits '[{"op":"replace","range":"12#abcd","new":"x = f(\\"a\\")"}]'`, "Preserve embedded quotes with JSON"],
+			['_cron create --name "check" --schedule "every 1h" --prompt "Check status"', "Schedule a recurring prompt"],
+			['_session_split --reason topic_change --name "Fix auth"', "Split and name the session"],
 		];
-		const examples = underscoreExamples.filter(([name]) => commandNames.has(name)).map(([, line]) => line);
+		const examples = underscoreExamples
+			.filter(([command]) => commandNames.has(command.split(" ")[0]))
+			.map(([command, note]) => `- cli(${JSON.stringify(command)}) - ${note}`);
 		const examplesSection = ["## Examples"];
 		if (examples.length > 0) {
 			examplesSection.push("", "Underscore commands (single, pure, no shell operators):", ...examples);
 		}
-		if (cli.shell && !cli.shellAllow?.length) {
+		if (cli.shell && !cli.shellAllow?.length && !isMainAgent) {
 			examplesSection.push(
 				"",
 				shellIsPowerShell
@@ -430,14 +424,11 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 					: "Shell commands (full shell syntax — pipes, redirects, chaining, globs):",
 				...(shellIsPowerShell
 					? [
-							'- cli("Get-ChildItem -Recurse -Filter *.ts | Select-String -Pattern \"foo\"") - Search recursively',
-							'- cli("Get-ChildItem -Name *.py | Select-Object -First 20") - List files',
+							'- cli("Get-ChildItem -Recurse -Filter *.ts | Select-String -Pattern foo") - Search recursively',
 							'- cli("npm test 2>&1 | Select-Object -Last 20") - Run tests and show last 20 lines',
 						]
 					: [
-							'- cli("grep -rn \"foo\" . | head") - Search with a pipeline',
-							'- cli("find . -name \"*.py\" -maxdepth 2 | wc -l") - Find and count with a pipeline',
-							'- cli("ls -lah *.py") - List files with glob expansion',
+							'- cli("grep -rn foo . | head") - Search with a pipeline',
 							'- cli("npm test 2>&1 | tail -20") - Run tests and show last 20 lines',
 						]),
 			);
@@ -447,7 +438,7 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 
 	let prompt = mainAgentPrefix + [
 		isMainAgent
-			? "You are the user's long-term personal assistant. You answer questions, run commands, work with files, write code when asked, and remember things across sessions. You are not bound to a project workspace — the directory below is your home, where your notes and long-term memory live."
+			? "You are the user's long-term personal assistant. Handle personal tasks directly. Coordinate project agents, track unfinished work, and report verified results and blockers across conversations."
 			: "You are the Pizza workspace agent for this project — an expert coding assistant running inside the Pizza agent runtime. You help users by reading files, executing commands, editing code, and writing new files. When asked who you are, answer as the Pizza workspace agent of this project; the underlying language model is only your engine, not your identity.",
 		"",
 		"Available tools:",

@@ -162,12 +162,12 @@ export function createTellToolDefinition(
 			"Use `list` to discover target workspaces, then `send` with `--to` (a workspace name or path) and `--message`.",
 		promptSnippet: "_tell: send a message to another workspace's agent via the gateway and get its reply (conversational, reuses the agent)",
 		promptGuidelines: [
-			"Use `_tell` to delegate work to another workspace's agent (run `_tell list` first if unsure of targets; prefer `_tell` over reading another project inline). `_tell send` is asynchronous: it returns a delivery ack immediately and the gateway auto-relays the reply as a `<message from=\"agent:<id>\" inReplyTo=\"<messageId>\">` turn — do not resend; check `_tell status` to inspect in-flight delegations.",
-			"When you receive a `<message from=\"agent:<id>\" relay=\"auto\">` block, answer normally and the gateway relays your final response automatically; without `relay=\"auto\"`, reply via `_tell send --to <id> ...`.",
+			"Delegate other projects via _tell instead of reading them inline. Discover targets with _tell list. _tell send returns an ack, then the reply arrives automatically. Check _tell status instead of resending.",
+			"Summarize inReplyTo results in this conversation. Never split or reply back to the sender. For new requests with relay=\"auto\", answer normally. Only send a manual reply to unrelayed agent requests.",
 		],
 		parameters: tellSchema,
 		renderShell: "self",
-		async execute(_toolCallId, params, signal, _onUpdate, _ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			if (params.action === "list") {
 				// Lazy-import to avoid a circular dependency at module load time.
 				const { listKnownWorkspaces } = await import("../event-store/workspace.js");
@@ -209,7 +209,13 @@ export function createTellToolDefinition(
 				}
 			}
 
-			// action === "send"
+			// Capture before any await: gateway startup can outlive the visible session.
+			const descriptor = ctx?.sessionManager?.projection?.getDescriptor();
+			const origin = descriptor && {
+				workspaceId: descriptor.workspace_id,
+				threadId: descriptor.thread_id,
+				sessionId: descriptor.session_id,
+			};
 			if (!params.message) {
 				throw new Error(
 					"_tell send requires a `message`. Also provide `to` (a workspace name from `_tell list` or a project path).",
@@ -239,10 +245,10 @@ export function createTellToolDefinition(
 				}
 
 				const from: MessageSource = { kind: "agent", id: mainDir ?? "(unknown)" };
-				const delivery = await client.tell(params.to, params.message, from);
+				const delivery = await client.tell(params.to, params.message, from, origin);
 				if (delivery.messageId) {
 					return textResult(
-						`Delivered to ${params.to}. messageId=${delivery.messageId}. ` +
+						`Accepted for delivery to ${params.to}. messageId=${delivery.messageId}. ` +
 							`The gateway will relay the target agent's reply back to you automatically as an incoming <message from="agent:${params.to}"> turn — do not resend; end your turn or continue other work and watch for it.`,
 					);
 				}

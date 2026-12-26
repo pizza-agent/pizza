@@ -306,8 +306,16 @@ export interface ModelTestResult {
 // RPC Commands (stdin)
 // ============================================================================
 
+/** Captured before dispatch so replies do not follow the visible chat. */
+export interface DelegationOrigin {
+	workspaceId: string;
+	threadId: string;
+	sessionId: string;
+}
+
 export type RpcCommand =
 	// Prompting
+	| { id?: string; type: "delegation_reply"; message: string; origin: DelegationOrigin; inReplyTo: string }
 	| { id?: string; type: "prompt"; message: string; images?: unknown[]; files?: unknown[]; streamingBehavior?: "steer" | "followUp" }
 	| { id?: string; type: "steer"; message: string; images?: unknown[]; files?: unknown[] }
 	| { id?: string; type: "follow_up"; message: string; images?: unknown[]; files?: unknown[] }
@@ -795,6 +803,7 @@ export interface RpcTokenUsage {
 
 export type RpcResponse =
 	// Prompting (async - events follow)
+	| { id?: string; type: "response"; command: "delegation_reply"; success: true }
 	| { id?: string; type: "response"; command: "prompt"; success: true }
 	| { id?: string; type: "response"; command: "steer"; success: true }
 	| { id?: string; type: "response"; command: "follow_up"; success: true }
