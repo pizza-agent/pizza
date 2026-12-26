@@ -19,6 +19,7 @@ import {
 	gitStatus,
 	listDir,
 	readFileContent,
+	readFilePreview,
 	searchFiles,
 } from "../src/core/remote/workspace-fs.js";
 
@@ -75,6 +76,36 @@ describe("remote workspace filesystem", () => {
 	it("reads only files inside the workspace", async () => {
 		await expect(readFileContent("src/app.ts")).resolves.toContain("value = 2");
 		await expect(readFileContent("../outside.txt")).rejects.toThrow();
+	});
+
+	it("returns rich preview payloads for text, images, SVG, and binary files", async () => {
+		const textPreview = await readFilePreview("src/app.ts");
+		expect(textPreview.kind).toBe("text");
+		expect(textPreview.text).toContain("value = 2");
+
+		const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+		await writeFile(join(repoDir, "logo.png"), pngBytes);
+		const pngPreview = await readFilePreview("logo.png");
+		expect(pngPreview.kind).toBe("image");
+		expect(pngPreview.mimeType).toBe("image/png");
+		expect(pngPreview.dataUrl).toBe(`data:image/png;base64,${pngBytes.toString("base64")}`);
+
+		const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>';
+		await writeFile(join(repoDir, "icon.svg"), svgText, "utf8");
+		const svgPreview = await readFilePreview("icon.svg");
+		expect(svgPreview.kind).toBe("image");
+		expect(svgPreview.mimeType).toBe("image/svg+xml");
+		expect(svgPreview.text).toBe(svgText);
+		expect(svgPreview.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+
+		await writeFile(join(repoDir, "blob.bin"), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+		const binPreview = await readFilePreview("blob.bin");
+		expect(binPreview.kind).toBe("binary");
+		expect(binPreview.text).toBeUndefined();
+
+		await rm(join(repoDir, "logo.png"));
+		await rm(join(repoDir, "icon.svg"));
+		await rm(join(repoDir, "blob.bin"));
 	});
 
 	it("searches relative paths and skips ignored directories", async () => {

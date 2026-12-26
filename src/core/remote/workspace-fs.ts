@@ -14,6 +14,9 @@ import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
 const MAX_READ_BYTES = 2 * 1024 * 1024;
+const MAX_IMAGE_PREVIEW_BYTES = 10 * 1024 * 1024;
+const MAX_AUDIO_PREVIEW_BYTES = 15 * 1024 * 1024;
+const MAX_VIDEO_PREVIEW_BYTES = 20 * 1024 * 1024;
 const MAX_SEARCH_LIMIT = 5_000;
 const GIT_MAX_BUFFER = 20 * 1024 * 1024;
 
@@ -83,12 +86,21 @@ export interface RemoteGitLogEntry {
 export type RemoteFsMethod =
 	| "list_dir"
 	| "read_file"
+	| "read_file_preview"
 	| "search_files"
 	| "git_status"
 	| "git_diff"
 	| "git_branches"
 	| "git_log"
 	| "git_show";
+
+export interface RemoteFilePreviewResult {
+	kind: "text" | "image" | "audio" | "video" | "binary" | "too_large";
+	mimeType: string;
+	size: number;
+	text?: string;
+	dataUrl?: string;
+}
 
 export interface RemoteFsRequest {
 	id?: string;
@@ -170,6 +182,93 @@ export async function readFileContent(filePath: string): Promise<string> {
 		throw new Error(`File is too large (${fileStats.size} bytes, max ${MAX_READ_BYTES} bytes)`);
 	}
 	return await readFile(fullPath, "utf8");
+}
+
+function guessPreviewMime(filePath: string): string {
+	const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
+	switch (ext) {
+		case "jpg":
+		case "jpeg": return "image/jpeg";
+		case "png": return "image/png";
+		case "gif": return "image/gif";
+		case "webp": return "image/webp";
+		case "bmp": return "image/bmp";
+		case "ico": return "image/x-icon";
+		case "avif": return "image/avif";
+		case "svg": return "image/svg+xml";
+		case "mp3": return "audio/mpeg";
+		case "wav": return "audio/wav";
+		case "ogg":
+		case "oga": return "audio/ogg";
+		case "m4a": return "audio/mp4";
+		case "aac": return "audio/aac";
+		case "flac": return "audio/flac";
+		case "opus": return "audio/opus";
+		case "mp4":
+		case "m4v": return "video/mp4";
+		case "webm": return "video/webm";
+		case "mov": return "video/quicktime";
+		case "ogv": return "video/ogg";
+		case "pdf": return "application/pdf";
+		case "md":
+		case "markdown":
+		case "mdx": return "text/markdown";
+		case "json":
+		case "jsonc": return "application/json";
+		case "csv": return "text/csv";
+		case "tsv": return "text/tab-separated-values";
+		case "zip": return "application/zip";
+		default: return "application/octet-stream";
+	}
+}
+
+export async function readFilePreview(filePath: string): Promise<RemoteFilePreviewResult> {
+	const fullPath = await resolveExistingWorkspacePath(filePath);
+	const fileStats = await stat(fullPath);
+	if (fileStats.isDirectory()) {
+		throw new Error(`Path is a directory: ${fullPath}`);
+	}
+	const size = fileStats.size;
+	const mime = guessPreviewMime(fullPath);
+
+	if (mime === "image/svg+xml") {
+		if (size > MAX_READ_BYTES) return { kind: "too_large", mimeType: mime, size };
+		const buf = await readFile(fullPath);
+		return {
+			kind: "image",
+			mimeType: mime,
+			size,
+			text: buf.toString("utf8"),
+			dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+		};
+	}
+	if (mime.startsWith("image/")) {
+		if (size > MAX_IMAGE_PREVIEW_BYTES) return { kind: "too_large", mimeType: mime, size };
+		const buf = await readFile(fullPath);
+		return { kind: "image", mimeType: mime, size, dataUrl: `data:${mime};base64,${buf.toString("base64")}` };
+	}
+	if (mime.startsWith("audio/")) {
+		if (size > MAX_AUDIO_PREVIEW_BYTES) return { kind: "too_large", mimeType: mime, size };
+		const buf = await readFile(fullPath);
+		return { kind: "audio", mimeType: mime, size, dataUrl: `data:${mime};base64,${buf.toString("base64")}` };
+	}
+	if (mime.startsWith("video/")) {
+		if (size > MAX_VIDEO_PREVIEW_BYTES) return { kind: "too_large", mimeType: mime, size };
+		const buf = await readFile(fullPath);
+		return { kind: "video", mimeType: mime, size, dataUrl: `data:${mime};base64,${buf.toString("base64")}` };
+	}
+	if (size > MAX_READ_BYTES) return { kind: "too_large", mimeType: mime, size };
+	const buf = await readFile(fullPath);
+	const sampleLen = Math.min(buf.length, 8192);
+	if (buf.subarray(0, sampleLen).includes(0)) {
+		return { kind: "binary", mimeType: mime, size };
+	}
+	return {
+		kind: "text",
+		mimeType: mime === "application/octet-stream" ? "text/plain" : mime,
+		size,
+		text: buf.toString("utf8"),
+	};
 }
 
 export async function searchFiles(query?: string, limit?: number): Promise<RemoteFileSearchEntry[]> {
@@ -498,6 +597,13 @@ export async function handleRemoteFsRequest(request: RemoteFsRequest): Promise<u
 				throw new Error("filePath is required");
 			}
 			return await readFileContent(filePath);
+		}
+		case "read_file_preview": {
+			const filePath = typeof params.filePath === "string" ? params.filePath : "";
+			if (!filePath) {
+				throw new Error("filePath is required");
+			}
+			return await readFilePreview(filePath);
 		}
 		case "search_files":
 			return await searchFiles(

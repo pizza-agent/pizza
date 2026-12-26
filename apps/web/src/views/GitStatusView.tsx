@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
 	GitBranch,
@@ -23,6 +24,10 @@ import {
 	Cloud,
 	Search,
 	CornerDownLeft,
+	AtSign,
+	Maximize2,
+	Minimize2,
+	Sparkles,
 } from "lucide-react";
 import {
 	gitStatus,
@@ -32,6 +37,7 @@ import {
 	gitBranches,
 	gitWorktreeList,
 	openInEditor,
+	subscribeEvents,
 	type GitStatusSummary,
 	type GitStatusEntry,
 	type GitDiffMode,
@@ -40,14 +46,20 @@ import {
 	type GitWorktreeItem,
 } from "@/lib/transport";
 import { requestWorkspaceSelect } from "@/lib/workspace-select";
-import { samePath } from "@/lib/utils";
-import { EmptyState, ErrorBanner, Spinner, IconButton } from "@/components/ui";
+import { isRemoteWorkspaceKey, samePath } from "@/lib/utils";
+import { Button, EmptyState, ErrorBanner, Spinner, IconButton } from "@/components/ui";
 import { DiffViewer } from "@/components/DiffViewer";
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { usePersistedState } from "@/lib/usePersistedState";
 import { cn } from "@/lib/utils";
 import { Z } from "@/lib/z-index";
 import { prefillComposer } from "@/lib/composer-prefill";
+import { resolveWorkspaceExecutionPath } from "@/lib/workspace-paths";
+import {
+	clearWorkspaceFileDragData,
+	referenceWorkspaceFileInChat,
+	setWorkspaceFileDragData,
+} from "@/lib/workspace-file-drag";
 
 /** Bounds for the draggable status-list / diff split, in px. */
 const DIFF_MIN = 140;
@@ -92,8 +104,88 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 	const [diffHeight, setDiffHeight] = usePersistedState<number>("git-diff-height", 340);
 	const [wrap, setWrap] = usePersistedState<boolean>("git-diff-wrap", false);
 	const [collapsed, setCollapsed] = useState<Set<string>>(new Set(["commits"]));
+	const [filterQuery, setFilterQuery] = useState("");
+	const [diffExpanded, setDiffExpanded] = useState(false);
+	const [refreshing, setRefreshing] = useState(false);
+	const [copiedDiff, setCopiedDiff] = useState(false);
+	const [copiedHash, setCopiedHash] = useState(false);
+	const filterInputRef = useRef<HTMLInputElement>(null);
+	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const hashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const cwd = workspace ?? "";
+	const remoteWorkspace = isRemoteWorkspaceKey(cwd);
+
+	useEffect(() => () => {
+		if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+		if (hashTimerRef.current) clearTimeout(hashTimerRef.current);
+	}, []);
+
+	useEffect(() => {
+		if (!diffExpanded) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				setDiffExpanded(false);
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [diffExpanded]);
+
+	const absolutePath = useCallback(
+		(relPath: string) => {
+			const executionPath = resolveWorkspaceExecutionPath(cwd);
+			return executionPath ? `${executionPath.replace(/\/$/, "")}/${relPath}` : relPath;
+		},
+		[cwd],
+	);
+
+	const referenceFileInChat = useCallback(
+		(relPath: string) => {
+			const name = relPath.split("/").pop() ?? relPath;
+			referenceWorkspaceFileInChat({
+				workspace: cwd,
+				relativePath: relPath,
+				absolutePath: absolutePath(relPath),
+				name,
+				size: 0,
+				isDir: false,
+			});
+		},
+		[cwd, absolutePath],
+	);
+
+	const startFileDrag = useCallback(
+		(e: React.DragEvent, relPath: string) => {
+			const name = relPath.split("/").pop() ?? relPath;
+			setWorkspaceFileDragData(e.dataTransfer, {
+				workspace: cwd,
+				relativePath: relPath,
+				absolutePath: absolutePath(relPath),
+				name,
+				size: 0,
+				isDir: false,
+			});
+		},
+		[cwd, absolutePath],
+	);
+
+	const copyDiffText = useCallback(() => {
+		void navigator.clipboard?.writeText(diff).then(() => {
+			setCopiedDiff(true);
+			if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+			copyTimerRef.current = setTimeout(() => setCopiedDiff(false), 1500);
+		}).catch(() => {});
+	}, [diff]);
+
+	const copyCommitHash = useCallback((hash: string) => {
+		void navigator.clipboard?.writeText(hash).then(() => {
+			setCopiedHash(true);
+			if (hashTimerRef.current) clearTimeout(hashTimerRef.current);
+			hashTimerRef.current = setTimeout(() => setCopiedHash(false), 1500);
+		}).catch(() => {});
+	}, []);
 
 	const clampDiff = useCallback((next: number) => {
 		const max = Math.min(DIFF_MAX, Math.max(DIFF_MIN, window.innerHeight - 200));
@@ -148,7 +240,31 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 		setWorktrees([]);
 		setSelection(null);
 		setDiff("");
+		setDiffExpanded(false);
+		setFilterQuery("");
 		void load();
+	}, [cwd, load]);
+
+	// Keep status fresh when the agent edits files or completes a turn.
+	useEffect(() => {
+		if (!cwd) return;
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const unlistenP = subscribeEvents((event) => {
+			const typed = event as { type?: string; _cwd?: string };
+			if (typed._cwd && !samePath(typed._cwd, cwd)) return;
+			if (typed.type === "FILE_MUTATION_APPLIED" || typed.type === "AGENT_TURN_COMPLETED") {
+				if (timer) clearTimeout(timer);
+				timer = setTimeout(() => {
+					if (!cancelled) void load();
+				}, 600);
+			}
+		});
+		return () => {
+			cancelled = true;
+			if (timer) clearTimeout(timer);
+			unlistenP.then((fn) => fn()).catch(() => {});
+		};
 	}, [cwd, load]);
 
 	const openDiff = useCallback(
@@ -191,11 +307,18 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 
 	// Re-fetch the open diff after a refresh so it never shows stale content.
 	const refresh = useCallback(async () => {
-		await load();
-		if (!selection) return;
-		if (selection.kind === "file") await openDiff(selection.path, selection.mode);
-		else await openCommit(selection.hash, selection.short, selection.subject);
+		setRefreshing(true);
+		try {
+			await load();
+			if (!selection) return;
+			if (selection.kind === "file") await openDiff(selection.path, selection.mode);
+			else await openCommit(selection.hash, selection.short, selection.subject);
+		} finally {
+			setRefreshing(false);
+		}
 	}, [load, selection, openDiff, openCommit]);
+
+	const normalizedFilter = filterQuery.trim().toLowerCase();
 
 	// Group into staged / unstaged / untracked. An entry can appear in both the
 	// staged and unstaged groups (e.g. "MM" — staged edit plus further edits).
@@ -204,6 +327,9 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 		const unstaged: GitStatusEntry[] = [];
 		const untracked: GitStatusEntry[] = [];
 		for (const e of summary?.entries ?? []) {
+			if (normalizedFilter && !e.path.toLowerCase().includes(normalizedFilter)) {
+				continue;
+			}
 			if (e.xy === "??") {
 				untracked.push(e);
 				continue;
@@ -217,7 +343,18 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 			{ key: "unstaged", label: t("git.unstaged"), mode: "worktree" as GitDiffMode, entries: unstaged },
 			{ key: "untracked", label: t("git.untracked"), mode: "untracked" as GitDiffMode, entries: untracked },
 		].filter((g) => g.entries.length > 0);
-	}, [summary, t]);
+	}, [summary, t, normalizedFilter]);
+
+	const filteredCommits = useMemo(() => {
+		if (!normalizedFilter) return commits;
+		return commits.filter(
+			(c) =>
+				c.subject.toLowerCase().includes(normalizedFilter) ||
+				c.short.toLowerCase().includes(normalizedFilter) ||
+				c.author.toLowerCase().includes(normalizedFilter) ||
+				c.refs.toLowerCase().includes(normalizedFilter),
+		);
+	}, [commits, normalizedFilter]);
 
 	// Repo-wide totals for the header stat badge.
 	const totals = useMemo(() => {
@@ -352,18 +489,80 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 							<Plus className="h-3.5 w-3.5" />
 						</IconButton>
 					)}
-					<IconButton onClick={() => void refresh()} title={t("git.refresh")}>
-						<RefreshCw className="h-3.5 w-3.5" />
+					<IconButton onClick={() => void refresh()} disabled={refreshing} title={t("git.refresh")}>
+						<RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
 					</IconButton>
 				</div>
+			</div>
+
+			{/* Filter bar + quick AI review/commit helpers */}
+			<div className="flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5">
+				<div className="relative flex-1">
+					<Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+					<input
+						ref={filterInputRef}
+						value={filterQuery}
+						onChange={(e) => setFilterQuery(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Escape" && filterQuery) {
+								e.preventDefault();
+								setFilterQuery("");
+							}
+						}}
+						placeholder={t("git.filterPlaceholder")}
+						className="h-6 w-full rounded-md border border-border bg-bg pl-6 pr-5 font-mono text-[11px] text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+					/>
+					{filterQuery && (
+						<button
+							type="button"
+							onClick={() => {
+								setFilterQuery("");
+								filterInputRef.current?.focus();
+							}}
+							aria-label={t("git.clearFilter")}
+							className="absolute right-1 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted hover:bg-surface-2 hover:text-fg"
+						>
+							<X className="h-3 w-3" />
+						</button>
+					)}
+				</div>
+				{!clean && summary && summary.entries.length > 0 && (
+					<div className="flex shrink-0 items-center gap-1">
+						<button
+							type="button"
+							onClick={() => prefillComposer(cwd, t("git.askReviewPrompt"))}
+							title={t("git.askReviewTitle")}
+							className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-surface-2/60 px-2 text-[11px] font-medium text-fg transition-colors hover:border-accent/40 hover:text-accent"
+						>
+							<Sparkles className="h-3 w-3 text-accent" />
+							<span>{t("git.askReview")}</span>
+						</button>
+						<button
+							type="button"
+							onClick={() => prefillComposer(cwd, t("git.askCommitPrompt"))}
+							title={t("git.askCommitTitle")}
+							className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-surface-2/60 px-2 text-[11px] font-medium text-fg transition-colors hover:border-accent/40 hover:text-accent"
+						>
+							<GitCommitHorizontal className="h-3 w-3 text-muted" />
+							<span>{t("git.askCommit")}</span>
+						</button>
+					</div>
+				)}
 			</div>
 
 			{/* HEAD commit */}
 			{summary?.head && (
 				<div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface-2/40 px-3 py-1.5 font-mono text-[10px] text-muted">
 					<GitCommitHorizontal className="h-3 w-3 shrink-0" />
-					<span className="shrink-0 text-fg">{summary.head}</span>
-					<span className="min-w-0 truncate" title={summary.head_subject}>{summary.head_subject}</span>
+					<button
+						type="button"
+						onClick={() => copyCommitHash(summary.head)}
+						className="shrink-0 rounded px-1 py-px text-fg transition-colors hover:bg-surface-2 hover:text-accent"
+						title={copiedHash ? t("common.copied") : t("git.copyHash")}
+					>
+						{copiedHash ? "✓" : summary.head}
+					</button>
+					<span className="min-w-0 flex-1 truncate" title={summary.head_subject}>{summary.head_subject}</span>
 				</div>
 			)}
 
@@ -379,6 +578,17 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 							<div className="p-4">
 								<EmptyState title={t("git.cleanTitle")} description={t("git.cleanDescription")} />
 							</div>
+						) : groups.length === 0 && filteredCommits.length === 0 && normalizedFilter ? (
+							<div className="p-4">
+								<EmptyState
+									title={t("git.noFilterMatch")}
+									action={
+										<Button tone="neutral" size="sm" onClick={() => setFilterQuery("")}>
+											{t("git.clearFilter")}
+										</Button>
+									}
+								/>
+							</div>
 						) : (
 							groups.map((group) => (
 								<StatusGroup
@@ -386,11 +596,14 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 									label={group.label}
 									count={group.entries.length}
 									entries={group.entries}
-									collapsed={collapsed.has(group.key)}
+									collapsed={collapsed.has(group.key) && !normalizedFilter}
 									onToggle={() => toggleGroup(group.key)}
 									selection={selection?.kind === "file" ? selection : null}
 									mode={group.mode}
 									onSelect={(path) => void openDiff(path, group.mode)}
+									onReferenceInChat={referenceFileInChat}
+									onOpenInEditor={!remoteWorkspace ? (path) => void openInEditor(cwd, path).catch(() => {}) : undefined}
+									onDragStart={startFileDrag}
 								/>
 							))
 						)}
@@ -477,10 +690,10 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 						    COMMIT_LIMIT entries; for anything deeper, ask the agent. */}
 						{commitsError ? (
 							<div className="px-2 pt-2"><ErrorBanner message={commitsError} /></div>
-						) : commits.length > 0 ? (
+						) : filteredCommits.length > 0 ? (
 							<CommitsGroup
-								commits={commits}
-								collapsed={collapsed.has("commits")}
+								commits={filteredCommits}
+								collapsed={collapsed.has("commits") && !normalizedFilter}
 								onToggle={() => toggleGroup("commits")}
 								selection={selection?.kind === "commit" ? selection : null}
 								onSelect={(c) => void openCommit(c.hash, c.short, c.subject)}
@@ -490,21 +703,14 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 				)}
 			</div>
 
-			{/* Diff pane — draggable split against the list above. */}
-			{selection && (
-				<>
-					<ResizeHandle
-						orientation="horizontal"
-						invert
-						getSize={() => diffHeight}
-						onResize={clampDiff}
-						className="border-t border-border"
-					/>
-					<div className="flex shrink-0 flex-col" style={{ height: diffHeight }}>
-						<div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface-2/40 px-2 py-1.5">
+			{/* Diff pane — docked bottom split by default, one-click expand to wide lightbox modal. */}
+			{selection && (() => {
+				const diffSurface = (
+					<div className="flex h-full min-h-0 flex-col bg-surface">
+						<div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface-2/40 px-2.5 py-1.5">
 							{selection.kind === "file" ? (
 								<>
-									<span className="min-w-0 truncate font-mono text-[11px] text-fg" title={selection.path}>
+									<span className="min-w-0 truncate font-mono text-[11px] font-medium text-fg" title={selection.path}>
 										{selection.path.split("/").pop()}
 									</span>
 									<span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted">
@@ -514,31 +720,57 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 										{t(`git.mode.${selection.mode}`)}
 									</span>
 									<IconButton
-										onClick={() => openInEditor(cwd, selection.path).catch((e) => console.error("openInEditor failed:", e))}
-										title={t("files.openInEditor")}
+										onClick={() => referenceFileInChat(selection.path)}
+										title={t("git.referenceInChat")}
 									>
-										<ExternalLink className="h-3.5 w-3.5" />
+										<AtSign className="h-3.5 w-3.5" />
 									</IconButton>
+									{!remoteWorkspace && (
+										<IconButton
+											onClick={() => openInEditor(cwd, selection.path).catch((e) => console.error("openInEditor failed:", e))}
+											title={t("files.openInEditor")}
+										>
+											<ExternalLink className="h-3.5 w-3.5" />
+										</IconButton>
+									)}
 								</>
 							) : (
 								<>
 									<GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-accent" />
-									<span className="shrink-0 font-mono text-[11px] text-accent">{selection.short}</span>
+									<button
+										type="button"
+										onClick={() => copyCommitHash(selection.hash)}
+										title={copiedHash ? t("common.copied") : t("git.copyHash")}
+										className="shrink-0 rounded px-1 py-px font-mono text-[11px] text-accent hover:bg-surface-2"
+									>
+										{copiedHash ? "✓" : selection.short}
+									</button>
 									<span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted" title={selection.subject}>
 										{selection.subject}
 									</span>
-									<span className="shrink-0 rounded-md bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-muted">
-										{t("git.commit")}
-									</span>
+									<button
+										type="button"
+										onClick={() => prefillComposer(cwd, t("git.askExplainCommitPrompt", { short: selection.short, subject: selection.subject }))}
+										className="inline-flex shrink-0 items-center gap-1 rounded-md bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:text-accent"
+									>
+										<Sparkles className="h-2.5 w-2.5" />
+										<span>{t("git.askExplainCommit")}</span>
+									</button>
 								</>
 							)}
 							<IconButton onClick={() => setWrap((v) => !v)} title={t("files.toggleWrap")} active={wrap}>
 								<WrapText className="h-3.5 w-3.5" />
 							</IconButton>
-							<IconButton onClick={() => navigator.clipboard?.writeText(diff)} title={t("common.copy")}>
-								<Copy className="h-3.5 w-3.5" />
+							<IconButton onClick={copyDiffText} title={copiedDiff ? t("common.copied") : t("common.copy")}>
+								{copiedDiff ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
 							</IconButton>
-							<IconButton onClick={() => { setSelection(null); setDiff(""); setDiffError(""); }} title={t("git.closeDiff")}>
+							<IconButton
+								onClick={() => setDiffExpanded((v) => !v)}
+								title={diffExpanded ? t("files.dockPreview") : t("git.expandDiff")}
+							>
+								{diffExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+							</IconButton>
+							<IconButton onClick={() => { setSelection(null); setDiff(""); setDiffError(""); setDiffExpanded(false); }} title={t("git.closeDiff")}>
 								<X className="h-3.5 w-3.5" />
 							</IconButton>
 						</div>
@@ -554,8 +786,40 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 							)}
 						</div>
 					</div>
-				</>
-			)}
+				);
+
+				if (diffExpanded) {
+					return createPortal(
+						<div
+							className={cn("fixed inset-0 flex items-center justify-center bg-black/55 p-6 backdrop-blur-[2px]", Z.modal)}
+							onClick={() => setDiffExpanded(false)}
+						>
+							<div
+								className="flex h-[84vh] w-[86vw] max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
+								onClick={(e) => e.stopPropagation()}
+							>
+								{diffSurface}
+							</div>
+						</div>,
+						document.body,
+					);
+				}
+
+				return (
+					<>
+						<ResizeHandle
+							orientation="horizontal"
+							invert
+							getSize={() => diffHeight}
+							onResize={clampDiff}
+							className="border-t border-border"
+						/>
+						<div className="flex shrink-0 flex-col" style={{ height: diffHeight }}>
+							{diffSurface}
+						</div>
+					</>
+				);
+			})()}
 		</div>
 	);
 }
@@ -580,6 +844,9 @@ function StatusGroup({
 	selection,
 	mode,
 	onSelect,
+	onReferenceInChat,
+	onOpenInEditor,
+	onDragStart,
 }: {
 	label: string;
 	count: number;
@@ -589,6 +856,9 @@ function StatusGroup({
 	selection: { path: string; mode: GitDiffMode } | null;
 	mode: GitDiffMode;
 	onSelect: (path: string) => void;
+	onReferenceInChat: (path: string) => void;
+	onOpenInEditor?: (path: string) => void;
+	onDragStart: (e: React.DragEvent, path: string) => void;
 }) {
 	return (
 		<div>
@@ -609,6 +879,9 @@ function StatusGroup({
 							entry={e}
 							selected={selection?.path === e.path && selection.mode === mode}
 							onSelect={() => onSelect(e.path)}
+							onReferenceInChat={() => onReferenceInChat(e.path)}
+							onOpenInEditor={onOpenInEditor ? () => onOpenInEditor(e.path) : undefined}
+							onDragStart={(ev) => onDragStart(ev, e.path)}
 						/>
 					))}
 				</ul>
@@ -621,30 +894,68 @@ function StatusRow({
 	entry,
 	selected,
 	onSelect,
+	onReferenceInChat,
+	onOpenInEditor,
+	onDragStart,
 }: {
 	entry: GitStatusEntry;
 	selected: boolean;
 	onSelect: () => void;
+	onReferenceInChat: () => void;
+	onOpenInEditor?: () => void;
+	onDragStart: (e: React.DragEvent) => void;
 }) {
+	const { t } = useTranslation();
 	const { Icon, color, code } = describeStatus(entry.xy);
 	const dir = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
 	const name = entry.path.split("/").pop() ?? entry.path;
 	return (
 		<li
+			draggable
+			onDragStart={onDragStart}
+			onDragEnd={clearWorkspaceFileDragData}
 			onClick={onSelect}
 			className={cn(
-				"flex cursor-pointer items-center gap-1.5 px-2 py-1 font-mono text-xs transition-colors hover:bg-surface-2",
+				"group flex cursor-pointer items-center gap-1.5 px-2 py-1 font-mono text-xs transition-colors hover:bg-surface-2",
 				selected && "bg-accent/10",
 			)}
-			title={entry.orig_path ? `${entry.orig_path} → ${entry.path}` : entry.path}
+			title={entry.orig_path ? `${entry.orig_path} → ${entry.path}` : `${entry.path}\n${t("files.dragHint")}`}
 		>
 			<Icon className={cn("h-3.5 w-3.5 shrink-0", color)} />
 			{/* Filename gets priority; the directory is de-emphasised and is the
 			    first thing to be truncated in a narrow dock (full path in title). */}
 			<span className="shrink-0 text-fg">{name}</span>
 			<span className="min-w-0 flex-1 truncate text-[10px] text-muted">{dir}</span>
-			<DiffStatBadge added={entry.additions ?? 0} removed={entry.deletions ?? 0} />
-			<span className={cn("w-4 shrink-0 text-right text-[10px]", color)}>{code}</span>
+			<div className="flex shrink-0 items-center gap-1 group-hover:hidden">
+				<DiffStatBadge added={entry.additions ?? 0} removed={entry.deletions ?? 0} />
+				<span className={cn("w-4 shrink-0 text-right text-[10px]", color)}>{code}</span>
+			</div>
+			<div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+				<button
+					type="button"
+					onClick={(e) => {
+						e.stopPropagation();
+						onReferenceInChat();
+					}}
+					title={t("git.referenceInChat")}
+					className="flex h-5 w-5 items-center justify-center rounded text-muted transition-colors hover:bg-surface hover:text-accent"
+				>
+					<AtSign className="h-3 w-3" />
+				</button>
+				{onOpenInEditor && (
+					<button
+						type="button"
+						onClick={(e) => {
+							e.stopPropagation();
+							onOpenInEditor();
+						}}
+						title={t("files.openInEditor")}
+						className="flex h-5 w-5 items-center justify-center rounded text-muted transition-colors hover:bg-surface hover:text-fg"
+					>
+						<ExternalLink className="h-3 w-3" />
+					</button>
+				)}
+			</div>
 		</li>
 	);
 }

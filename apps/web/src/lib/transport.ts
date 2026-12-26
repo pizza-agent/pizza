@@ -1431,6 +1431,32 @@ export async function readFileContent(cwd: string, filePath: string): Promise<st
 	return core.invoke<string>("read_file", { cwd, filePath });
 }
 
+export interface FilePreviewData {
+	kind: "text" | "image" | "audio" | "video" | "binary" | "too_large";
+	mimeType: string;
+	size: number;
+	text?: string;
+	dataUrl?: string;
+}
+
+export async function readFilePreview(cwd: string, filePath: string): Promise<FilePreviewData> {
+	if (!isTauri()) {
+		return { kind: "text", mimeType: "text/plain", size: 0, text: "" };
+	}
+	const core = await import("@tauri-apps/api/core");
+	try {
+		return await core.invoke<FilePreviewData>("read_file_preview", { cwd, filePath });
+	} catch (err) {
+		// Graceful fallback when talking to an older remote server without read_file_preview.
+		const msg = err instanceof Error ? err.message : String(err);
+		if (msg.includes("Unknown remote filesystem method")) {
+			const text = await readFileContent(cwd, filePath);
+			return { kind: "text", mimeType: "text/plain", size: text.length, text };
+		}
+		throw err;
+	}
+}
+
 export async function openInEditor(cwd: string, filePath: string): Promise<void> {
 	if (!isTauri()) return;
 	const core = await import("@tauri-apps/api/core");

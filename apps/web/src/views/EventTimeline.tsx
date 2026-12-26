@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Search, RefreshCw, Play } from "lucide-react";
+import { ArrowDownToLine, Check, Copy, Pause, Play, RefreshCw, Search, X } from "lucide-react";
 import { getEvents, rewindToEvent, subscribeEvents } from "@/lib/transport";
 import type { RpcForensicEvent } from "@/lib/types";
-import { EmptyState, ErrorBanner, Spinner } from "@/components/ui";
+import { Button, EmptyState, ErrorBanner, IconButton, Spinner } from "@/components/ui";
+import { ResizeHandle } from "@/components/ResizeHandle";
+import { usePersistedState } from "@/lib/usePersistedState";
 import { cn, samePath } from "@/lib/utils";
 
 type Category = "user" | "agent" | "tools" | "reactor" | "session" | "compaction" | "runtime";
@@ -13,6 +15,9 @@ interface CategoryStyle {
 	dot: string;
 	text: string;
 }
+
+const DETAIL_MIN = 120;
+const DETAIL_MAX = 560;
 
 const REACTOR_TYPES = new Set([
 	"AGENT_TURN_REQUESTED",
@@ -96,22 +101,38 @@ function formatClock(ts: number): string {
 
 /**
  * Event Timeline & Replay — DevTools-style raw event stream for the active
- * workspace with reactor-control events surfaced. Click a row to set the
- * cursor; replay forks a new session from that event.
+ * workspace with reactor-control events surfaced. Click a row to inspect its
+ * payload and optionally fork/replay from that point.
  */
 export default function EventTimeline({ workspace }: { workspace?: string | null }) {
 	const { t } = useTranslation();
 	const [events, setEvents] = useState<RpcForensicEvent[]>([]);
 	const [loading, setLoading] = useState(true);
+	const [refreshing, setRefreshing] = useState(false);
 	const [error, setError] = useState("");
 	const [query, setQuery] = useState("");
 	const [cats, setCats] = useState<Set<Category>>(new Set());
 	const [errorsOnly, setErrorsOnly] = useState(false);
 	const [filesOnly, setFilesOnly] = useState(false);
 	const [cursor, setCursor] = useState<string | null>(null);
+	const [followLatest, setFollowLatest] = useState(true);
+	const [copiedPayload, setCopiedPayload] = useState(false);
+	const [detailHeight, setDetailHeight] = usePersistedState<number>("timeline-detail-height", 210);
 	const bottomRef = useRef<HTMLDivElement>(null);
+	const searchInputRef = useRef<HTMLInputElement>(null);
+	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-	const load = useCallback(async () => {
+	useEffect(() => () => {
+		if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+	}, []);
+
+	const clampDetail = useCallback((next: number) => {
+		const max = Math.min(DETAIL_MAX, Math.max(DETAIL_MIN, window.innerHeight - 240));
+		setDetailHeight(Math.min(max, Math.max(DETAIL_MIN, next)));
+	}, [setDetailHeight]);
+
+	const load = useCallback(async (opts?: { manual?: boolean }) => {
+		if (opts?.manual) setRefreshing(true);
 		try {
 			setError("");
 			setEvents(await getEvents({ limit: 2000, sessionScoped: true }));
@@ -119,6 +140,7 @@ export default function EventTimeline({ workspace }: { workspace?: string | null
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setLoading(false);
+			setRefreshing(false);
 		}
 	}, []);
 
@@ -156,6 +178,11 @@ export default function EventTimeline({ workspace }: { workspace?: string | null
 		runtime: { label: t("timeline.catRuntime"), dot: "bg-muted", text: "text-muted" },
 	}), [t]);
 
+	const errorCount = useMemo(() => events.filter(isError).length, [events]);
+	const fileCount = useMemo(() => events.filter(isFileChange).length, [events]);
+
+	const hasActiveFilters = query.trim().length > 0 || cats.size > 0 || errorsOnly || filesOnly;
+
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		return events.filter((e) => {
@@ -167,11 +194,24 @@ export default function EventTimeline({ workspace }: { workspace?: string | null
 		});
 	}, [events, cats, errorsOnly, filesOnly, query]);
 
+	// Auto-scroll to latest event when followLatest is active and no event is locked open.
+	useEffect(() => {
+		if (!followLatest || cursor) return;
+		bottomRef.current?.scrollIntoView({ block: "end" });
+	}, [filtered.length, followLatest, cursor]);
+
 	const toggleCat = (c: Category) => setCats((prev) => {
 		const next = new Set(prev);
 		if (next.has(c)) next.delete(c); else next.add(c);
 		return next;
 	});
+
+	const clearAllFilters = () => {
+		setQuery("");
+		setCats(new Set());
+		setErrorsOnly(false);
+		setFilesOnly(false);
+	};
 
 	const cursorEvent = events.find((e) => e.event_id === cursor);
 	const onReplay = useCallback(async () => {
@@ -180,34 +220,82 @@ export default function EventTimeline({ workspace }: { workspace?: string | null
 		catch (e) { setError(e instanceof Error ? e.message : String(e)); }
 	}, [cursor]);
 
+	const copyPayload = useCallback(() => {
+		if (!cursorEvent) return;
+		const json = JSON.stringify(cursorEvent.payload, null, 2);
+		void navigator.clipboard?.writeText(json).then(() => {
+			setCopiedPayload(true);
+			if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+			copyTimerRef.current = setTimeout(() => setCopiedPayload(false), 1500);
+		}).catch(() => {});
+	}, [cursorEvent]);
+
 	const filterChips: Category[] = ["user", "agent", "tools", "reactor", "session", "compaction"];
 
 	return (
 		<div className="flex h-full flex-col">
 			{/* Toolbar */}
-			<div className="shrink-0 space-y-2 border-b border-border px-3 py-2">
-				<div className="flex items-center gap-2">
+			<div className="shrink-0 space-y-2 border-b border-border px-2.5 py-2">
+				<div className="flex items-center gap-1">
 					<div className="relative flex-1">
 						<Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
 						<input
+							ref={searchInputRef}
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}
+							onKeyDown={(e) => {
+								if (e.key === "Escape" && query) {
+									e.preventDefault();
+									setQuery("");
+								}
+							}}
 							placeholder={t("timeline.search")}
-							className="w-full rounded-md border border-border bg-bg py-1 pl-7 pr-2 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+							className="h-7 w-full rounded-md border border-border bg-bg pl-7 pr-6 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
 						/>
+						{query && (
+							<button
+								type="button"
+								onClick={() => {
+									setQuery("");
+									searchInputRef.current?.focus();
+								}}
+								aria-label={t("timeline.clearSearch")}
+								title={t("timeline.clearSearch")}
+								className="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted hover:bg-surface-2 hover:text-fg"
+							>
+								<X className="h-3 w-3" />
+							</button>
+						)}
 					</div>
-					<button
-						onClick={() => void load()}
-						className="flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+					<IconButton
+						onClick={() => {
+							setFollowLatest((v) => {
+								const next = !v;
+								if (next) {
+									setCursor(null);
+									requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+								}
+								return next;
+							});
+						}}
+						active={followLatest}
+						title={followLatest ? t("timeline.pauseFollow") : t("timeline.followLatest")}
+					>
+						{followLatest ? <ArrowDownToLine className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+					</IconButton>
+					<IconButton
+						onClick={() => void load({ manual: true })}
+						disabled={refreshing}
 						title={t("history.refresh")}
 					>
-						<RefreshCw className="h-3.5 w-3.5" />
-					</button>
+						<RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
+					</IconButton>
 				</div>
 				<div className="flex flex-wrap items-center gap-1">
 					{filterChips.map((c) => (
 						<button
 							key={c}
+							type="button"
 							onClick={() => toggleCat(c)}
 							className={cn(
 								"flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors",
@@ -221,23 +309,38 @@ export default function EventTimeline({ workspace }: { workspace?: string | null
 						</button>
 					))}
 					<button
+						type="button"
 						onClick={() => setErrorsOnly((v) => !v)}
 						className={cn(
-							"rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors",
-							errorsOnly ? "border-danger bg-danger/10 text-danger" : "border-border text-muted hover:text-fg",
+							"inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors",
+							errorsOnly
+								? "border-danger bg-danger/10 text-danger"
+								: errorCount > 0
+									? "border-danger/40 text-danger/90 hover:border-danger"
+									: "border-border text-muted hover:text-fg",
 						)}
 					>
-						{t("timeline.errorsOnly")}
+						<span>{t("timeline.errorsOnly")}</span>
+						{errorCount > 0 && <span className="tabular-nums opacity-80">{errorCount}</span>}
 					</button>
 					<button
+						type="button"
 						onClick={() => setFilesOnly((v) => !v)}
 						className={cn(
-							"rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors",
+							"inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors",
 							filesOnly ? "border-accent bg-accent/10 text-accent" : "border-border text-muted hover:text-fg",
 						)}
 					>
-						{t("timeline.filesOnly")}
+						<span>{t("timeline.filesOnly")}</span>
+						{fileCount > 0 && <span className="tabular-nums opacity-70">{fileCount}</span>}
 					</button>
+					{events.length > 0 && (
+						<span className="ml-auto font-mono text-[10px] tabular-nums text-muted/80">
+							{hasActiveFilters
+								? t("timeline.eventCount", { shown: filtered.length, total: events.length })
+								: t("timeline.totalCount", { count: events.length })}
+						</span>
+					)}
 				</div>
 			</div>
 
@@ -249,27 +352,50 @@ export default function EventTimeline({ workspace }: { workspace?: string | null
 					<div className="flex h-full items-center justify-center"><Spinner /></div>
 				) : filtered.length === 0 ? (
 					<div className="p-4">
-						<EmptyState title={t("timeline.emptyTitle")} description={t("timeline.emptyDescription")} />
+						<EmptyState
+							title={hasActiveFilters ? t("timeline.noMatchTitle") : t("timeline.emptyTitle")}
+							description={hasActiveFilters ? t("timeline.noMatchDescription") : t("timeline.emptyDescription")}
+							action={
+								hasActiveFilters ? (
+									<Button tone="neutral" size="sm" onClick={clearAllFilters}>
+										{t("timeline.clearAllFilters")}
+									</Button>
+								) : undefined
+							}
+						/>
 					</div>
 				) : (
-					<ul className="font-mono text-[11px]">
+					<ul className="divide-y divide-border/30 font-mono text-[11px]">
 						{filtered.map((e) => {
 							const cat = categoryOf(e.type);
 							const style = catStyles[cat];
 							const err = isError(e);
+							const summary = summarize(e);
+							const selected = cursor === e.event_id;
 							return (
 								<li key={e.event_id}>
 									<button
-										onClick={() => setCursor(e.event_id)}
+										type="button"
+										onClick={() => setCursor(selected ? null : e.event_id)}
 										className={cn(
-											"flex w-full items-start gap-2 border-l-2 px-3 py-1 text-left transition-colors hover:bg-surface-2",
-											cursor === e.event_id ? "border-accent bg-accent/10" : "border-transparent",
+											"flex w-full flex-col gap-0.5 border-l-2 px-2.5 py-1.5 text-left transition-colors hover:bg-surface-2/80",
+											selected ? "border-accent bg-accent/10" : err ? "border-danger/60 bg-danger/5" : "border-transparent",
 										)}
 									>
-										<span className="w-20 shrink-0 tabular-nums text-muted">{formatClock(e.timestamp)}</span>
-										<span className={cn("mt-1 h-1.5 w-1.5 shrink-0 rounded-full", err ? "bg-danger" : style.dot)} />
-										<span className={cn("w-52 shrink-0 truncate", err ? "text-danger" : style.text)}>{e.type}</span>
-										<span className="min-w-0 flex-1 truncate text-muted">{summarize(e)}</span>
+										<div className="flex min-w-0 items-center gap-1.5">
+											<span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", err ? "bg-danger" : style.dot)} />
+											<span className={cn("min-w-0 flex-1 truncate font-medium", err ? "text-danger" : style.text)}>
+												{e.type}
+											</span>
+											<span className="shrink-0 text-[10px] tabular-nums text-muted/80" title={new Date(e.timestamp).toLocaleString()}>
+												{formatClock(e.timestamp)}
+											</span>
+										</div>
+										{summary && (
+											<div className="truncate pl-3 text-[10px] text-muted">
+												{summary}
+											</div>
+										)}
 									</button>
 								</li>
 							);
@@ -279,27 +405,47 @@ export default function EventTimeline({ workspace }: { workspace?: string | null
 				)}
 			</div>
 
-			{/* Cursor detail */}
+			{/* Resizable cursor detail drawer */}
 			{cursorEvent && (
-				<div className="max-h-56 shrink-0 overflow-y-auto border-t border-border bg-surface-2 p-3">
-					<div className="mb-2 flex items-center justify-between">
-						<div className="font-mono text-[11px] text-fg">
-							<span className={catStyles[categoryOf(cursorEvent.type)].text}>{cursorEvent.type}</span>
-							<span className="ml-2 text-muted">{cursorEvent.event_id}</span>
+				<>
+					<ResizeHandle
+						orientation="horizontal"
+						invert
+						getSize={() => detailHeight}
+						onResize={clampDetail}
+						className="border-t border-border"
+					/>
+					<div className="flex shrink-0 flex-col bg-surface-2/70" style={{ height: detailHeight }}>
+						<div className="flex shrink-0 items-center gap-1.5 border-b border-border/70 px-2.5 py-1.5">
+							<span className={cn("truncate font-mono text-[11px] font-medium", catStyles[categoryOf(cursorEvent.type)].text)}>
+								{cursorEvent.type}
+							</span>
+							<span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted" title={cursorEvent.event_id}>
+								{cursorEvent.event_id}
+							</span>
+							<button
+								type="button"
+								onClick={() => void onReplay()}
+								className="inline-flex shrink-0 items-center gap-1 rounded-md border border-accent/60 bg-accent/10 px-2 py-0.5 font-mono text-[10px] text-accent transition-colors hover:bg-accent/20"
+								title={t("timeline.replayHint")}
+							>
+								<Play className="h-2.5 w-2.5" />
+								{t("timeline.replayFromHere")}
+							</button>
+							<IconButton onClick={copyPayload} title={copiedPayload ? t("common.copied") : t("timeline.copyPayload")}>
+								{copiedPayload ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+							</IconButton>
+							<IconButton onClick={() => setCursor(null)} title={t("timeline.closeDetail")}>
+								<X className="h-3.5 w-3.5" />
+							</IconButton>
 						</div>
-						<button
-							onClick={() => void onReplay()}
-							className="flex items-center gap-1 rounded-md border border-accent px-2 py-1 font-mono text-[10px] text-accent transition-colors hover:bg-accent/10"
-							title={t("timeline.replayHint")}
-						>
-							<Play className="h-3 w-3" />
-							{t("timeline.replayFromHere")}
-						</button>
+						<div className="min-h-0 flex-1 overflow-auto bg-bg/70 p-2.5">
+							<pre className="select-text whitespace-pre-wrap break-all font-mono text-[10px] leading-relaxed text-fg/85">
+								{JSON.stringify(cursorEvent.payload, null, 2)}
+							</pre>
+						</div>
 					</div>
-					<pre className="whitespace-pre-wrap break-all font-mono text-[10px] text-muted">
-						{JSON.stringify(cursorEvent.payload, null, 2)}
-					</pre>
-				</div>
+				</>
 			)}
 		</div>
 	);

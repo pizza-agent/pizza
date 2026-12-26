@@ -5,14 +5,18 @@ import {
 	Check,
 	ChevronDown,
 	ChevronRight,
+	ChevronsDownUp,
+	ChevronsUpDown,
 	Clock,
 	Copy,
 	CornerUpRight,
 	Eye,
 	GitBranch,
 	GitFork,
+	LocateFixed,
 	LogIn,
 	MessageSquare,
+	MessageSquarePlus,
 	MoreHorizontal,
 	Pencil,
 	RefreshCw,
@@ -26,6 +30,7 @@ import {
 	historyTreeJump,
 	historyTreeSwitch,
 	historyTreeRename,
+	newSession,
 	subscribeEvents,
 } from "@/lib/transport";
 import type { RpcHistorySessionView, RpcHistoryTreeNode } from "@/lib/types";
@@ -169,6 +174,19 @@ function formatRelative(ts: number, t: TFunction): string {
 	const days = Math.floor(hours / 24);
 	if (days < 7) return t("history.timeDays", { count: days });
 	return formatTime(ts);
+}
+
+type TimeBucket = "today" | "yesterday" | "thisWeek" | "earlier";
+
+function timeBucketFor(ts: number): TimeBucket {
+	const now = new Date();
+	const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+	const startOfYesterday = startOfToday - 86_400_000;
+	const startOfWeek = startOfToday - 6 * 86_400_000;
+	if (ts >= startOfToday) return "today";
+	if (ts >= startOfYesterday) return "yesterday";
+	if (ts >= startOfWeek) return "thisWeek";
+	return "earlier";
 }
 
 function matchesFilter(node: RpcHistoryTreeNode, filter: StatusFilter): boolean {
@@ -686,6 +704,55 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 
 	const openCount = useMemo(() => nodes.filter((n) => !n.closed).length, [nodes]);
 	const forkedCount = useMemo(() => nodes.filter((n) => n.child_count > 0 || n.depth > 0).length, [nodes]);
+	const collapsibleIds = useMemo(() => {
+		const ids = new Set<string>();
+		const byId = new Set(nodes.map((n) => n.session_id));
+		for (const n of nodes) {
+			if (n.parent_session_id && byId.has(n.parent_session_id)) {
+				ids.add(n.parent_session_id);
+			}
+		}
+		return ids;
+	}, [nodes]);
+	const allCollapsed = collapsibleIds.size > 0 && Array.from(collapsibleIds).every((id) => collapsedIds.has(id));
+
+	const [creatingSession, setCreatingSession] = useState(false);
+	const handleNewSession = useCallback(async () => {
+		if (creatingSession) return;
+		setCreatingSession(true);
+		try {
+			const createdId = await newSession();
+			if (createdId) {
+				setFocusedId(createdId);
+				await load({ preserveScroll: false });
+			}
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setCreatingSession(false);
+		}
+	}, [creatingSession, load]);
+
+	const locateActive = useCallback(() => {
+		if (!activeNode) return;
+		setFocusedId(activeNode.session_id);
+		const rowEl = listRef.current?.querySelector<HTMLElement>(`[data-session-row="${activeNode.session_id}"]`);
+		rowEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+	}, [activeNode]);
+
+	const toggleCollapseAll = useCallback(() => {
+		if (allCollapsed) {
+			const next = new Set<string>();
+			setCollapsedIds(next);
+			saveCollapsedIds(workspace, next);
+		} else {
+			// Keep ancestors of the active session expanded so the active node stays visible.
+			const ancestorSet = new Set(ancestorChain.slice(0, -1).map((n) => n.session_id));
+			const next = new Set(Array.from(collapsibleIds).filter((id) => !ancestorSet.has(id)));
+			setCollapsedIds(next);
+			saveCollapsedIds(workspace, next);
+		}
+	}, [allCollapsed, ancestorChain, collapsibleIds, workspace]);
 
 	const clearAllFilters = useCallback(() => {
 		setQuery("");
@@ -757,6 +824,38 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 							</button>
 						)}
 					</div>
+					<button
+						type="button"
+						disabled={creatingSession}
+						onClick={() => void handleNewSession()}
+						className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-accent disabled:opacity-50"
+						title={t("history.newSession")}
+						aria-label={t("history.newSession")}
+					>
+						<MessageSquarePlus className="h-3.5 w-3.5" />
+					</button>
+					{activeNode && (
+						<button
+							type="button"
+							onClick={locateActive}
+							className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+							title={t("history.locateActive")}
+							aria-label={t("history.locateActive")}
+						>
+							<LocateFixed className="h-3.5 w-3.5" />
+						</button>
+					)}
+					{viewMode === "tree" && collapsibleIds.size > 0 && !hasActiveFilters && (
+						<button
+							type="button"
+							onClick={toggleCollapseAll}
+							className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+							title={allCollapsed ? t("history.expandAll") : t("history.collapseAll")}
+							aria-label={allCollapsed ? t("history.expandAll") : t("history.collapseAll")}
+						>
+							{allCollapsed ? <ChevronsUpDown className="h-3.5 w-3.5" /> : <ChevronsDownUp className="h-3.5 w-3.5" />}
+						</button>
+					)}
 					<button
 						type="button"
 						disabled={refreshing}
@@ -852,30 +951,48 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 					</div>
 				) : (
 					<ul>
-						{displayRows.map((row) => (
-							<TreeRow
-								key={row.node.session_id}
-								row={row}
-								viewMode={viewMode}
-								selected={focusedId === row.node.session_id && !row.node.is_active}
-								isRenaming={renamingId === row.node.session_id}
-								renameDraft={renameDraft}
-								renameInputRef={renameInputRef}
-								copied={copiedId === row.node.session_id}
-								previewing={previewSessionId === row.node.session_id}
-								onRenameDraftChange={setRenameDraft}
-								onCommitRename={() => void commitRename(row.node)}
-								onCancelRename={() => {
-									renameCancelledRef.current = true;
-									setRenamingId(null);
-								}}
-								onToggleCollapse={() => toggleCollapse(row.node.session_id)}
-								onSelect={() => void switchToNode(row.node, "history tree row click")}
-								onPreview={() => void togglePreview(row.node)}
-								onFork={() => void onFork(row.node)}
-								onOpenMenu={(x, y) => setMenu({ node: row.node, x, y })}
-							/>
-						))}
+						{displayRows.map((row, idx) => {
+							const bucket = viewMode === "recent" ? timeBucketFor(nodeActivity(row.node)) : null;
+							const prevBucket = viewMode === "recent" && idx > 0 ? timeBucketFor(nodeActivity(displayRows[idx - 1].node)) : null;
+							const showBucketHeader = bucket !== null && bucket !== prevBucket;
+							const bucketLabel = bucket === "today"
+								? t("history.groupToday")
+								: bucket === "yesterday"
+									? t("history.groupYesterday")
+									: bucket === "thisWeek"
+										? t("history.groupThisWeek")
+										: t("history.groupEarlier");
+							return (
+								<div key={row.node.session_id}>
+									{showBucketHeader && (
+										<li role="presentation" className="sticky top-0 z-10 bg-surface/95 px-3 py-1 text-[10px] font-medium text-muted backdrop-blur-xs">
+											{bucketLabel}
+										</li>
+									)}
+									<TreeRow
+										row={row}
+										viewMode={viewMode}
+										selected={focusedId === row.node.session_id && !row.node.is_active}
+										isRenaming={renamingId === row.node.session_id}
+										renameDraft={renameDraft}
+										renameInputRef={renameInputRef}
+										copied={copiedId === row.node.session_id}
+										previewing={previewSessionId === row.node.session_id}
+										onRenameDraftChange={setRenameDraft}
+										onCommitRename={() => void commitRename(row.node)}
+										onCancelRename={() => {
+											renameCancelledRef.current = true;
+											setRenamingId(null);
+										}}
+										onToggleCollapse={() => toggleCollapse(row.node.session_id)}
+										onSelect={() => void switchToNode(row.node, "history tree row click")}
+										onPreview={() => void togglePreview(row.node)}
+										onFork={() => void onFork(row.node)}
+										onOpenMenu={(x, y) => setMenu({ node: row.node, x, y })}
+									/>
+								</div>
+							);
+						})}
 					</ul>
 				)}
 			</div>
@@ -896,6 +1013,15 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 							)}
 						</div>
 						<div className="flex shrink-0 items-center gap-1">
+							<button
+								type="button"
+								onClick={() => void onFork(previewNode)}
+								title={t("history.forkFromHere")}
+								className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+							>
+								<GitFork className="h-3 w-3" />
+								<span>{t("history.previewFork")}</span>
+							</button>
 							{!previewNode.is_active && (
 								<button
 									type="button"

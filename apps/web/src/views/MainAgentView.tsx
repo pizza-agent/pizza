@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ArrowRight, Check, ChevronRight, Copy, FileText, PenLine, RefreshCw, Search, UserRound, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, Brain, Check, ChevronRight, Copy, FileText, MessageSquare, PenLine, RefreshCw, Search, UserRound, X } from "lucide-react";
 import { MainDocumentEditor } from "@/components/MainDocumentEditor";
 import { MainAgentDelegations } from "@/components/MainAgentDelegations";
 import { Markdown } from "@/components/Markdown";
@@ -185,7 +185,19 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 					<div className="mb-4 space-y-1.5">
 						<div className="flex items-start justify-between gap-2">
 							<h3 className="min-w-0 break-words text-sm font-semibold text-fg">{documentHeading}</h3>
-							{document && editingId !== sourceId && <button className={cn(action, "shrink-0")} onClick={() => setEditingId(sourceId)}><PenLine className="h-3 w-3" />{t("mainAgent.edit")}</button>}
+							<div className="flex shrink-0 items-center gap-2">
+								{document && editingId !== sourceId && (
+									<button
+										type="button"
+										className={action}
+										onClick={() => prefillComposer(workspace, t("mainAgent.discussDocumentPrompt", { title: documentHeading, path: sourceId }))}
+									>
+										<MessageSquare className="h-3 w-3" />
+										{t("mainAgent.discussInChat")}
+									</button>
+								)}
+								{document && editingId !== sourceId && <button className={cn(action, "shrink-0")} onClick={() => setEditingId(sourceId)}><PenLine className="h-3 w-3" />{t("mainAgent.edit")}</button>}
+							</div>
 						</div>
 						<div className="flex items-center gap-1.5 text-[10px] text-muted">
 							<span className="min-w-0 truncate font-mono" title={sourceId}>{sourceId}</span>
@@ -210,7 +222,42 @@ export default function MainAgentView({ workspace, data, running, connected }: {
 					<h3 className="mb-3 text-sm font-semibold">{t("mainAgent.journal")}</h3>{journal.entries.length ? renderJournal(journal.entries, true) : empty(t("mainAgent.noJournal"), t("mainAgent.journalPrompt"))}
 					{journalError && <p role="alert" className="my-2 text-xs text-danger">{journalError}</p>}{journal.nextBefore && <button className={cn(action, "mt-4")} disabled={journalLoading} onClick={() => { void moreJournal(); }}>{t(journalLoading ? "mainAgent.loading" : "mainAgent.loadMore")}</button>}
 				</div> : <>
-					<section className="flex items-center gap-3 pb-5 pt-1">{avatar}<div className="min-w-0"><h3 className="truncate text-lg font-semibold">{name}</h3><p className="mt-1 flex items-center gap-1.5 text-[10px] text-muted"><span className={cn("h-1.5 w-1.5 rounded-full", statusDotClass)} />{t(!connected ? "mainAgent.disconnected" : running ? "mainAgent.working" : "mainAgent.idle")}<span className="text-border">·</span>{t("layout.agentSubtitle")}</p></div></section>
+					<section className="pb-4 pt-1">
+						<div className="flex items-center gap-3">
+							{avatar}
+							<div className="min-w-0">
+								<h3 className="truncate text-lg font-semibold">{name}</h3>
+								<p className="mt-1 flex items-center gap-1.5 text-[10px] text-muted">
+									<span className={cn("h-1.5 w-1.5 rounded-full", statusDotClass)} />
+									{t(!connected ? "mainAgent.disconnected" : running ? "mainAgent.working" : "mainAgent.idle")}
+									<span className="text-border">·</span>
+									{t("layout.agentSubtitle")}
+								</p>
+							</div>
+						</div>
+						<div className="mt-3.5 grid grid-cols-2 gap-2">
+							<button
+								type="button"
+								onClick={() => { setPage("memories"); if (scroll.current) scroll.current.scrollTop = 0; }}
+								className="flex items-center gap-2 rounded-lg border border-border/70 bg-surface-2/40 px-3 py-2 text-left transition-colors hover:border-accent/40 hover:bg-surface-2"
+							>
+								<Brain className="h-3.5 w-3.5 shrink-0 text-accent" />
+								<span className="min-w-0 truncate text-[11px] font-medium text-fg">
+									{t("mainAgent.memoriesCount", { count: profile.memories.length })}
+								</span>
+							</button>
+							<button
+								type="button"
+								onClick={() => { setPage("journal"); if (scroll.current) scroll.current.scrollTop = 0; }}
+								className="flex items-center gap-2 rounded-lg border border-border/70 bg-surface-2/40 px-3 py-2 text-left transition-colors hover:border-accent/40 hover:bg-surface-2"
+							>
+								<BookOpen className="h-3.5 w-3.5 shrink-0 text-accent" />
+								<span className="min-w-0 truncate text-[11px] font-medium text-fg">
+									{t("mainAgent.journalCount", { count: journal.entries.length })}
+								</span>
+							</button>
+						</div>
+					</section>
 					<MainAgentDelegations />
 					<section className="border-t border-border py-5">
 						{sectionTitle(t("mainAgent.identity"), undefined, profile.soul.sourceId)}
