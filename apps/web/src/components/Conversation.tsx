@@ -1,12 +1,20 @@
-import { interactionResponseId } from "@/lib/interaction-presentation";
 import { InteractionCard } from "./InteractionCard";
 import { interactionResponseDisplay, type InteractionRecord, type InteractionAnswer } from "@/lib/interactions";
-import { memo, useState, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
-import { highlightText } from "@/lib/highlight";
+import { highlightText, textMatches } from "@/lib/highlight";
 import { loadHljs } from "@/lib/hljs";
-import { INTERNAL_MESSAGE_KINDS, parseTellCommand, splitVoiceSegments, workspaceNameFrom, type AgentMessageInfo } from "@/lib/agent-messages";
+import { INTERNAL_MESSAGE_KINDS, splitVoiceSegments, workspaceNameFrom, type AgentMessageInfo } from "@/lib/agent-messages";
+import {
+	buildConversationBlocks,
+	describeToolCall,
+	summarizeActivityGroup,
+	type ActivityEntry,
+	type ActivityGroupSummary,
+	type ToolCallPresentation,
+	type ToolCategory,
+} from "@/lib/conversation-groups";
 import { VoiceClipChip } from "./VoiceClip";
 import { CHANNEL_TYPES } from "@/lib/channels";
 import { Markdown } from "./Markdown";
@@ -30,6 +38,16 @@ import {
 	Waypoints,
 	ArrowUpRight,
 	ArrowDown,
+	FileText,
+	FilePen,
+	FilePlus,
+	Search,
+	Sparkles,
+	Clock,
+	GitBranch,
+	Monitor,
+	Globe,
+	Wrench,
 } from "lucide-react";
 
 export interface TimelineItem {
@@ -113,13 +131,20 @@ function formatMessageTime(ts?: number): string {
 	}
 }
 
-const COLLAPSE_LINES = 5;
+const COLLAPSE_LINES = 6;
 
 /** Rendering caps for tool output/args: protect the DOM from huge payloads
  * (base64 images, minified JSON) that can arrive as a single enormous line. */
 const MAX_PREVIEW_LINE_CHARS = 240;
 const MAX_PREVIEW_TOTAL_CHARS = 1500;
 const MAX_EXPANDED_LINE_CHARS = 4000;
+
+/** Only surface per-step duration inline when slow enough to be meaningful. */
+const INLINE_DURATION_THRESHOLD_MS = 1000;
+/** Only surface group total duration inline when non-trivial. */
+const GROUP_DURATION_THRESHOLD_MS = 500;
+/** Recent entries shown in a running group's live window before hiding older ones. */
+const LIVE_WINDOW_SIZE = 2;
 
 /** Clamp text for display: cap the number of lines in the collapsed preview
  * and the length of every line in either state. Returns the text to render
@@ -148,10 +173,28 @@ function clampForDisplay(text: string, expanded: boolean): { shown: string; clam
 	return { shown: out.join("\n"), clamped };
 }
 
+/** Extract the last N non-empty lines for a compact live streaming preview. */
+function tailPreviewLines(text: string, maxLines = 3): string {
+	const lines = text
+		.split("\n")
+		.map((l) => l.trimEnd())
+		.filter((l) => l.length > 0);
+	const tail = lines.slice(-maxLines).map((l) => (l.length > 160 ? `${l.slice(0, 160)}…` : l));
+	return tail.join("\n");
+}
+
+function firstNonEmptyLine(text?: string): string {
+	if (!text) return "";
+	for (const line of text.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed) return trimmed;
+	}
+	return "";
+}
+
 function useCopy(): [boolean, (text: string) => void] {
 	const [copied, setCopied] = useState(false);
 	const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	// Clear the pending reset on unmount so we never set state on a dead component.
 	useEffect(() => {
 		return () => {
 			if (timerRef.current) clearTimeout(timerRef.current);
@@ -218,53 +261,87 @@ function CollapsibleCode({ text, isError, highlight, highlightActive }: { text: 
 	);
 }
 
-/** Collapsible reasoning/thinking block, collapsed by default. */
-function Thinking({ text, streaming, highlight, highlightActive }: { text: string; streaming?: boolean; highlight?: string; highlightActive?: boolean }) {
+/** Collapsible reasoning/thinking block, collapsed by default (auto-expands on active search hit). */
+function Thinking({
+	text,
+	streaming,
+	highlight,
+	highlightActive,
+	compact,
+}: {
+	text: string;
+	streaming?: boolean;
+	highlight?: string;
+	highlightActive?: boolean;
+	/** Compact timeline row styling when rendered inside an ActivityGroup. */
+	compact?: boolean;
+}) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
+	const searchHit = Boolean(highlightActive && highlight && textMatches(text, highlight));
+	useEffect(() => {
+		if (searchHit) setOpen(true);
+	}, [searchHit]);
+	const preview = firstNonEmptyLine(text);
+
+	if (compact) {
+		return (
+			<div>
+				<button
+					type="button"
+					onClick={() => setOpen((o) => !o)}
+					className="group/think flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[13px] text-muted transition-colors hover:bg-surface/80 hover:text-fg"
+				>
+					<Brain className={cn("h-3.5 w-3.5 shrink-0 text-muted/80", streaming && "animate-pulse text-accent")} strokeWidth={1.75} />
+					<span className="shrink-0 text-xs font-medium text-muted">
+						{streaming ? t("conversation.thinking") : t("conversation.thoughtProcess")}
+					</span>
+					{preview && !open && (
+						<span className="min-w-0 flex-1 truncate text-xs italic text-muted/60">
+							{highlight ? highlightText(preview, highlight, highlightActive) : preview}
+						</span>
+					)}
+					<ChevronRight
+						className={cn(
+							"ml-auto h-3 w-3 shrink-0 text-muted/40 transition-transform group-hover/think:text-muted",
+							open && "rotate-90 text-muted",
+						)}
+					/>
+				</button>
+				{open && (
+					<div className="mb-1.5 ml-5 mt-1 border-l-2 border-border/70 pl-3 text-xs italic leading-relaxed text-muted">
+						<div className="select-text whitespace-pre-wrap break-words">
+							{highlight ? highlightText(text, highlight, highlightActive) : text}
+						</div>
+					</div>
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div className="mb-2">
 			<button
 				type="button"
 				onClick={() => setOpen((o) => !o)}
-				className="flex items-center gap-1.5 text-[13px] text-muted transition-colors hover:text-fg"
+				className="group/think flex max-w-full items-center gap-1.5 rounded-md py-0.5 text-[13px] text-muted transition-colors hover:text-fg"
 			>
-				<Brain className={cn("h-3.5 w-3.5", streaming && "animate-pulse")} />
-				<span>{streaming ? t("conversation.thinking") : t("conversation.thoughtProcess")}</span>
-				<ChevronRight className={cn("h-3 w-3 transition-transform", open && "rotate-90")} />
+				<Brain className={cn("h-3.5 w-3.5 shrink-0", streaming && "animate-pulse text-accent")} strokeWidth={1.75} />
+				<span className="shrink-0">{streaming ? t("conversation.thinking") : t("conversation.thoughtProcess")}</span>
+				{preview && !open && (
+					<span className="min-w-0 truncate text-xs italic text-muted/60">
+						· {highlight ? highlightText(preview, highlight, highlightActive) : preview}
+					</span>
+				)}
+				<ChevronRight className={cn("h-3 w-3 shrink-0 text-muted/50 transition-transform group-hover/think:text-muted", open && "rotate-90")} />
 			</button>
 			{open && (
-				<div className="mt-2 border-l-2 border-border pl-3 text-xs italic leading-relaxed text-muted">
+				<div className="mt-1.5 border-l-2 border-border/80 pl-3 text-xs italic leading-relaxed text-muted">
 					<div className="select-text whitespace-pre-wrap break-words">{highlight ? highlightText(text, highlight, highlightActive) : text}</div>
 				</div>
 			)}
 		</div>
 	);
-}
-
-function formatToolArgs(toolArgs?: string): string {
-	if (!toolArgs) return "";
-	try {
-		const obj = JSON.parse(toolArgs);
-		if (obj && typeof obj === "object" && typeof obj.command === "string") {
-			return obj.command;
-		}
-		return JSON.stringify(obj, null, 2);
-	} catch {
-		return toolArgs;
-	}
-}
-
-/** Split the first line of a `cli` tool command into a display label + the
- *  remaining preview text. Internal `_name ...` commands yield the
- *  sub-command as the label ("read", "edit"); shell commands get no label —
- *  the command itself is shown as the preview. */
-function splitCliCommand(firstLine: string): { label: string; rest: string } {
-	const trimmed = firstLine.trim();
-	const m = /^(\S+)(?:\s+(.*))?$/.exec(trimmed);
-	if (!m) return { label: "", rest: "" };
-	const head = m[1];
-	return head.startsWith("_") ? { label: head.slice(1), rest: m[2] ?? "" } : { label: "", rest: trimmed };
 }
 
 function approvalRiskTone(risk?: string): "neutral" | "warning" | "danger" {
@@ -342,17 +419,24 @@ function ApprovalSection({
 }
 
 /** Thumbnail for an image returned by a tool. Click to open full size. */
-function ToolImage({ src, index, count }: { src: string; index: number; count: number }) {
+function ToolImage({ src, index, count, compact }: { src: string; index: number; count: number; compact?: boolean }) {
 	const [zoom, setZoom] = useState(false);
 	return (
 		<>
 			<button
 				type="button"
 				onClick={() => setZoom(true)}
-				className="group relative overflow-hidden rounded-md border border-border"
+				className="group relative overflow-hidden rounded-lg border border-border/80 bg-surface"
 				title="🔍"
 			>
-				<img src={src} alt={`tool image ${index + 1}/${count}`} className="max-h-40 object-contain transition-transform group-hover:scale-[1.02]" />
+				<img
+					src={src}
+					alt={`tool image ${index + 1}/${count}`}
+					className={cn(
+						"object-contain transition-transform group-hover:scale-[1.02]",
+						compact ? "max-h-28" : "max-h-40",
+					)}
+				/>
 			</button>
 			{zoom && (
 				<div
@@ -391,230 +475,707 @@ const Elapsed = memo(function Elapsed({ since }: { since: number }) {
 	return <>{formatDuration(Math.max(0, Date.now() - since))}</>;
 });
 
-const ToolCard = memo(function ToolCard({
+function ToolCategoryIcon({
+	category,
+	verbKey,
+	className,
+}: {
+	category: ToolCategory;
+	verbKey?: string;
+	className?: string;
+}) {
+	const props = { className: cn("h-3.5 w-3.5 shrink-0", className), strokeWidth: 1.75 };
+	switch (category) {
+		case "read":
+			return <FileText {...props} />;
+		case "edit":
+			return verbKey === "write" ? <FilePlus {...props} /> : <FilePen {...props} />;
+		case "search":
+			return <Search {...props} />;
+		case "command":
+			return <Terminal {...props} />;
+		case "tell":
+			return <Waypoints {...props} />;
+		case "skill":
+			return <Sparkles {...props} />;
+		case "cron":
+			return <Clock {...props} />;
+		case "session":
+			return <GitBranch {...props} />;
+		case "desktop":
+			return <Monitor {...props} />;
+		case "browser":
+			return <Globe {...props} />;
+		default:
+			return <Wrench {...props} />;
+	}
+}
+
+function resolveVerbLabel(
+	info: ToolCallPresentation,
+	t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+	if (info.tellInfo) {
+		return info.tellInfo.action === "list" ? t("conversation.tell.list") : t("conversation.tell.send");
+	}
+	if (info.verbKey) return t(`conversation.toolVerbs.${info.verbKey}`);
+	return info.customLabel ?? "";
+}
+
+/**
+ * Prominent standalone card reserved exclusively for tool calls awaiting
+ * explicit user approval in safe mode — never collapsed into an activity group.
+ */
+const ApprovalCard = memo(function ApprovalCard({
+	item,
+	onResolveApproval,
+	highlight,
+	highlightActive,
+}: {
+	item: TimelineItem;
+	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
+	highlight?: string;
+	highlightActive?: boolean;
+}) {
+	const { t } = useTranslation();
+	const [argsExpanded, setArgsExpanded] = useState(false);
+	const info = useMemo(() => describeToolCall(item), [item]);
+	const { shown: commandShown, clamped: commandClamped } = clampForDisplay(info.command, argsExpanded);
+	const verb = resolveVerbLabel(info, t);
+	const approval = item.pendingApproval!;
+
+	return (
+		<div className="my-2.5 flex justify-start">
+			<div className="w-full max-w-full overflow-hidden rounded-2xl border border-warning/40 bg-warning/[0.03]">
+				<div className="flex items-center gap-2 px-3.5 py-2.5 text-[13px] font-medium text-fg">
+					<ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warning" />
+					{verb && <span className="shrink-0">{verb}</span>}
+					{info.subject && (
+						<span className="min-w-0 truncate font-mono text-xs font-normal text-muted">
+							{highlight ? highlightText(info.subject, highlight, highlightActive) : info.subject}
+						</span>
+					)}
+				</div>
+				<div className="space-y-2.5 px-3.5 pb-3">
+					{info.command && (
+						<div className="rounded-lg bg-surface/70 px-3 py-2 font-mono text-xs leading-relaxed text-fg/90">
+							<span className="select-text whitespace-pre-wrap break-words">
+								{highlight ? highlightText(commandShown, highlight, highlightActive) : commandShown}
+							</span>
+							{commandClamped && (
+								<button
+									type="button"
+									onClick={() => setArgsExpanded((e) => !e)}
+									className="mt-1 block text-[11px] text-muted transition-colors hover:text-fg"
+								>
+									{argsExpanded ? t("conversation.showLess") : t("conversation.showMore")}
+								</button>
+							)}
+						</div>
+					)}
+					<ApprovalSection
+						approval={approval}
+						onResolve={
+							onResolveApproval
+								? (approved) => onResolveApproval(approval.intentEventId, item.id, approved)
+								: undefined
+						}
+					/>
+				</div>
+			</div>
+		</div>
+	);
+});
+
+/**
+ * Minimal, de-boxed single tool row used inside `ActivityGroup` (and directly
+ * for standalone 1-tool turns without adding redundant wrapper chrome).
+ */
+const ToolRow = memo(function ToolRow({
 	item,
 	onResolveApproval,
 	highlight,
 	highlightActive,
 	workspace,
-	/** True when the previous timeline row is also a tool card — tighten
-	 * the gap so a run of calls reads as one group. */
-	compact,
+	standalone,
+	forceExpanded,
 }: {
 	item: TimelineItem;
 	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
 	highlight?: string;
 	highlightActive?: boolean;
 	workspace?: string | null;
-	compact?: boolean;
+	/** True when rendered directly in the timeline (not inside a multi-step ActivityGroup). */
+	standalone?: boolean;
+	/** Auto-open details when search focus or an error-shortcut targets this row. */
+	forceExpanded?: boolean;
 }) {
 	const { t } = useTranslation();
+	const [expanded, setExpanded] = useState(false);
 	const [argsExpanded, setArgsExpanded] = useState(false);
-	// Cards that load already finished (conversation history) start collapsed —
-	// the tool run is over, so they read as one quiet line like ChatGPT's
-	// used-tool rows. Pending approvals are excluded: they must stay visible.
-	const [collapsed, setCollapsed] = useState(
-		() => !item.streaming && item.pendingApproval?.status !== "pending",
-	);
-	// Once the user toggles a card by hand, auto-collapse must never fire —
-	// otherwise expanding a live card to watch it would be undone when it ends.
-	const userToggledRef = useRef(false);
-	const toggleCollapsed = () => {
-		userToggledRef.current = true;
-		setCollapsed((c) => !c);
-	};
 	const [copied, copy] = useCopy();
-	const command = formatToolArgs(item.toolArgs);
-	// Routed `_tell` commands get a dedicated header ("tell → <workspace>") so
-	// cross-workspace traffic reads as messaging, not as a raw shell call.
-	const isCliTool = item.toolName === "cli";
-	const tellInfo = isCliTool ? parseTellCommand(command) : null;
-	const tellToName = tellInfo?.to ? workspaceNameFrom(tellInfo.to) : undefined;
-	const { shown: commandShown, clamped: commandClamped } = clampForDisplay(command, argsExpanded);
-	const commandFirstLine = command.split("\n", 1)[0] ?? "";
-	// `cli` is the only execution surface, so "cli" as a label carries no
-	// information. `_cmd` calls surface the sub-command as the label; shell
-	// commands get none — the command itself says what ran.
-	const cliParts = isCliTool ? splitCliCommand(commandFirstLine) : null;
-	const toolLabel = cliParts ? cliParts.label : (item.toolName || item.title);
-	const headerPreview = cliParts ? cliParts.rest : commandFirstLine;
-	const running = item.streaming && !item.toolResult;
-	const approval = item.pendingApproval;
-	const awaitingApproval = approval?.status === "pending";
-	// Auto-collapse the card the moment its run ends. Approval cards stay open:
-	// the user still has an action to take inside them.
-	useEffect(() => {
-		if (awaitingApproval) {
-			setCollapsed(false);
-		} else if (!running && !userToggledRef.current) {
-			setCollapsed(true);
-		}
-	}, [item.streaming, running, awaitingApproval]);
-	// Tool name + title are matched by search too; highlight them when active.
-	const toolTitle = highlight && toolLabel ? highlightText(toolLabel, highlight, highlightActive) : toolLabel;
-	// A collapsed card with a multi-line command still needs a body: the
-	// header only shows the first line, so expanding is the only way to
-	// reach the rest. Single-line commands are fully visible in the header.
-	const hasBody = !!(
-		(command && (!collapsed || commandClamped || command.includes("\n"))) ||
-		approval ||
-		(item.toolImages && item.toolImages.length > 0) ||
-		item.toolResult ||
-		(running && !item.toolResult)
+
+	const info = useMemo(() => describeToolCall(item), [item]);
+	const running = Boolean(item.streaming && !item.toolResult);
+	const interrupted = item.status === "INTERRUPTED";
+	const verb = resolveVerbLabel(info, t);
+	const tellToName = info.tellInfo?.to ? workspaceNameFrom(info.tellInfo.to) : undefined;
+	const { shown: commandShown, clamped: commandClamped } = clampForDisplay(info.command, argsExpanded);
+	const hasBody = Boolean(
+		info.command ||
+			item.pendingApproval ||
+			(item.toolImages && item.toolImages.length > 0) ||
+			item.toolResult ||
+			running,
 	);
+
+	// Auto-expand when active search match or explicit error jump targets this row.
+	useEffect(() => {
+		if (forceExpanded && hasBody) {
+			setExpanded(true);
+		}
+	}, [forceExpanded, hasBody]);
+
+	const showInlineDuration =
+		!running && item.toolDurationMs !== undefined && item.toolDurationMs >= INLINE_DURATION_THRESHOLD_MS;
+
+	const metaTooltipParts: string[] = [];
+	if (info.fullSubject) metaTooltipParts.push(info.fullSubject);
+	if (item.toolStartedAt !== undefined) {
+		metaTooltipParts.push(t("tools.startedAt", { time: new Date(item.toolStartedAt).toLocaleString() }));
+	}
+	if (item.toolDurationMs !== undefined) {
+		metaTooltipParts.push(formatDuration(item.toolDurationMs));
+	}
+	const rowTitle = metaTooltipParts.join(" · ") || undefined;
+
+	// Live streaming tail preview while running with partial output (keeps the
+	// user informed during builds/tests without expanding the full card).
+	const liveTail = running && !expanded && item.toolResult ? tailPreviewLines(item.toolResult, 3) : "";
+
 	return (
-		<div className={cn("flex justify-start", compact ? "my-1" : "my-2")}>
+		<div className={cn(standalone && "my-1.5")}>
 			<div
 				className={cn(
-					"w-full max-w-full overflow-hidden rounded-2xl border",
-					item.isError ? "border-danger/30 bg-danger/[0.03]" : awaitingApproval ? "border-warning/40 bg-warning/[0.03]" : "border-border/70 bg-surface",
+					"group/tool flex min-h-[28px] items-center gap-2 rounded-lg px-2 py-1 transition-colors",
+					standalone && "-mx-2",
+					hasBody && "cursor-pointer select-none",
+					item.isError
+						? "bg-danger/[0.04] hover:bg-danger/[0.08]"
+						: expanded
+							? "bg-surface/80"
+							: "hover:bg-surface/80",
 				)}
+				title={rowTitle}
+				onClick={() => hasBody && setExpanded((e) => !e)}
 			>
-				<div
-					className={cn(
-						"flex items-center justify-between gap-3 px-3.5 py-2.5",
-						hasBody && "cursor-pointer select-none",
+				<span className="flex h-4 w-4 shrink-0 items-center justify-center">
+					{running ? (
+						<Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+					) : item.isError ? (
+						<AlertCircle className="h-3.5 w-3.5 text-danger" />
+					) : (
+						<ToolCategoryIcon
+							category={info.category}
+							verbKey={info.verbKey}
+							className="text-muted/80 group-hover/tool:text-fg/80"
+						/>
 					)}
-					onClick={() => hasBody && toggleCollapsed()}
-				>
-					<span className="flex min-w-0 max-w-[60%] items-center gap-2 text-[13px] font-medium text-fg">
-						{tellInfo ? (
-							<>
-								<Waypoints className="h-3.5 w-3.5 shrink-0 text-muted" />
-								<span>
-									{tellInfo.action === "list"
-										? t("conversation.tell.list")
-										: (
-											<>
-												{t("conversation.tell.send")}
-												{tellToName && (
-													<span className="ml-1.5 rounded-md bg-surface-2 px-1.5 py-0.5 font-normal text-muted" title={tellInfo.to}>
-														{highlight ? highlightText(tellToName, highlight, highlightActive) : tellToName}
-													</span>
-												)}
-											</>
-										)}
+				</span>
+
+				<span className="flex min-w-0 flex-1 items-baseline gap-1.5 text-[13px]">
+					{info.tellInfo ? (
+						<>
+							<span className="shrink-0 font-medium text-fg/85">{verb}</span>
+							{tellToName && (
+								<span
+									className="truncate rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-muted"
+									title={info.tellInfo.to}
+								>
+									{highlight ? highlightText(tellToName, highlight, highlightActive) : tellToName}
 								</span>
-							</>
-						) : (
-							<>
-								{awaitingApproval ? (
-									<ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warning" />
-								) : (
-									<Terminal className="h-3.5 w-3.5 shrink-0 text-muted" />
-								)}
-								{toolLabel && <span className="shrink-0">{toolTitle}</span>}
-								{headerPreview && (
-									<span className="min-w-0 truncate font-mono text-xs font-normal text-muted/70">
-										{headerPreview}
+							)}
+						</>
+					) : (
+						<>
+							{verb && (
+								<span
+									className={cn(
+										"shrink-0 text-xs font-medium",
+										item.isError ? "text-danger" : "text-fg/80",
+									)}
+								>
+									{highlight ? highlightText(verb, highlight, highlightActive) : verb}
+								</span>
+							)}
+							{info.subject && (
+								<span
+									className={cn(
+										"min-w-0 truncate font-mono text-xs",
+										item.isError ? "text-danger/80" : "text-muted",
+									)}
+								>
+									{highlight ? highlightText(info.subject, highlight, highlightActive) : info.subject}
+								</span>
+							)}
+							{info.detail && (
+								<span className="shrink-0 rounded bg-surface-2/70 px-1 py-0.5 font-mono text-[10px] leading-none text-muted/80">
+									{info.detail}
+								</span>
+							)}
+						</>
+					)}
+				</span>
+
+				<span className="flex shrink-0 items-center gap-1">
+					{running && item.toolStartedAt !== undefined && (
+						<span className="font-mono text-[11px] tabular-nums text-muted/70">
+							<Elapsed since={item.toolStartedAt} />
+						</span>
+					)}
+					{item.isError && (
+						<span className="text-[11px] font-medium text-danger">{t("conversation.activity.failed")}</span>
+					)}
+					{!item.isError && interrupted && (
+						<span className="text-[11px] text-muted/70">{t("conversation.activity.interrupted")}</span>
+					)}
+					{showInlineDuration && (
+						<span className="font-mono text-[11px] tabular-nums text-muted/60">
+							{formatDuration(item.toolDurationMs!)}
+						</span>
+					)}
+					{(info.command || item.toolResult) && (
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								copy(item.toolResult || info.command || "");
+							}}
+							className={cn(
+								"flex h-5 w-5 items-center justify-center rounded text-muted/70 transition-opacity hover:bg-surface-2 hover:text-fg",
+								copied ? "opacity-100" : "opacity-0 group-hover/tool:opacity-100",
+							)}
+							title={t("common.copy")}
+						>
+							{copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+						</button>
+					)}
+					{hasBody && (
+						<ChevronRight
+							className={cn(
+								"h-3 w-3 text-muted/40 transition-transform group-hover/tool:text-muted",
+								expanded && "rotate-90 text-muted",
+							)}
+						/>
+					)}
+				</span>
+			</div>
+
+			{liveTail && (
+				<pre className="ml-5 mt-1 overflow-hidden border-l-2 border-border/60 pl-2.5 font-mono text-[11px] leading-relaxed text-muted/80">
+					{liveTail}
+				</pre>
+			)}
+
+			{expanded && (
+				<div className="mb-1.5 ml-5 mt-1 space-y-2 rounded-xl border border-border/70 bg-surface/60 px-3 py-2.5">
+					{(item.toolStartedAt !== undefined || item.toolDurationMs !== undefined) && (
+						<div className="flex items-center gap-2 text-[10px] text-muted/70">
+							{item.toolStartedAt !== undefined && (
+								<span title={new Date(item.toolStartedAt).toLocaleString()}>
+									{formatMessageTime(item.toolStartedAt)}
+								</span>
+							)}
+							{item.toolDurationMs !== undefined && (
+								<span className="font-mono tabular-nums">· {formatDuration(item.toolDurationMs)}</span>
+							)}
+						</div>
+					)}
+					{info.command && (
+						<div className="font-mono text-xs leading-relaxed text-fg/90">
+							<span className="select-text whitespace-pre-wrap break-words">
+								{highlight ? highlightText(commandShown, highlight, highlightActive) : commandShown}
+							</span>
+							{commandClamped && (
+								<button
+									type="button"
+									onClick={() => setArgsExpanded((e) => !e)}
+									className="mt-1 block text-[11px] text-muted transition-colors hover:text-fg"
+								>
+									{argsExpanded ? t("conversation.showLess") : t("conversation.showMore")}
+								</button>
+							)}
+						</div>
+					)}
+					{item.pendingApproval && (
+						<ApprovalSection
+							approval={item.pendingApproval}
+							onResolve={
+								onResolveApproval
+									? (approved) => onResolveApproval(item.pendingApproval!.intentEventId, item.id, approved)
+									: undefined
+							}
+						/>
+					)}
+					{item.toolImages && item.toolImages.length > 0 && (
+						<div className="flex flex-wrap gap-2">
+							{item.toolImages.map((src, i) => (
+								<ToolImage key={i} src={src} index={i} count={item.toolImages!.length} />
+							))}
+						</div>
+					)}
+					{item.toolResult && (
+						<div className="border-t border-border/50 pt-2">
+							<CollapsibleCode
+								text={item.toolResult}
+								isError={item.isError}
+								highlight={highlight}
+								highlightActive={highlightActive}
+							/>
+						</div>
+					)}
+					{running && !item.toolResult && (
+						<span className="text-xs text-muted">{t("conversation.running")}</span>
+					)}
+				</div>
+			)}
+
+			{standalone && !expanded && item.toolImages && item.toolImages.length > 0 && (
+				<div className="ml-5 mt-1.5 flex flex-wrap gap-2">
+					{item.toolImages.map((src, i) => (
+						<ToolImage key={i} src={src} index={i} count={item.toolImages!.length} compact />
+					))}
+				</div>
+			)}
+
+			{standalone && item.fileChanges && item.fileChanges.length > 0 && (
+				<div className="mt-1.5">
+					<FileChangeCard changes={item.fileChanges} workspace={workspace} />
+				</div>
+			)}
+		</div>
+	);
+});
+
+/** Build concise semantic summary fragments like "Read 4 files · 2 searches · Edited 2 files". */
+function buildGroupSummaryText(
+	summary: ActivityGroupSummary,
+	t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+	const parts: string[] = [];
+	const { counts } = summary;
+	if (counts.read > 0) parts.push(t("conversation.activity.read", { count: counts.read }));
+	if (counts.search > 0) parts.push(t("conversation.activity.search", { count: counts.search }));
+	const editCount = summary.fileChanges.length > 0 ? summary.fileChanges.length : counts.edit;
+	if (editCount > 0) parts.push(t("conversation.activity.edit", { count: editCount }));
+	if (counts.command > 0) parts.push(t("conversation.activity.command", { count: counts.command }));
+	if (counts.tell > 0) parts.push(t("conversation.activity.tell", { count: counts.tell }));
+	if (counts.skill > 0) parts.push(t("conversation.activity.skill", { count: counts.skill }));
+	if (counts.browser > 0) parts.push(t("conversation.activity.browser", { count: counts.browser }));
+	if (counts.desktop > 0) parts.push(t("conversation.activity.desktop", { count: counts.desktop }));
+	const otherCount = counts.cron + counts.session + counts.tool;
+	if (otherCount > 0) parts.push(t("conversation.activity.other", { count: otherCount }));
+
+	if (parts.length > 0) return parts.join(" · ");
+	return t("conversation.activity.steps", { count: summary.toolCount });
+}
+
+/** Build a live header phrase for the active running entry (e.g. "Running npm test…"). */
+function buildRunningHeadline(
+	summary: ActivityGroupSummary,
+	t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+	const active = summary.activeEntry;
+	if (!active) return t("conversation.activity.working");
+	if (active.kind === "thinking") return t("conversation.thinking");
+	const info = describeToolCall(active.item);
+	const verb = resolveVerbLabel(info, t);
+	if (info.subject) return verb ? `${verb} ${info.subject}` : info.subject;
+	return verb || t("conversation.activity.working");
+}
+
+/**
+ * Grouped agent activity block:
+ * - Single tool call (no thinking): renders directly as a clean `ToolRow`.
+ * - Multi-step runs:
+ *   - While running: shows a compact live window of the latest 2 steps so the
+ *     conversation stays calm without hiding live progress.
+ *   - Once complete: collapses smoothly to a single muted semantic summary line
+ *     while keeping high-signal outputs (aggregated FileChangeCard, errors,
+ *     screenshots) immediately accessible.
+ *   - Respects manual user expand/collapse and auto-expands when ⌘F search
+ *     focuses a match inside the group.
+ */
+const ActivityGroup = memo(function ActivityGroup({
+	entries,
+	waitingNext,
+	isLastBlock,
+	turnStreaming,
+	onResolveApproval,
+	highlight,
+	highlightActiveId,
+	workspace,
+	registerItemRef,
+}: {
+	entries: ActivityEntry[];
+	waitingNext?: boolean;
+	/** True when this group is the trailing block in the timeline (no reply after it yet). */
+	isLastBlock?: boolean;
+	/** True while the active agent turn is still running. */
+	turnStreaming?: boolean;
+	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
+	highlight?: string;
+	highlightActiveId?: string | null;
+	workspace?: string | null;
+	registerItemRef: (id: string, el: HTMLDivElement | null) => void;
+}) {
+	const { t } = useTranslation();
+	const summary = useMemo(() => summarizeActivityGroup(entries), [entries]);
+	const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+	const [focusedErrorId, setFocusedErrorId] = useState<string | null>(null);
+
+	// Keep the group live across inter-tool gaps while the turn is still running
+	// or waiting for the next assistant chunk, preventing rapid collapse/re-expand
+	// flicker between serial tool calls.
+	const rawLive = summary.running || Boolean(waitingNext) || Boolean(isLastBlock && turnStreaming);
+	// Brief settle hold when a trailing live group becomes idle before the next
+	// tool or final text arrives; collapses immediately once a reply follows.
+	const [holdLive, setHoldLive] = useState(rawLive);
+	useEffect(() => {
+		if (rawLive) {
+			setHoldLive(true);
+			return;
+		}
+		if (!isLastBlock) {
+			setHoldLive(false);
+			return;
+		}
+		const timer = setTimeout(() => setHoldLive(false), 450);
+		return () => clearTimeout(timer);
+	}, [rawLive, isLastBlock]);
+
+	const isLive = rawLive || holdLive;
+	const containsActiveMatch = Boolean(highlightActiveId && summary.itemIds.has(highlightActiveId));
+	const isSingleTool = entries.length === 1 && entries[0].kind === "tool" && !waitingNext;
+
+	// Visual mode:
+	// - "expanded": show all steps along the vertical timeline rail
+	// - "live": running & untouched by user -> show compact recent window
+	// - "collapsed": finished & untouched (or manually collapsed) -> single summary line
+	const mode: "expanded" | "live" | "collapsed" = containsActiveMatch
+		? "expanded"
+		: userExpanded === true
+			? "expanded"
+			: userExpanded === false
+				? "collapsed"
+				: isLive
+					? "live"
+					: "collapsed";
+
+	// When collapsed, register the group root as fallback ref for contained ids
+	// so scroll-to-match always has a target even on the first frame before expansion.
+	const rootRef = useCallback(
+		(el: HTMLDivElement | null) => {
+			if (!isSingleTool && mode === "collapsed") {
+				for (const entry of entries) {
+					registerItemRef(entry.item.id, el);
+				}
+			}
+		},
+		[isSingleTool, mode, entries, registerItemRef],
+	);
+
+	if (isSingleTool) {
+		const item = entries[0].item;
+		const isActive = item.id === highlightActiveId;
+		return (
+			<div ref={(el) => registerItemRef(item.id, el)}>
+				<ToolRow
+					item={item}
+					onResolveApproval={onResolveApproval}
+					highlight={highlight}
+					highlightActive={isActive}
+					workspace={workspace}
+					standalone
+					forceExpanded={isActive}
+				/>
+			</div>
+		);
+	}
+
+	const toggleExpanded = () => {
+		setFocusedErrorId(null);
+		setUserExpanded(mode === "expanded" ? false : true);
+	};
+
+	// In live mode, only hide earlier entries if at least 2 would be hidden
+	// (hiding 1 item behind a "+1 earlier" button saves zero vertical space).
+	const liveHiddenCount =
+		mode === "live" && entries.length > LIVE_WINDOW_SIZE + 1 ? entries.length - LIVE_WINDOW_SIZE : 0;
+	const visibleEntries = mode === "live" ? entries.slice(liveHiddenCount) : entries;
+
+	const summaryText = buildGroupSummaryText(summary, t);
+	const runningHeadline = summary.running
+		? buildRunningHeadline(summary, t)
+		: summaryText;
+	const showGroupDuration =
+		!isLive &&
+		summary.totalDurationMs !== undefined &&
+		summary.totalDurationMs >= GROUP_DURATION_THRESHOLD_MS;
+
+	return (
+		<div ref={rootRef} className="my-2">
+			{/* Single quiet header / toggle trigger aligned with message text */}
+			<button
+				type="button"
+				onClick={toggleExpanded}
+				className={cn(
+					"group/act -mx-2 flex min-h-[28px] w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface/80",
+					mode === "expanded" && "bg-surface/40",
+				)}
+				aria-expanded={mode === "expanded"}
+			>
+				<span className="flex h-4 w-4 shrink-0 items-center justify-center">
+					{isLive ? (
+						<Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+					) : (
+						<ChevronRight
+							className={cn(
+								"h-3.5 w-3.5 text-muted/70 transition-transform group-hover/act:text-fg",
+								mode === "expanded" && "rotate-90 text-fg/80",
+							)}
+						/>
+					)}
+				</span>
+
+				<span className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
+					{isLive ? (
+						<>
+							<span className="min-w-0 truncate font-medium text-fg/85">{runningHeadline}</span>
+							{summary.toolCount > 1 && (
+								<span className="shrink-0 rounded-full bg-surface-2/80 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted">
+									{t("conversation.activity.stepCount", { count: summary.toolCount })}
+								</span>
+							)}
+						</>
+					) : (
+						<span className="min-w-0 truncate text-muted transition-colors group-hover/act:text-fg/90">
+							{summaryText}
+						</span>
+					)}
+				</span>
+
+				<span className="flex shrink-0 items-center gap-1.5">
+					{summary.errorItems.length > 0 && (
+						<span className="inline-flex items-center gap-1 rounded-full bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger">
+							<AlertCircle className="h-2.5 w-2.5" />
+							{t("conversation.activity.errorCount", { count: summary.errorItems.length })}
+						</span>
+					)}
+					{isLive && summary.earliestStartedAt !== undefined ? (
+						<span className="font-mono text-[11px] tabular-nums text-muted/70">
+							<Elapsed since={summary.earliestStartedAt} />
+						</span>
+					) : showGroupDuration ? (
+						<span className="font-mono text-[11px] tabular-nums text-muted/60">
+							{formatDuration(summary.totalDurationMs!)}
+						</span>
+					) : null}
+				</span>
+			</button>
+
+			{/* Timeline rail: full list (expanded) or compact trailing window (live) */}
+			{mode !== "collapsed" && (
+				<div className="ml-[7px] mt-1 space-y-0.5 border-l border-border/70 pl-3">
+					{liveHiddenCount > 0 && (
+						<button
+							type="button"
+							onClick={() => setUserExpanded(true)}
+							className="flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] text-muted/70 transition-colors hover:bg-surface/80 hover:text-fg"
+						>
+							<span>{t("conversation.activity.earlierSteps", { count: liveHiddenCount })}</span>
+						</button>
+					)}
+					{visibleEntries.map((entry) => {
+						const isActive = entry.item.id === highlightActiveId;
+						if (entry.kind === "thinking") {
+							return (
+								<div key={entry.item.id} ref={(el) => registerItemRef(entry.item.id, el)}>
+									<Thinking
+										text={entry.item.thinking ?? ""}
+										streaming={entry.item.streaming}
+										highlight={highlight}
+										highlightActive={isActive}
+										compact
+									/>
+								</div>
+							);
+						}
+						return (
+							<div key={entry.item.id} ref={(el) => registerItemRef(entry.item.id, el)}>
+								<ToolRow
+									item={entry.item}
+									onResolveApproval={onResolveApproval}
+									highlight={highlight}
+									highlightActive={isActive}
+									workspace={workspace}
+									forceExpanded={isActive || focusedErrorId === entry.item.id}
+								/>
+							</div>
+						);
+					})}
+				</div>
+			)}
+
+			{/* High-signal error preview when collapsed so failures are never silently buried */}
+			{mode === "collapsed" && summary.errorItems.length > 0 && (
+				<div className="ml-[7px] mt-1 space-y-1 border-l-2 border-danger/40 pl-3">
+					{summary.errorItems.slice(0, 2).map((errItem) => {
+						const errInfo = describeToolCall(errItem);
+						const errVerb = resolveVerbLabel(errInfo, t);
+						const errFirstLine = firstNonEmptyLine(errItem.toolResult);
+						return (
+							<button
+								key={errItem.id}
+								type="button"
+								onClick={() => {
+									setFocusedErrorId(errItem.id);
+									setUserExpanded(true);
+								}}
+								className="flex w-full items-baseline gap-1.5 rounded-md px-2 py-0.5 text-left text-xs text-danger/90 transition-colors hover:bg-danger/[0.06]"
+							>
+								<span className="shrink-0 font-medium">{errVerb || errItem.toolName}</span>
+								{errInfo.subject && (
+									<span className="shrink-0 max-w-[40%] truncate font-mono text-[11px] text-danger/70">
+										{errInfo.subject}
 									</span>
 								)}
-							</>
-						)}
-					</span>
-					<span className="flex shrink-0 items-center gap-0.5">
-						<span
-							className={cn(
-								"flex items-center gap-1 text-[11px]",
-								item.isError ? "text-danger" : awaitingApproval ? "text-warning" : running ? "text-muted" : "text-muted/70",
-							)}
-						>
-							{running && <Loader2 className="h-3 w-3 animate-spin" />}
-							{item.isError && <AlertCircle className="h-3 w-3" />}
-							{item.status}
-							{item.toolStartedAt !== undefined && (
-								<span
-									className="text-muted/50 tabular-nums"
-									title={t("tools.startedAt", { time: new Date(item.toolStartedAt).toLocaleString() })}
-								>
-									· {formatMessageTime(item.toolStartedAt)}
-								</span>
-							)}
-							{item.toolDurationMs !== undefined ? (
-								<span className="min-w-12 text-right text-muted/60 tabular-nums">· {formatDuration(item.toolDurationMs)}</span>
-							) : running && item.toolStartedAt !== undefined ? (
-								<span className="min-w-12 text-right text-muted/60 tabular-nums">
-									· <Elapsed since={item.toolStartedAt} />
-								</span>
-							) : null}
-						</span>
-						{(command || item.toolResult) && (
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									copy(item.toolResult || command || "");
-								}}
-								className="flex h-6 w-6 items-center justify-center rounded-md text-muted/70 transition-colors hover:bg-surface-2 hover:text-fg"
-								title={t("common.copy")}
-							>
-								{copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
-							</button>
-						)}
-						{hasBody && (
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									toggleCollapsed();
-								}}
-								className="flex h-6 w-6 items-center justify-center rounded-md text-muted/70 transition-colors hover:bg-surface-2 hover:text-fg"
-								title={collapsed ? t("conversation.showMore") : t("conversation.showLess")}
-							>
-								<ChevronRight className={cn("h-3.5 w-3.5 transition-transform", !collapsed && "rotate-90")} />
-							</button>
-						)}
-					</span>
-				</div>
-				{!collapsed && (
-					<div className="space-y-2 px-3.5 pb-3">
-						{command && (
-							<div className="font-mono text-xs leading-relaxed text-fg/90">
-								<span className="select-text whitespace-pre-wrap break-words">{highlight ? highlightText(commandShown, highlight, highlightActive) : commandShown}</span>
-								{commandClamped && (
-									<button
-										type="button"
-										onClick={() => setArgsExpanded((e) => !e)}
-										className="mt-1 block text-[11px] text-muted transition-colors hover:text-fg"
-									>
-										{argsExpanded ? t("conversation.showLess") : t("conversation.showMore")}
-									</button>
+								{errFirstLine && (
+									<span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
+										— {errFirstLine}
+									</span>
 								)}
-							</div>
-						)}
-						{approval && (
-							<ApprovalSection
-								approval={approval}
-								onResolve={
-									onResolveApproval
-										? (approved) => onResolveApproval(approval.intentEventId, item.id, approved)
-										: undefined
-								}
-							/>
-						)}
-						{item.toolImages && item.toolImages.length > 0 && (
-							<div className="flex flex-wrap gap-2">
-								{item.toolImages.map((src, i) => (
-									<ToolImage key={i} src={src} index={i} count={item.toolImages!.length} />
-								))}
-							</div>
-						)}
-						{item.toolResult && (
-							<div className="border-t border-border/60 pt-2">
-								<CollapsibleCode text={item.toolResult} isError={item.isError} highlight={highlight} highlightActive={highlightActive} />
-							</div>
-						)}
-						{running && !item.toolResult && (
-							<span className="text-xs text-muted">{t("conversation.running")}</span>
-						)}
-					</div>
-				)}
-				{item.fileChanges && item.fileChanges.length > 0 && (
-					<div className="px-3.5 pb-3">
-						<FileChangeCard changes={item.fileChanges} workspace={workspace} />
-					</div>
-				)}
-			</div>
+							</button>
+						);
+					})}
+				</div>
+			)}
+
+			{/* Screenshots / images returned by tools remain accessible when collapsed */}
+			{mode === "collapsed" && summary.images.length > 0 && (
+				<div className="ml-5 mt-1.5 flex flex-wrap gap-2">
+					{summary.images.map((img, i) => (
+						<ToolImage key={`${img.toolId}-${i}`} src={img.src} index={i} count={summary.images.length} compact />
+					))}
+				</div>
+			)}
+
+			{/* Aggregated file changes across the whole activity group (one clean card) */}
+			{summary.fileChanges.length > 0 && (
+				<div className="mt-1.5">
+					<FileChangeCard changes={summary.fileChanges} workspace={workspace} />
+				</div>
+			)}
 		</div>
 	);
 });
@@ -761,9 +1322,8 @@ const UserBubble = memo(function UserBubble({ item, highlight, highlightActive }
 
 /**
  * Incoming cross-workspace agent message (a gateway `_tell` delivery). Rendered
- * as a distinct left-aligned card — sender workspace header, auto-relay badge,
- * envelope-stripped body, and a trust-trailer footnote — instead of the raw
- * `<message from=...>` markup the agent sees in its context.
+ * as a distinct card — sender workspace header, auto-relay badge,
+ * envelope-stripped body — instead of the raw `<message from=...>` markup.
  */
 const AgentMessageCard = memo(function AgentMessageCard({
 	item,
@@ -779,11 +1339,7 @@ const AgentMessageCard = memo(function AgentMessageCard({
 	const [hover, setHover] = useState(false);
 	const am = item.agentMessage;
 	const time = formatMessageTime(item.timestamp);
-	// Defensive: the timeline only routes envelope messages here, but fall back
-	// to the plain user bubble rather than crash on malformed items.
 	if (!am) return <UserBubble item={item} highlight={highlight} highlightActive={highlightActive} />;
-	// External channel senders (telegram/lark/…) are an outside party, not
-	// workspace-to-workspace traffic — label the card accordingly.
 	const isExternal = !INTERNAL_MESSAGE_KINDS.has(am.kind);
 	const channelLabel = (CHANNEL_TYPES as readonly string[]).includes(am.kind)
 		? t(`channels.types.${am.kind}`)
@@ -918,7 +1474,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, highlight, highl
 				)}
 				{item.text ? (
 					<Markdown streaming={item.streaming} highlight={highlight} highlightActive={highlightActive}>{item.text}</Markdown>
-				) : item.streaming ? (
+				) : item.streaming && !item.thinking ? (
 					<span className="inline-flex items-center gap-2 text-sm text-muted">
 						<Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
 					</span>
@@ -941,15 +1497,18 @@ const AssistantMessage = memo(function AssistantMessage({ item, highlight, highl
  */
 const PROGRESSIVE_BATCH_SIZE = 50;
 const PROGRESSIVE_INITIAL = 50;
-/** Distance from the bottom (px) within which the view counts as at the
- * bottom and follows newly appended content. Slightly larger than the
- * composer-area padding (pb-32 = 128px) so a resting view stays pinned. */
-const FOLLOW_BOTTOM_THRESHOLD_PX = 160;
+/** Distance from the bottom (px) within which scrolling down re-pins follow mode. */
+const FOLLOW_BOTTOM_THRESHOLD_PX = 80;
+/** Minimum distance from bottom (px) before floating the "Back to bottom" pill. */
+const BACK_TO_BOTTOM_SHOW_PX = 160;
+/** Keep the latest N blocks free of content-visibility culling to avoid WKWebView repaint flicker. */
+const LIVE_TAIL_NO_CULL_BLOCKS = 20;
 
 export function Conversation({
 	items,
 	interactions = [],
 	onInteractionResponse,
+	isStreaming = false,
 	onResolveApproval,
 	searchQuery,
 	activeMatchId,
@@ -960,6 +1519,8 @@ export function Conversation({
 	onInteractionResponse?: (record: InteractionRecord, answer: InteractionAnswer) => Promise<void>;
 	sidecarReady: boolean;
 	sidecarExitCode: number | null;
+	/** True while the active agent turn is streaming. */
+	isStreaming?: boolean;
 	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
 	/** Active chat-search query (empty/undefined when search is off). */
 	searchQuery?: string;
@@ -969,34 +1530,31 @@ export function Conversation({
 	workspace?: string | null;
 }) {
 	const { t } = useTranslation();
-	// When a search is active we must render every item (otherwise matches in
-	// the progressive-render tail wouldn't exist in the DOM to scroll to), so
-	// treat the list as fully rendered up-front. Searching a huge conversation
-	// is an explicit user action, so the perf trade-off is acceptable.
 	const searching = !!searchQuery && searchQuery.length > 0;
 
-	// Number of items to render, counted from the END of the array.
-	// Starts small and grows until it covers all items.
 	const [renderCount, setRenderCount] = useState(Math.min(PROGRESSIVE_INITIAL, items.length));
-	// Track the items array we're currently rendering for. When items change
-	// (e.g. new streaming message appended), reset renderCount only if the
-	// array identity changed due to a full reload, not a streaming append.
 	const prevItemsRef = useRef(items);
 	const fullRenderRef = useRef(items.length <= PROGRESSIVE_INITIAL);
 
 	useEffect(() => {
 		const prev = prevItemsRef.current;
-		// If the new items array is a completely different set (e.g. workspace
-		// switch or session reload), reset to progressive rendering.
-		// Heuristic: if the first item's id changed, it's a new conversation.
-		const isFullReload = prev.length === 0 || items.length === 0 || prev[0]?.id !== items[0]?.id;
+		const prevLastId = prev[prev.length - 1]?.id;
+		const currLastId = items[items.length - 1]?.id;
+		// Distinguish an earlier-history prepend (head changed, tail stayed the
+		// same) from a genuine conversation reload (session/workspace switch).
+		const isPrepend =
+			prev.length > 0 &&
+			items.length > prev.length &&
+			prev[0]?.id !== items[0]?.id &&
+			prevLastId === currLastId;
+		const isFullReload =
+			!isPrepend && (prev.length === 0 || items.length === 0 || prev[0]?.id !== items[0]?.id);
 		if (isFullReload) {
 			fullRenderRef.current = items.length <= PROGRESSIVE_INITIAL;
 			setRenderCount(Math.min(PROGRESSIVE_INITIAL, items.length));
 		} else if (items.length > prev.length) {
-			// Items were appended (streaming). If we've already rendered
-			// everything, keep renderCount in sync so the new item shows.
-			if (fullRenderRef.current) {
+			if (fullRenderRef.current || isPrepend) {
+				fullRenderRef.current = true;
 				setRenderCount(items.length);
 			}
 		}
@@ -1004,10 +1562,10 @@ export function Conversation({
 	}, [items]);
 
 	const bottomAnchorRef = useRef<HTMLDivElement>(null);
+	const contentColumnRef = useRef<HTMLDivElement>(null);
 	const getScrollContainer = (): HTMLElement | null => {
 		const anchor = bottomAnchorRef.current;
 		if (!anchor) return null;
-		// Walk up to find the overflow-y-auto container.
 		let el: HTMLElement | null = anchor.parentElement;
 		while (el) {
 			const style = getComputedStyle(el);
@@ -1017,13 +1575,25 @@ export function Conversation({
 		return null;
 	};
 
-	// Live "is the user at the bottom" tracker, driven by native scroll events
-	// (NOT by render cycles — the user can scroll between renders, and a stale
-	// render-time snapshot would wrongly pin or release the follow behavior).
+	// Direction- and height-aware bottom-follow tracker:
+	// - Ignores passive `scrollTop` clamping caused when an ActivityGroup
+	//   collapses (scrollHeight shrinks) so auto-collapse never falsely flips
+	//   `atBottom` off or flashes the "Back to bottom" pill.
+	// - Actively scrolling upward away from the bottom immediately releases
+	//   follow mode so reading history is never interrupted.
 	const atBottomRef = useRef(true);
-	// Mirror of atBottomRef as state, solely to drive the jump-to-bottom
-	// button's visibility (the ref itself must stay event-driven).
-	const [atBottom, setAtBottom] = useState(true);
+	const lastScrollTopRef = useRef(0);
+	const lastScrollHeightRef = useRef(0);
+	const [showBackToBottom, setShowBackToBottom] = useState(false);
+
+	const scrollToBottomNow = useCallback((el: HTMLElement) => {
+		el.scrollTop = el.scrollHeight;
+		lastScrollTopRef.current = el.scrollTop;
+		lastScrollHeightRef.current = el.scrollHeight;
+		atBottomRef.current = true;
+		setShowBackToBottom(false);
+	}, []);
+
 	useEffect(() => {
 		const anchor = bottomAnchorRef.current;
 		if (!anchor) return;
@@ -1034,31 +1604,56 @@ export function Conversation({
 			el = el.parentElement;
 		}
 		if (!el) return;
-		// The component owns its scroll behavior (jump-to-bottom on first render,
-		// follow on append, compensation across progressive batches). The browser
-		// native scroll anchoring fights all three — it yanks the viewport back
-		// to its heuristic anchor right after we set scrollTop — so disable it.
 		el.style.overflowAnchor = "none";
+		lastScrollTopRef.current = el.scrollTop;
+		lastScrollHeightRef.current = el.scrollHeight;
 		const onScroll = () => {
-			const at = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_BOTTOM_THRESHOLD_PX;
-			atBottomRef.current = at;
-			setAtBottom(at);
+			const top = el.scrollTop;
+			const height = el.scrollHeight;
+			const dist = height - top - el.clientHeight;
+			const heightShrank = height < lastScrollHeightRef.current - 2;
+			const scrolledUp = !heightShrank && top < lastScrollTopRef.current - 6;
+			lastScrollTopRef.current = top;
+			lastScrollHeightRef.current = height;
+
+			if (dist <= 24) {
+				atBottomRef.current = true;
+				setShowBackToBottom(false);
+			} else if (scrolledUp) {
+				atBottomRef.current = false;
+				setShowBackToBottom(dist > BACK_TO_BOTTOM_SHOW_PX);
+			} else if (dist <= FOLLOW_BOTTOM_THRESHOLD_PX) {
+				atBottomRef.current = true;
+				setShowBackToBottom(false);
+			} else if (!atBottomRef.current) {
+				setShowBackToBottom(dist > BACK_TO_BOTTOM_SHOW_PX);
+			}
 		};
 		el.addEventListener("scroll", onScroll, { passive: true });
 		return () => el.removeEventListener("scroll", onScroll);
 	}, []);
 
-	// Scroll height measured right before a progressive batch is applied.
-	// Used to compensate scrollTop after older items are prepended, so the
-	// user's viewport shows exactly the same content before and after.
 	const preBatchScrollHeightRef = useRef<number | null>(null);
 
-	// Progressive rendering: grow renderCount by one batch per frame until
-	// all items are visible. Before each batch, snapshot the current
-	// scrollHeight so the layout effect below can keep the viewport steady.
+	// Keep the viewport pinned while internal children resize (live streaming
+	// tail previews, async syntax highlight, group collapse/expand) as long as
+	// the user is already following the bottom and no earlier-batch prepend is
+	// in flight.
+	useEffect(() => {
+		const content = contentColumnRef.current;
+		if (!content) return;
+		const observer = new ResizeObserver(() => {
+			if (!atBottomRef.current || preBatchScrollHeightRef.current !== null) return;
+			const container = getScrollContainer();
+			if (!container) return;
+			scrollToBottomNow(container);
+		});
+		observer.observe(content);
+		return () => observer.disconnect();
+	}, [scrollToBottomNow]);
+
 	useEffect(() => {
 		if (searching) {
-			// Searching forces full render; nothing to grow.
 			fullRenderRef.current = true;
 			return;
 		}
@@ -1074,22 +1669,8 @@ export function Conversation({
 		return () => cancelAnimationFrame(raf);
 	}, [renderCount, items.length, searching]);
 
-	// Keep the viewport visually stable across renders.
-	//
-	// Three distinct cases:
-	//  1. First render of a conversation → jump to the bottom so the user
-	//     starts at the newest message.
-	//  2. Progressive batch prepended older items → scrollHeight grew above
-	//     the viewport. Add the growth delta to scrollTop so the content the
-	//     user is looking at stays exactly where it was. Without this the
-	//     page appears to scroll on its own.
-	//  3. New content appended (user submits a message, streaming text grows,
-	//     an incoming agent message arrives) -> follow the bottom when the
-	//     user was already there. Without this the viewport stays at its old
-	//     scrollTop while content grows below it, so after submitting a
-	//     message the list appeared to stick in the middle instead of
-	//     showing the newest bubble.
 	const firstItemId = items[0]?.id ?? "";
+	const lastItemId = items[items.length - 1]?.id ?? "";
 	const previousFirstIdRef = useRef(firstItemId);
 	const isFirstRenderRef = useRef(true);
 	const prevLenRef = useRef(items.length);
@@ -1098,18 +1679,28 @@ export function Conversation({
 		const container = getScrollContainer();
 		if (!container) return;
 
+		// Ignore earlier-page prepends where the tail message stayed identical.
+		const isPrepend =
+			previousFirstIdRef.current !== "" &&
+			previousFirstIdRef.current !== firstItemId &&
+			prevLastIdRef.current !== "" &&
+			prevLastIdRef.current === lastItemId &&
+			items.length > prevLenRef.current;
+
 		if (previousFirstIdRef.current !== firstItemId) {
 			previousFirstIdRef.current = firstItemId;
-			isFirstRenderRef.current = true;
-			atBottomRef.current = true;
-			setAtBottom(true);
+			if (!isPrepend) {
+				isFirstRenderRef.current = true;
+				atBottomRef.current = true;
+				setShowBackToBottom(false);
+			}
 		}
 		if (isFirstRenderRef.current) {
 			isFirstRenderRef.current = false;
 			preBatchScrollHeightRef.current = null;
-			container.scrollTop = container.scrollHeight;
+			scrollToBottomNow(container);
 			prevLenRef.current = items.length;
-			prevLastIdRef.current = items[items.length - 1]?.id ?? "";
+			prevLastIdRef.current = lastItemId;
 			return;
 		}
 
@@ -1119,25 +1710,27 @@ export function Conversation({
 			const delta = container.scrollHeight - before;
 			if (delta > 0) {
 				container.scrollTop += delta;
+				lastScrollTopRef.current = container.scrollTop;
+				lastScrollHeightRef.current = container.scrollHeight;
 			}
 		}
 
-		// Follow appended content. The user submitting a message always brings
-		// the newest bubble into view; anything else (streaming, incoming agent
-		// messages) only follows when the user was already near the bottom, so
-		// scrolling up to read history is never interrupted.
 		const lastItem = items[items.length - 1];
-		const appended = items.length !== prevLenRef.current || (lastItem?.id ?? "") !== prevLastIdRef.current;
-		if (atBottomRef.current || (appended && lastItem?.role === "user" && !lastItem.agentMessage)) {
-			container.scrollTop = container.scrollHeight;
+		const appended = !isPrepend && (items.length !== prevLenRef.current || lastItemId !== prevLastIdRef.current);
+		if (!isPrepend && (atBottomRef.current || (appended && lastItem?.role === "user" && !lastItem.agentMessage))) {
+			scrollToBottomNow(container);
 		}
 		prevLenRef.current = items.length;
-		prevLastIdRef.current = lastItem?.id ?? "";
-	}, [items, renderCount, firstItemId, interactions]);
+		prevLastIdRef.current = lastItemId;
+	}, [items, renderCount, firstItemId, lastItemId, interactions, scrollToBottomNow]);
 
-	// Refs to each rendered item wrapper, keyed by item id. Used to scroll the
-	// active search match into view.
+	// Refs to each rendered item wrapper, keyed by item id. Used for turn nav
+	// and search-match centering.
 	const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+	const registerItemRef = useCallback((id: string, el: HTMLDivElement | null) => {
+		if (el) itemRefs.current.set(id, el);
+		else itemRefs.current.delete(id);
+	}, []);
 
 	const [navigationTarget, setNavigationTarget] = useState<string | null>(null);
 	useLayoutEffect(() => {
@@ -1147,8 +1740,6 @@ export function Conversation({
 		if (element && container) {
 			element.scrollIntoView({ block: "start" });
 			container.scrollTop -= 24;
-			// content-visibility may replace estimated heights after revealing a
-			// distant turn. Correct once layout has settled before releasing it.
 			let attempts = 0;
 			const align = () => {
 				const delta = element.getBoundingClientRect().top - container.getBoundingClientRect().top - 24;
@@ -1161,45 +1752,90 @@ export function Conversation({
 		}
 	}, [navigationTarget, renderCount]);
 
-	// Scroll the active match into view (centered) whenever it changes. The
-	// element is guaranteed to exist because searching forces a full render.
+	// Scroll the active search match into view after any collapsed ActivityGroup
+	// or ToolRow finishes expanding in response to `activeMatchId`.
 	useEffect(() => {
 		if (!activeMatchId) return;
-		const el = itemRefs.current.get(activeMatchId);
-		if (el) {
-			el.scrollIntoView({ block: "center" });
-		}
+		const frame = requestAnimationFrame(() => {
+			const el = itemRefs.current.get(activeMatchId);
+			if (el) {
+				el.scrollIntoView({ block: "center" });
+			}
+		});
+		return () => cancelAnimationFrame(frame);
 	}, [activeMatchId]);
 
-	if (items.length === 0 && !interactions.some(record => record.status === "pending" || record.delivery === "pending")) {
+	const visibleItems = useMemo(
+		() => (searching || renderCount >= items.length ? items : items.slice(items.length - renderCount)),
+		[items, renderCount, searching],
+	);
+
+	const blocks = useMemo(
+		() => buildConversationBlocks(visibleItems, interactions, Boolean(onInteractionResponse)),
+		[visibleItems, interactions, onInteractionResponse],
+	);
+
+	if (items.length === 0 && !interactions.some((record) => record.status === "pending" || record.delivery === "pending")) {
 		return <div className="flex min-h-[calc(100vh-200px)] flex-col items-center justify-center gap-4 text-center text-muted" />;
 	}
 
-	// Render only the last `renderCount` items. Older items are progressively
-	// added as renderCount grows, so the user sees recent messages instantly.
-	// While searching, render everything so all matches are present in the DOM.
-	const visibleItems = searching || renderCount >= items.length ? items : items.slice(items.length - renderCount);
-
 	return (
 		<div>
-			<ConversationNav items={items} itemRefs={itemRefs} anchorRef={bottomAnchorRef} renderCount={renderCount} onNavigate={(id) => {
-				atBottomRef.current = false;
-				setAtBottom(false);
-				preBatchScrollHeightRef.current = null;
-				setRenderCount(items.length);
-				setNavigationTarget(id);
-			}} />
-			<div className="chat-column pb-32 pt-4">
-				{visibleItems.map((item, i) => {
+			<ConversationNav
+				items={items}
+				itemRefs={itemRefs}
+				anchorRef={bottomAnchorRef}
+				renderCount={renderCount}
+				onNavigate={(id) => {
+					atBottomRef.current = false;
+					setShowBackToBottom(true);
+					preBatchScrollHeightRef.current = null;
+					setRenderCount(items.length);
+					setNavigationTarget(id);
+				}}
+			/>
+			<div ref={contentColumnRef} className="chat-column pb-32 pt-4">
+				{blocks.map((block, index) => {
+					const isLastBlock = index === blocks.length - 1;
+					const cullOld = index < blocks.length - LIVE_TAIL_NO_CULL_BLOCKS;
+
+					if (block.kind === "activity") {
+						return (
+							<div
+								key={block.id}
+								className={cullOld ? "[content-visibility:auto] [contain-intrinsic-size:auto_48px]" : undefined}
+							>
+								<ActivityGroup
+									entries={block.entries}
+									waitingNext={block.waitingNext}
+									isLastBlock={isLastBlock}
+									turnStreaming={isStreaming}
+									onResolveApproval={onResolveApproval}
+									highlight={searchQuery}
+									highlightActiveId={activeMatchId}
+									workspace={workspace}
+									registerItemRef={registerItemRef}
+								/>
+							</div>
+						);
+					}
+
+					if (block.kind === "interaction") {
+						return (
+							<div
+								key={block.item.id}
+								className={cullOld ? "[content-visibility:auto] [contain-intrinsic-size:auto_160px]" : undefined}
+								ref={(el) => registerItemRef(block.item.id, el)}
+							>
+								<InteractionCard record={block.record} onRespond={onInteractionResponse!} />
+							</div>
+						);
+					}
+
+					const item = block.item;
 					const isActive = item.id === activeMatchId;
 					let content: React.ReactNode;
 					if (item.role === "user") {
-						const responseId = interactionResponseId(item.text);
-						const card = responseId ? interactions.find((record) => record.id === responseId) : undefined;
-						if (
-							card && !item.agentMessage && onInteractionResponse &&
-							(card.delivery === "pending" || visibleItems.some((row) => row.role === "tool" && row.id === card.toolCallId))
-						) return null;
 						content = item.agentMessage ? (
 							<AgentMessageCard item={item} highlight={searchQuery} highlightActive={isActive} />
 						) : (
@@ -1207,40 +1843,48 @@ export function Conversation({
 						);
 					} else if (item.role === "system") {
 						content = <SystemNotice item={item} />;
-					} else if (item.role === "tool") {
-						const interaction = interactions.find(record => record.toolCallId === item.id);
-						content = interaction && onInteractionResponse
-							? <InteractionCard record={interaction} onRespond={onInteractionResponse} />
-							: <ToolCard item={item} compact={visibleItems[i - 1]?.role === "tool"} onResolveApproval={onResolveApproval} highlight={searchQuery} highlightActive={isActive} workspace={workspace} />;
-					} else if (!item.streaming && !item.text && !item.thinking && !(item.images && item.images.length > 0)) {
-						// Skip empty assistant bubbles (turns that produced only tool calls).
-						return null;
+					} else if (item.role === "tool" && item.pendingApproval?.status === "pending") {
+						content = (
+							<ApprovalCard
+								item={item}
+								onResolveApproval={onResolveApproval}
+								highlight={searchQuery}
+								highlightActive={isActive}
+							/>
+						);
 					} else {
 						content = <AssistantMessage item={item} highlight={searchQuery} highlightActive={isActive} />;
 					}
+
 					return (
 						<div
 							key={item.id}
-							className="[content-visibility:auto] [contain-intrinsic-size:auto_180px]"
-							ref={(el) => {
-								if (el) itemRefs.current.set(item.id, el);
-								else itemRefs.current.delete(item.id);
-							}}
+							className={cullOld ? "[content-visibility:auto] [contain-intrinsic-size:auto_160px]" : undefined}
+							ref={(el) => registerItemRef(item.id, el)}
 						>
 							{content}
 						</div>
 					);
 				})}
-				{onInteractionResponse && interactions
-					.filter(record => (record.status === "pending" || record.delivery === "pending") && !visibleItems.some(item => item.id === record.toolCallId))
-					.map(record => <InteractionCard key={record.id} record={record} onRespond={onInteractionResponse} />)}
-				{!atBottom && (
+				{onInteractionResponse &&
+					interactions
+						.filter(
+							(record) =>
+								(record.status === "pending" || record.delivery === "pending") &&
+								!visibleItems.some((item) => item.id === record.toolCallId),
+						)
+						.map((record) => <InteractionCard key={record.id} record={record} onRespond={onInteractionResponse} />)}
+				{showBackToBottom && (
 					<div className="pointer-events-none sticky bottom-4 z-10 -mb-9 flex justify-center">
 						<button
 							type="button"
 							onClick={() => {
 								const container = getScrollContainer();
-								container?.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+								if (container) {
+									atBottomRef.current = true;
+									setShowBackToBottom(false);
+									container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+								}
 							}}
 							className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-muted shadow-md transition-colors hover:text-fg"
 							title={t("conversation.backToBottom")}

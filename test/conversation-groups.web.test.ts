@@ -1,0 +1,218 @@
+import { describe, it, expect } from "vitest";
+import {
+	aggregateGroupFileChanges,
+	buildConversationBlocks,
+	compactDisplayPath,
+	describeToolCall,
+	summarizeActivityGroup,
+} from "../apps/web/src/lib/conversation-groups";
+import type { TimelineItem } from "../apps/web/src/components/Conversation";
+import type { InteractionRecord } from "../apps/web/src/lib/interactions";
+
+function user(id: string, text = "hello"): TimelineItem {
+	return { id, role: "user", title: "You", text, status: "" };
+}
+
+function assistant(id: string, extra: Partial<TimelineItem> = {}): TimelineItem {
+	return { id, role: "assistant", title: "Pizza", text: "", status: "DONE", streaming: false, ...extra };
+}
+
+function cliTool(id: string, command: string, extra: Partial<TimelineItem> = {}): TimelineItem {
+	return {
+		id,
+		role: "tool",
+		title: "cli",
+		text: "",
+		status: "DONE",
+		streaming: false,
+		toolName: "cli",
+		toolArgs: JSON.stringify({ command }),
+		...extra,
+	};
+}
+
+describe("compactDisplayPath", () => {
+	it("keeps short paths intact and trims deeply nested ones to 3 segments", () => {
+		expect(compactDisplayPath("src/App.tsx")).toBe("src/App.tsx");
+		expect(compactDisplayPath("./apps/web/src/components/Conversation.tsx")).toBe("…/src/components/Conversation.tsx");
+	});
+});
+
+describe("describeToolCall", () => {
+	it("parses _read with path and line range", () => {
+		const info = describeToolCall(cliTool("t1", "_read apps/web/src/components/Conversation.tsx 10 90"));
+		expect(info.category).toBe("read");
+		expect(info.verbKey).toBe("read");
+		expect(info.subject).toBe("…/src/components/Conversation.tsx");
+		expect(info.fullSubject).toBe("apps/web/src/components/Conversation.tsx");
+		expect(info.detail).toBe("L10–99");
+	});
+
+	it("parses _edit and _write with semantic verbs", () => {
+		const editInfo = describeToolCall(cliTool("t2", "_edit src/index.ts replace 1:2"));
+		expect(editInfo.category).toBe("edit");
+		expect(editInfo.verbKey).toBe("edit");
+		expect(editInfo.subject).toBe("src/index.ts");
+
+		const writeInfo = describeToolCall(cliTool("t3", "_write docs/notes.md <<EOF\nhi\nEOF"));
+		expect(writeInfo.category).toBe("edit");
+		expect(writeInfo.verbKey).toBe("write");
+		expect(writeInfo.subject).toBe("docs/notes.md");
+	});
+
+	it("classifies read-only shell commands vs mutating/execution commands", () => {
+		expect(describeToolCall(cliTool("s1", "rg -n ToolCard apps/web/src")).category).toBe("search");
+		expect(describeToolCall(cliTool("s2", "cd apps/web && git status")).category).toBe("search");
+		expect(describeToolCall(cliTool("s3", "npm test")).category).toBe("command");
+		expect(describeToolCall(cliTool("s4", "ls > out.txt")).category).toBe("command");
+	});
+
+	it("parses _skill and _tell commands", () => {
+		const skillInfo = describeToolCall(cliTool("k1", "_skill load --name design-taste"));
+		expect(skillInfo.category).toBe("skill");
+		expect(skillInfo.verbKey).toBe("skillLoad");
+		expect(skillInfo.subject).toBe("design-taste");
+
+		const tellInfo = describeToolCall(cliTool("m1", "_tell send --to backend 'please deploy'"));
+		expect(tellInfo.category).toBe("tell");
+		expect(tellInfo.tellInfo).toEqual({ action: "send", to: "backend" });
+
+		const badTell = describeToolCall(cliTool("m2", "_tell status"));
+		expect(badTell.category).toBe("tell");
+		expect(badTell.verbKey).toBe("tell");
+		expect(badTell.subject).toBe("status");
+	});
+});
+
+describe("buildConversationBlocks", () => {
+	it("groups consecutive tools and intermediate thinking-only turns into one activity block", () => {
+		const items: TimelineItem[] = [
+			user("u1", "fix bug"),
+			assistant("a1", { thinking: "Let me inspect the files first." }),
+			cliTool("t1", "_read src/a.ts"),
+			assistant("a2", { thinking: "Found the issue, now editing." }),
+			cliTool("t2", "_edit src/a.ts replace 1:2"),
+			cliTool("t3", "npm test"),
+			assistant("a3", { text: "All fixed!" }),
+		];
+		const blocks = buildConversationBlocks(items, [], false);
+		expect(blocks.map((b) => b.kind)).toEqual(["item", "activity", "item"]);
+		const activity = blocks[1];
+		expect(activity.kind).toBe("activity");
+		if (activity.kind === "activity") {
+			expect(activity.entries.map((e) => `${e.kind}:${e.item.id}`)).toEqual([
+				"thinking:a1",
+				"tool:t1",
+				"thinking:a2",
+				"tool:t2",
+				"tool:t3",
+			]);
+		}
+	});
+
+	it("keeps isolated thinking-only assistant turns standalone when no tools are adjacent", () => {
+		const items: TimelineItem[] = [
+			user("u1"),
+			assistant("a1", { thinking: "Thinking before answering…", streaming: true }),
+		];
+		const blocks = buildConversationBlocks(items, [], false);
+		expect(blocks.map((b) => b.kind)).toEqual(["item", "item"]);
+	});
+
+	it("keeps an active tool group open during inter-tool empty streaming placeholders", () => {
+		const items: TimelineItem[] = [
+			user("u1", "run multi-step task"),
+			cliTool("t1", "git status"),
+			assistant("a-wait", { streaming: true, status: "STREAMING", text: "" }),
+		];
+		const blocks = buildConversationBlocks(items, [], false);
+		expect(blocks.map((b) => b.kind)).toEqual(["item", "activity"]);
+		const activity = blocks[1];
+		expect(activity.kind).toBe("activity");
+		if (activity.kind === "activity") {
+			expect(activity.waitingNext).toBe(true);
+			expect(activity.entries.map((e) => e.item.id)).toEqual(["t1"]);
+		}
+	});
+
+	it("never buries pending tool approvals or interaction cards inside an activity group", () => {
+		const interaction: InteractionRecord = {
+			id: "int-1",
+			toolCallId: "t2",
+			status: "pending",
+			expiresAt: Date.now() + 60_000,
+			card: { title: "Pick one" },
+		} as InteractionRecord;
+
+		const items: TimelineItem[] = [
+			cliTool("t1", "_read src/a.ts"),
+			cliTool("t2", "_interact"),
+			cliTool("t3", "rm -rf build", {
+				pendingApproval: { intentEventId: "ev-1", status: "pending", risk: "dangerous" },
+			}),
+			cliTool("t4", "_read src/b.ts"),
+		];
+		const blocks = buildConversationBlocks(items, [interaction], true);
+		expect(blocks.map((b) => b.kind)).toEqual(["activity", "interaction", "item", "activity"]);
+		expect(blocks[2].kind === "item" && blocks[2].item.id).toBe("t3");
+	});
+});
+
+describe("aggregateGroupFileChanges & summarizeActivityGroup", () => {
+	it("merges repeated edits to the same file into a single summary entry", () => {
+		const items: TimelineItem[] = [
+			cliTool("t1", "_write src/new.ts", {
+				fileChanges: [{ path: "src/new.ts", operation: "create", diff: "+1 a", additions: 1, deletions: 0, toolCallId: "t1" }],
+			}),
+			cliTool("t2", "_edit src/new.ts", {
+				fileChanges: [{ path: "src/new.ts", operation: "modify", diff: "+2 b\n-1 a", additions: 1, deletions: 1, toolCallId: "t2" }],
+			}),
+			cliTool("t3", "_edit src/other.ts", {
+				fileChanges: [{ path: "src/other.ts", operation: "modify", diff: "+5 c", additions: 1, deletions: 0, toolCallId: "t3" }],
+			}),
+		];
+		const merged = aggregateGroupFileChanges(items);
+		expect(merged).toHaveLength(2);
+		expect(merged[0]).toMatchObject({
+			path: "src/new.ts",
+			operation: "create",
+			additions: 2,
+			deletions: 1,
+		});
+		expect(merged[0].diff).toBe("+1 a\n+2 b\n-1 a");
+		expect(merged[1].path).toBe("src/other.ts");
+	});
+
+	it("summarizes counts, errors, wall-clock duration, and images accurately", () => {
+		const blocks = buildConversationBlocks(
+			[
+				cliTool("t1", "_read src/a.ts", { toolStartedAt: 1000, toolDurationMs: 200 }),
+				cliTool("t2", "_read src/b.ts", { toolStartedAt: 1050, toolDurationMs: 250 }),
+				cliTool("t3", "rg foo src", { toolStartedAt: 1300, toolDurationMs: 100 }),
+				cliTool("t4", "npm test", {
+					toolStartedAt: 1400,
+					toolDurationMs: 1200,
+					isError: true,
+					status: "ERROR",
+					toolResult: "FAIL test/a.test.ts",
+					toolImages: ["data:image/png;base64,abc"],
+				}),
+			],
+			[],
+			false,
+		);
+		expect(blocks).toHaveLength(1);
+		const activity = blocks[0];
+		if (activity.kind !== "activity") throw new Error("expected activity");
+		const summary = summarizeActivityGroup(activity.entries);
+		expect(summary.toolCount).toBe(4);
+		expect(summary.counts.read).toBe(2);
+		expect(summary.counts.search).toBe(1);
+		expect(summary.counts.command).toBe(1);
+		expect(summary.errorItems.map((i) => i.id)).toEqual(["t4"]);
+		// Wall-clock span: (1400 + 1200) - 1000 = 1600ms (not 1750ms sum).
+		expect(summary.totalDurationMs).toBe(1600);
+		expect(summary.images).toEqual([{ src: "data:image/png;base64,abc", toolId: "t4" }]);
+		expect(summary.running).toBe(false);
+	});
+});
