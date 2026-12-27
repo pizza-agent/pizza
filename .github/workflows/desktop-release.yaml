@@ -164,6 +164,11 @@ jobs:
         run: |
           if [ "$LABEL" = "linux-x64" ]; then
             npm run build:desktop -- --config tauri.updater.conf.json --bundles deb,rpm,appimage
+          elif [ "$LABEL" = "macos-arm64" ]; then
+            # Apple Silicon starts at macOS 11. Older tags use Tauri's 10.13
+            # default, which cannot compile Whisper's std::filesystem calls.
+            npm run build:desktop -- --config tauri.updater.conf.json \
+              --config '{"bundle":{"macOS":{"minimumSystemVersion":"11.0"}}}'
           else
             npm run build:desktop -- --config tauri.updater.conf.json
           fi
