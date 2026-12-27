@@ -7,7 +7,7 @@
  * eviction. These tests use a fake AgentConnection and tiny intervals.
  */
 
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,6 +129,30 @@ describe("scheduledCwdsOnDisk", () => {
 			makeTask({ maxRuns: 3, runCount: 3 }),
 		]);
 		expect(scheduledCwdsOnDisk(agentDir).size).toBe(0);
+	});
+
+	it("wakes an initialized Main only on a pending dream night without creating a user cron job", () => {
+		const main = join(home, "main");
+		mkdirSync(main);
+		vi.stubEnv("PIZZA_OFFLINE", undefined);
+		const now = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 4, 2, 3, 0).getTime());
+		try {
+			const pending = () => scheduledCwdsOnDisk(agentDir, main).has(normalizeCwd(main));
+			expect(pending()).toBe(false);
+			writeFileSync(join(main, "SOUL.md"), "# Main");
+			expect(pending()).toBe(true);
+			writeFileSync(join(main, ".dreaming.json"), JSON.stringify({ enabled: false }));
+			expect(pending()).toBe(false);
+			writeFileSync(join(main, ".dreaming.json"), JSON.stringify({ enabled: true, date: "2026-05-01", status: "completed" }));
+			expect(pending()).toBe(false);
+			now.mockReturnValue(new Date(2026, 4, 3, 4, 0).getTime());
+			expect(pending()).toBe(true);
+			now.mockReturnValue(new Date(2026, 4, 3, 6, 0).getTime());
+			expect(pending()).toBe(false);
+		} finally {
+			now.mockRestore();
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("includes the main scope via mainDir", () => {

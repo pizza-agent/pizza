@@ -2,8 +2,12 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { initializeMainAgent } from "../src/core/agent/main-agent.js";
-import { listMainJournals, loadMainProfile, readMainDocument, writeMainDocument } from "../src/core/agent/main-profile.js";
+import { compactMemoryIndex, memoryExcerpt, parseMemoryIndex } from "../src/core/agent/memory-index.js";
+import { estimateStringTokens } from "../src/core/compaction/token-estimation.js";
+import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
+import { answerInteraction, createInteraction } from "../src/core/interaction/store.js";
+import { buildMainGreetingPrompt, initializeMainAgent, loadLongTermMemory } from "../src/core/agent/main-agent.js";
+import { listMainJournals, loadMainProfile, saveMainGreetingChoice, readMainDocument, writeMainDocument } from "../src/core/agent/main-profile.js";
 
 describe("main agent profile", () => {
 	let dir: string;
@@ -38,6 +42,65 @@ describe("main agent profile", () => {
 		]));
 		expect(readFileSync(join(roots.memoryDir, "_index.md"), "utf8")).toBe(before);
 	});
+	it("agrees with the prompt on Unicode and Markdown entries without editing the source", async () => {
+		const index = [
+			"# Memory", "- 旅行.md — old", "* [行程](旅行.md) — new", "- `café notes.md` — café", "+ 札记.md: 中文",
+			"- [outside](../secret.md)", "- prose about other.md",
+		].join("\n");
+		const path = join(roots.memoryDir, "_index.md");
+		writeFileSync(path, index);
+		for (const name of ["旅行.md", "café notes.md".normalize("NFD"), "札记.md"]) {
+			writeFileSync(join(roots.memoryDir, name), "Hidden detail");
+		}
+		const result = await loadMainProfile(roots);
+		expect(result.memories.map((m) => m.summary).sort()).toEqual(["café", "new", "中文"]);
+		expect(result.memories.every((m) => m.status === "indexed")).toBe(true);
+		const view = loadLongTermMemory(roots.memoryDir)[0].content;
+		expect(view).not.toMatch(/stale|unindexed|old|Hidden detail/);
+		expect(parseMemoryIndex(view)).toEqual(parseMemoryIndex(index));
+		expect(readFileSync(path, "utf8")).toBe(index);
+	});
+	it("bounds the injected view, preserving complete filenames and intact emoji", () => {
+		const index = Array.from({ length: 200 }, (_, i) => "- 话题" + i + ".md — " + "摘要".repeat(30)).join("\n");
+		const view = compactMemoryIndex(index);
+		expect(estimateStringTokens(view)).toBeLessThanOrEqual(500);
+		expect(view).toContain("- 话题0.md\n");
+		expect(view).toContain("Index shortened");
+		expect(view).not.toContain("摘要");
+		for (const budget of [300, 500]) {
+			const excerpt = memoryExcerpt("🐈".repeat(2000), budget, "Read full file");
+			expect(estimateStringTokens(excerpt)).toBeLessThanOrEqual(budget);
+			expect(excerpt).toMatch(/^🐈+\nRead full file$/u);
+		}
+	});
+
+	it("persists a selected greeting name immediately, without touching unrelated or customized identities", async () => {
+		const store = new SqliteEventStore("main", ":memory:");
+		const path = join(roots.mainDir, "SOUL.md");
+		const template = readFileSync(path, "utf8");
+		const select = async (message: string, skip = false) => {
+			store.append({ type: "USER_MESSAGE", actor_id: "user", thread_id: "a",
+				payload: { content: message, interaction_origin: "requested" } });
+			const card = createInteraction(store, "a", String(store.head_sequence), {
+				title: "称呼", fields: [{ id: "name", type: "select", label: "请选择", options: [{ id: "a", label: "豆豆" }] }],
+			});
+			const { record } = answerInteraction(store, "a", card.id, skip ? { kind: "skip" } : { kind: "submit", values: { name: "a" } });
+			await saveMainGreetingChoice(roots, store, "a", record);
+		};
+		try {
+			await select("show a form");
+			await select(buildMainGreetingPrompt(), true);
+			expect(readFileSync(path, "utf8")).toBe(template);
+			await select(buildMainGreetingPrompt());
+			expect((await loadMainProfile(roots)).soul).toMatchObject({ name: "豆豆", initialized: true });
+			writeFileSync(path, template + "\nPersonal note");
+			await select(buildMainGreetingPrompt());
+			expect(readFileSync(path, "utf8")).toBe(template + "\nPersonal note");
+		} finally {
+			store.close();
+		}
+	});
+
 	it("does not invent a name or a relationship date for placeholders", async () => {
 		const result = await loadMainProfile(roots);
 		expect(result.soul.initialized).toBe(false);

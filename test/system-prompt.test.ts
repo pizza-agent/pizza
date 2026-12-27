@@ -77,6 +77,14 @@ describe("buildSystemPrompt", () => {
 	});
 
 	describe("prompt guidelines", () => {
+		test("limits project navigation guidance to the default workspace prompt", () => {
+			const cwd = process.cwd();
+			const guidance = "use directory listings and filenames";
+			expect(buildSystemPrompt({ cwd })).toContain(guidance);
+			expect(buildSystemPrompt({ cwd, mainAgentBanner: "Welcome" })).not.toContain(guidance);
+			expect(buildSystemPrompt({ cwd, customPrompt: "Custom" })).not.toContain(guidance);
+		});
+
 		test("appends promptGuidelines to default guidelines", () => {
 			const prompt = buildSystemPrompt({
 				selectedTools: ["read", "dynamic_tool"],
@@ -172,6 +180,19 @@ describe("buildSystemPrompt", () => {
 	});
 
 	describe("cli command table formatting", () => {
+		test("keeps examples scoped to available commands and preserves nested edit quotes", () => {
+			const prompt = buildSystemPrompt({
+				cwd: process.cwd(),
+				cli: { commands: [{ name: "_edit", usage: "_edit <path>", description: "Edit" }], shell: false },
+			});
+			expect(prompt).not.toContain('cli("_cron');
+			expect(prompt).not.toContain('cli("_read');
+			const examples = [...prompt.matchAll(/^- cli\((.+)\) - /gm)].map((match) => JSON.parse(match[1]));
+			const edit = examples.find((command) => command.includes("--edits"));
+			const payload = edit.match(/--edits '(.+)'$/)[1];
+			expect(JSON.parse(payload)[0].new).toBe('x = f("a")');
+		});
+
 		test("separates long and multiline usage from description cleanly", () => {
 			const prompt = buildSystemPrompt({
 				cli: {

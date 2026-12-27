@@ -46,6 +46,7 @@ import { SessionFacade } from "./session-facade.js";
 import { SettingsManager } from "../config/settings-manager.js";
 import { DEFAULT_TOOLS, parseToolsOption, type ToolsOptionEntry } from "../tools/index.js";
 import { createBuiltinCliCommands } from "../tools/builtin-cli-commands.js";
+import { createOpenTasksCommand } from "../tools/open-tasks.js";
 import { CommandRegistry } from "../tools/command-registry.js";
 import type { ResolvedCliCommand } from "../tools/command-resolve.js";
 import type { ShellOptions } from "../tools/shell.js";
@@ -163,6 +164,8 @@ export interface CreateSessionFacadeOptions {
 
 	/** Whether this session is the persistent (main) agent. */
 	isMainAgent?: boolean;
+	/** Opt in only for long-lived app sessions holding the Main lock. */
+	enableDreaming?: boolean;
 	/** Main agent working directory (defaults to cwd when isMainAgent). */
 	mainDir?: string;
 	/** Main agent memory directory (defaults to <mainDir>/memory). */
@@ -347,6 +350,11 @@ export async function createSessionFacade(
 		// `_worktree` manages isolated git worktrees as first-class workspaces.
 		worktree: { cwd, agentDir },
 	}).filter((command) => toolsOption.builtins.has(command.name as never));
+	// This overview intentionally spans personal threads. Never widen an
+	// explicit tool allowlist or expose it to thread-isolated SDK tenants.
+	if (isMainAgent && !options.threadId && !options.tools) {
+		builtinCommands.push(createOpenTasksCommand(store, mainDir, agentDir, () => schedulerEngineSlot));
+	}
 	const commandRegistry = new CommandRegistry({
 		builtins: builtinCommands,
 		sdk: toolsOption.commands,
@@ -523,8 +531,21 @@ export async function createSessionFacade(
 	const detachPet = attachPetToSession(store, extensionRunner.getPetContributions());
 	await extensionRunner.emit(options.sessionStartEvent ?? { type: "session_start", reason: "startup" });
 
+	const mainAgent = isMainAgent ? { mainDir, memoryDir: memoryDir ?? getMainMemoryDir(mainDir) } : undefined;
+	let dreaming: SessionFacade["dreaming"];
+	if (mainAgent && options.enableDreaming && !options.threadId && !options.tools) {
+		const { MainDreaming } = await import("../scheduler/dreaming.js");
+		const mainRuntime = runtime;
+		dreaming = new MainDreaming({
+			roots: mainAgent, store,
+			busy: () => mainRuntime.isRunning || mainRuntime.isCompacting,
+			model: () => mainRuntime.getModel(),
+			client: () => mainRuntime.getLlmClient(),
+		});
+	}
 	facade = new SessionFacade({
-		mainAgent: isMainAgent ? { mainDir, memoryDir: memoryDir ?? getMainMemoryDir(mainDir) } : undefined,
+		mainAgent,
+		dreaming,
 		runtime,
 		settingsManager,
 		modelRegistry,

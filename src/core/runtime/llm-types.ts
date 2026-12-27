@@ -46,6 +46,9 @@ export interface LLMClient {
 		systemPrompt?: string;
 		model: ModelConfig;
 		tools?: ToolDefinition[];
+		/** Per-call output budget for bounded background requests. */
+		maxTokens?: number;
+		disableThinking?: boolean;
 		/**
 		 * Optional streaming callback. Fires once per LLM chunk while the call
 		 * is in flight. Reactors use this to emit AGENT_MESSAGE_CHUNK events to

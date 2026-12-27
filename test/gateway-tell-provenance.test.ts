@@ -12,7 +12,7 @@
  * Uses a fake AgentConnection (no real LLM) that records the prompt it receives.
  */
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,8 +40,13 @@ class RecordingAgent implements AgentConnection {
 	}
 	async start(): Promise<void> {}
 	async stop(): Promise<void> {}
-	onEvent(): () => void {
-		return () => {};
+	private listeners = new Set<(event: unknown) => void>();
+	onEvent(listener: (event: unknown) => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+	emit(type: string, payload: object): void {
+		for (const listener of this.listeners) listener({ type, payload });
 	}
 	onExit(): () => void {
 		return () => {};
@@ -410,6 +415,62 @@ describe("gateway tell provenance", () => {
 		expect(entry?.state).toBe("replied");
 		expect(entry?.replyPreview).toBe("the answer");
 		expect(typeof entry?.durationMs).toBe("number");
+	});
+
+	it.each([false, true])("routes replies via the pinned RPC even when the target was busy (%s)", async (busy) => {
+		const dir = mkdtempSync(join(tmpdir(), "pizza-gw-pinned-"));
+		dirs.push(dir);
+		const target = new RecordingAgent(join(dir, "target"));
+		const sender = new RecordingAgent(join(dir, "main"));
+		const send = vi.spyOn(sender, "sendCommand");
+		target.lastAssistantText = "unrelated desktop conversation";
+		target.refusePrompt = target.holdTurn = busy;
+		const originalPrompt = target.prompt.bind(target);
+		vi.spyOn(target, "prompt").mockImplementation(async (message) => {
+			await originalPrompt(message);
+			target.emit("USER_MESSAGE", { content: message });
+			target.emit("AGENT_MESSAGE_END", { content: [{ type: "text", text: "project ready" }] });
+			target.emit("AGENT_TURN_COMPLETED", { reason: "stop" });
+			target.emit("USER_MESSAGE", { content: "another chat" });
+			target.emit("AGENT_MESSAGE_END", { content: [{ type: "text", text: "private" }] });
+		});
+		const origin = { workspaceId: "ws_main", threadId: "A", sessionId: "original" };
+		server = createGatewayServer({
+			socketPath: uniqueSocketPath(),
+			agentDir: dir,
+			createAgent: (cwd) => cwd === target.cwd ? target : sender,
+		});
+		await server.start();
+		const ack = JSON.parse(await sendAndWait(server.socketPath, {
+			type: "tell", id: "pin", to: target.cwd, from: { kind: "agent", id: sender.cwd }, origin, message: "check",
+		}));
+		expect(ack.ok).toBe(true);
+		if (busy) {
+			const status = JSON.parse(await sendAndWait(server.socketPath, { type: "status", id: "pending", activeOnly: true }));
+			expect(status.tells).toMatchObject([{ origin, state: "queued", messageId: ack.messageId }]);
+			expect(target.followUps).toEqual([]);
+			target.refusePrompt = target.holdTurn = false;
+			target.finishTurn();
+		}
+		await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
+			type: "delegation_reply", origin, inReplyTo: ack.messageId, message: expect.stringContaining("project ready"),
+		}), expect.any(Number)));
+		expect(sender.received).toEqual([]);
+		expect(sender.followUps).toEqual([]);
+		expect(target.received).toHaveLength(1);
+		const status = JSON.parse(await sendAndWait(server.socketPath, { type: "status", id: "done", activeOnly: true }));
+		expect(status.tells).toEqual([]);
+	});
+
+	it("returns an immediate refusal for an addressed tell instead of dropping its return address", async () => {
+		const fake = await startWithFake("/target");
+		vi.spyOn(fake, "prompt").mockRejectedValue(new Error("unavailable"));
+		const result = JSON.parse(await sendAndWait(server!.socketPath, {
+			type: "tell", id: "rejected", to: "/target", message: "action", from: { kind: "agent", id: "/main" },
+			origin: { workspaceId: "main", threadId: "A", sessionId: "one" },
+		}));
+		expect(result).toMatchObject({ ok: false, error: "unavailable" });
+		expect(fake.followUps).toEqual([]);
 	});
 
 	it("omits relay=auto when falling back to followUp so the receiver knows to reply explicitly", async () => {
