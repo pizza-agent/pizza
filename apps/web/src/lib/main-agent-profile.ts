@@ -16,6 +16,10 @@ export async function saveMainDocument(sourceId: string, content: string, expect
 	if (!result.data) throw new Error("Missing saved document response");
 	return result.data;
 }
+export async function setMainDreaming(enabled: boolean): Promise<void> {
+	await sendCommandAwait({ type: "main_dreaming", enabled });
+}
+
 export async function getMainJournals(before?: string): Promise<MainJournalPage> {
 	const result = await sendCommandAwait<MainJournalPage>({ type: "main_journal_list", before, limit: 20 });
 	if (!result.data) throw new Error("Missing journal response");

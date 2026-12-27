@@ -84,21 +84,18 @@ export function createPromptBuilder(deps: PromptBuilderDeps): PromptBuilder {
 		const soulFile = isMainAgent ? resourceLoader.getSoulFile?.() : undefined;
 		const userProfile = isMainAgent ? resourceLoader.getUserProfile?.() : undefined;
 		const longTermMemory = isMainAgent ? resourceLoader.getLongTermMemory?.() : undefined;
-		let mainAgentBanner: string | undefined;
 		if (isMainAgent && memoryDir) {
 			const soulPath = mainDir ? getMainSoulPath(mainDir) : undefined;
 			const soulUninitialized = soulFile && soulPath
 				? isSoulUninitialized(soulFile.content, APP_NAME)
 				: false;
-			if (soulUninitialized && soulPath) {
-				mainAgentBanner = `Your identity at ${soulPath} is not yet defined. Help with the current task first. Offer a small optional introduction only when appropriate; never require onboarding before answering.`;
-			}
 			for (const guideline of getMainAgentGuidelines(memoryDir, { soulPath, soulUninitialized })) {
 				promptGuidelines.push(guideline);
 			}
 		}
 
 		let prompt = buildSystemPrompt({
+			isMainAgent,
 			cwd,
 			eventStorePath: deps.eventStorePath,
 			skills: resourceLoader.getSkills().skills,
@@ -118,7 +115,6 @@ export function createPromptBuilder(deps: PromptBuilderDeps): PromptBuilder {
 			soulFile,
 			userProfile,
 			longTermMemory,
-			mainAgentBanner,
 		});
 
 		// Append session-position breadcrumb (~15-40 tokens) so the model

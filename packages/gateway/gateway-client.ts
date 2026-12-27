@@ -8,6 +8,7 @@
  * before the client connects.
  */
 
+import type { DelegationOrigin } from "../protocol/index.js";
 import { connect, type Socket } from "node:net";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.js";
 import {
@@ -135,13 +136,13 @@ export class GatewayClient {
 	 * attaches it to the delivered prompt so the receiving agent knows who
 	 * messaged it (and where to reply).
 	 */
-	async tell(to: string, message: string, from: MessageSource): Promise<TellDelivery> {
+	async tell(to: string, message: string, from: MessageSource, origin?: DelegationOrigin): Promise<TellDelivery> {
 		if (!this.socket) {
 			throw new Error("GatewayClient is not connected — call connect() first");
 		}
 		const id = `t_${++this.requestId}`;
 		const result = await this.sendTell(
-			{ type: "tell", id, to, message, from },
+			{ type: "tell", id, to, message, from, origin },
 			id,
 			GATEWAY_ASYNC_ACK_TIMEOUT,
 			`tell to "${to}" timed out after ${GATEWAY_ASYNC_ACK_TIMEOUT}ms — the message may still have been delivered (the target agent may be busy with a long turn); do not blindly resend`,
@@ -158,13 +159,13 @@ export class GatewayClient {
 
 	/** Ask the gateway for pool status, including the delegation ledger
 	 *  (inflight tells with their states). */
-	async status(): Promise<import("./protocol.js").GatewayStatusResult> {
+	async status(options?: { activeOnly?: boolean }): Promise<import("./protocol.js").GatewayStatusResult> {
 		if (!this.socket) {
 			throw new Error("GatewayClient is not connected — call connect() first");
 		}
 		const id = `s_${++this.requestId}`;
 		const result = await this.sendTell(
-			{ type: "status", id },
+			{ type: "status", id, activeOnly: options?.activeOnly },
 			id,
 			10_000,
 			"gateway status request timed out",

@@ -819,6 +819,7 @@ export async function main(args: string[], options?: MainOptions) {
 				}
 			: undefined,
 		isMainAgent,
+		enableDreaming: isMainAgent && !parsed.noSession && !offlineMode && (appMode === "rpc" || appMode === "interactive"),
 		mainDir,
 		memoryDir,
 		...extras,
@@ -939,6 +940,7 @@ export async function main(args: string[], options?: MainOptions) {
 		}
 
 		printTimings();
+		created.facade.dreaming?.start();
 		await interactiveMode.run();
 		return;
 	}
