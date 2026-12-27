@@ -66,6 +66,11 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 - **Hackable by default**
   App connections via MCP, skills, hooks, extensions, themes — plus JSON-RPC / FS-RPC modes and an SDK for embedding.
 
+- **Pizza Radar**
+  In a local SQLite workspace, open Radar beside the scheduler and choose **New watch**. Radar suggests a repository, default branch and tracked GitHub Actions workflows from your checkout. You can also draft a watch in chat with `_radar propose pizza-agent/pizza ci.yaml main 5`. Sign in with GitHub CLI (`gh`), preview the workflow, compare alert counts for different delays and confirm. Estimates use up to 100 runs from the past seven days and may miss reruns.
+
+  While the gateway is online, Radar checks the latest branch commit every two minutes and again at the alert deadline. Persistent failures appear in the inbox and close on recovery. Monitoring makes no model calls. You can check a watch immediately, adjust its delay, or restore an ignored alert from history. Deleting a watch preserves its history.
+
 ## Quick Start
 
 ### Desktop

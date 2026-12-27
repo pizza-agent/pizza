@@ -191,6 +191,8 @@ export interface CreateSessionFacadeResult {
 	 * is what powers the agent-facing `_cron` built-in cli command.
 	 */
 	setSchedulerEngine?: (engine: SchedulerEngine | undefined) => void;
+	/** Expose the workspace Radar to the CLI after RPC startup. */
+	setRadarEngine?: (engine: import("../radar/engine.js").RadarEngine | undefined) => void;
 	/**
 	 * Build and inject an LLM client after creation. Used when the facade was
 	 * created without a model (first-run setup mode) and a real model is later
@@ -333,12 +335,14 @@ export async function createSessionFacade(
 	// slot that rpc mode fills via the `setSchedulerEngine` escape hatch on the
 	// result. Until then getEngine() returns undefined and `_cron` degrades
 	// gracefully.
+	let radarSlot: import("../radar/engine.js").RadarEngine | undefined;
 	let schedulerEngineSlot: SchedulerEngine | undefined;
 	const builtinCommands = createBuiltinCliCommands(cwd, {
 		read: { autoResizeImages: settingsManager.getImageAutoResize() },
 		// `_skill` is available while any skill is enabled; read live so skills
 		// toggled mid-session are picked up without a restart.
 		skill: { getSkills: () => resourceLoader.getSkills().skills },
+		radar: isMainAgent ? undefined : () => radarSlot,
 		cron: {
 			getEngine: () => schedulerEngineSlot,
 			scope: isMainAgent ? "main" : "workspace",
@@ -564,6 +568,7 @@ export async function createSessionFacade(
 		extensionsResult,
 		modelFallbackMessage,
 		/** Let rpc mode inject the SchedulerEngine once it is created. */
+		setRadarEngine: (engine) => { radarSlot = engine; },
 		setSchedulerEngine: (engine: SchedulerEngine | undefined) => {
 			schedulerEngineSlot = engine;
 		},

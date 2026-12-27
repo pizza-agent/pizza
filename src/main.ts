@@ -865,7 +865,7 @@ export async function main(args: string[], options?: MainOptions) {
 
 		printTimings();
 		const { runRpcModeWithFacade } = await loadRpcMode();
-		await runRpcModeWithFacade(created.facade, { setSchedulerEngine: created.setSchedulerEngine, setLlmClient: created.setLlmClient });
+		await runRpcModeWithFacade(created.facade, { setRadarEngine: created.setRadarEngine, setSchedulerEngine: created.setSchedulerEngine, setLlmClient: created.setLlmClient });
 		return;
 	}
 

@@ -796,6 +796,7 @@ export type TypedEvent =
 	| CheckpointCreatedEvent
 	| ModelChangedEvent
 	| ThinkingLevelChangedEvent
+	| (EventBase & { type: "RADAR_CHANGED"; payload: import("../radar/engine.js").RadarChange })
 	| DreamRunEvent
 	| RuntimeErrorEvent
 	| BrowserTabOpenedEvent

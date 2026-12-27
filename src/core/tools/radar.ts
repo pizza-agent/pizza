@@ -1,0 +1,28 @@
+import { Type } from "@sinclair/typebox";
+import { defineTool } from "../extensions/types.js";
+import type { RadarEngine } from "../radar/engine.js";
+
+export function createRadarTool(getEngine: () => RadarEngine | undefined) {
+	return defineTool({
+		name: "radar",
+		label: "Radar",
+		description: "Inspect CI incidents and draft GitHub Actions watches",
+		promptGuidelines: ["For CI monitoring use _radar propose owner/repo workflow.yml branch minutes. Ask the user to preview and confirm in Radar. Drafts do not start monitoring."],
+		parameters: Type.Object({ args: Type.Array(Type.String()) }),
+		async execute(_id, { args }) {
+			const engine = getEngine();
+			if (!engine) throw new Error("Radar requires a local RPC workspace");
+			const [op, repo, workflow, branch = "main", minutes = "5"] = args;
+			let result: unknown;
+			if (op === "propose" && args.length >= 3 && args.length <= 5) {
+				result = { draft: engine.propose({ repo, workflow, branch, waitMinutes: Number(minutes) }), enabled: false };
+			} else if (op === "list" && args.length === 1) {
+				result = engine.snapshot();
+			} else if (op === "explain" && args.length === 2) {
+				result = engine.snapshot().items.find(item => item.id === repo);
+				if (!result) throw new Error("Unknown incident");
+			} else throw new Error("See _radar --help");
+			return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };
+		},
+	});
+}

@@ -1,3 +1,5 @@
+import { radarSuggestions } from "../../src/core/radar/suggestions.js";
+import { RadarEngine, radarMarker } from "../../src/core/radar/engine.js";
 import type { SessionProjection } from "../../src/core/projection/session-projection.js";
 import { deliverDelegationReply } from "./delegation.js";
 import { InteractionDelivery } from "../../src/core/interaction/delivery.js";
@@ -650,6 +652,8 @@ export interface RunRpcModeOptions {
 	 * after the facade exists; handed back via the facade-factory escape hatch.
 	 */
 	setSchedulerEngine?: (engine: SchedulerEngine | undefined) => void;
+	/** Expose the workspace Radar to the CLI after RPC startup. */
+	setRadarEngine?: (engine: import("../../src/core/radar/engine.js").RadarEngine | undefined) => void;
 	/**
 	 * Build and inject an LLM client into the runtime. Used by reload_providers
 	 * when the facade was created without a model (first-run setup mode) and a
@@ -897,6 +901,19 @@ export async function runRpcModeWithFacade(
 	// Hand the live engine to the facade's cli tool so the agent-facing
 	// `_cron` built-in command can list/create/pause/resume/delete/run the
 	// same tasks the UI manages via the schedule_* RPCs.
+	let radar: RadarEngine | undefined;
+	const log = schedulerWorkspaceId && facade.runtime.getRadarLog?.();
+	if (log && schedulerWorkspaceId) {
+		try {
+			radar = new RadarEngine(log, radarMarker(schedulerWorkspaceId), () => scheduler.ownsDispatchScope);
+			radar.onPassive(() => {
+				if (!scheduler.canDispatch) scheduler.reload();
+			});
+			options?.setRadarEngine?.(radar);
+		} catch (e) {
+			console.error("Radar initialization failed", e);
+		}
+	}
 	options?.setSchedulerEngine?.(scheduler);
 
 	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
@@ -1122,6 +1139,7 @@ export async function runRpcModeWithFacade(
 		}
 		unsubscribe?.();
 		interactionDelivery?.dispose();
+		radar?.dispose();
 		scheduler.dispose();
 		await facade.disposeAsync();
 		await ptyServer?.close().catch(() => {});
@@ -2098,6 +2116,12 @@ export async function runRpcModeWithFacade(
 			});
 		}
 
+			case "radar": {
+				if (!radar || !schedulerWorkspaceId) return error(id, "radar", "Radar requires a local SQLite workspace");
+				if (!workspaceIdMatches(command.workspaceId, schedulerWorkspaceId)) return error(id, "radar", "Workspace mismatch");
+				if (command.request.op === "suggest") return success(id, "radar", await radarSuggestions(facade.runtime.cwd));
+				return success(id, "radar", await radar.handle(command.request));
+			}
 			case "schedule_list": {
 				return success(id, "schedule_list", { tasks: scheduler.list() });
 			}

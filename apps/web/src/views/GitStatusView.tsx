@@ -632,7 +632,7 @@ export default function GitStatusView({ workspace }: { workspace?: string | null
 										{worktrees.map((wt) => {
 											const isCurrent = samePath(wt.path, cwd);
 											const missing = Boolean(wt.prunable || wt.exists === false);
-											const label = wt.branch || (wt.detached ? wt.head : wt.path.split(/[\\/]/).pop() || wt.path);
+											const label = wt.branch || (wt.detached ? wt.head.slice(0, 7) : wt.path.split(/[\\/]/).pop() || wt.path);
 											return (
 												<button
 													key={wt.path}

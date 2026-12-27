@@ -67,6 +67,11 @@ Pizza 是一个事件驱动的 agent，没有 `while true`。你的每一次对�
 - **天生可折腾**
   应用连接（MCP 协议）、skills、hooks、extensions、主题，外加 JSON-RPC / FS-RPC 模式和 SDK 可以嵌入。
 
+- **Pizza Radar**
+  在本地 SQLite 工作区点击定时任务旁的雷达图标，选择**新增监听**。Radar 会从当前工作区识别仓库、默认分支和已纳入 Git 的 GitHub Actions 工作流。也可以让 Pizza 在对话中用 `_radar propose pizza-agent/pizza ci.yaml main 5` 生成草案。登录 GitHub CLI（`gh`）后试跑，对比不同等待时间的预计提醒次数，再确认启用。试跑取最近七天、最多 100 次运行，重跑记录可能不完整。
+
+  Gateway 在线时，Radar 每两分钟检查一次分支最新提交，到期复查。持续失败才会提醒，重跑成功后自动关闭。监听不调用模型。可以随时立即检查、调整等待时间，也可以从历史记录恢复已忽略的提醒。删除规则会保留历史记录。
+
 ## 快速开始
 
 ### 桌面应用

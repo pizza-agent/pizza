@@ -152,6 +152,10 @@ export class SchedulerScopeLock {
 		return existing && existing.pid !== process.pid ? existing.pid : null;
 	}
 
+	ownsFile(): boolean {
+		return this.held && readLock(this.path)?.pid === process.pid;
+	}
+
 	get isHeld(): boolean {
 		return this.held;
 	}

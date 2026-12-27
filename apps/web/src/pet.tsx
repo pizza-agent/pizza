@@ -28,6 +28,19 @@ import type { MainAgentProfile } from "./lib/main-agent-profile";
 function PetFloat() {
 	const { t } = useTranslation();
 	const { pet, loaded, actions, act, activity } = usePet();
+	const [radarCount, setRadarCount] = useState(0);
+	useEffect(() => {
+		if (typeof BroadcastChannel === "undefined") return;
+		const channel = new BroadcastChannel("pizza-radar");
+		let timer: ReturnType<typeof setTimeout>;
+		channel.onmessage = ({ data }) => {
+			if (!Number.isSafeInteger(data?.unread) || data.unread < 1) return;
+			setRadarCount(data.unread);
+			clearTimeout(timer);
+			timer = setTimeout(() => setRadarCount(0), 8000);
+		};
+		return () => { clearTimeout(timer); channel.close(); };
+	}, []);
 	const [ready, setReady] = useState(false);
 	const [hover, setHover] = useState(false);
 	const [chatOpen, setChatOpen] = useState(false);
@@ -106,6 +119,7 @@ function PetFloat() {
 				<PetFigure mood={activity?.mood ?? pet?.mood} look={look} scale={pet?.scale} onReady={() => setReady(true)} />
 			</button>
 		</div>
+		{!showChat && radarCount > 0 && <span role="status" style={{ ...petChipStyle, position: "absolute", top: 98 }}>Pizza Radar · {radarCount}</span>}
 		{showChat && <div data-nodrag onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ position: "absolute", top: 96, left: 22, width: 256, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
 			{pet && <span style={{ ...petChipStyle, fontSize: 10 }}>{name}</span>}
 			<PetChatPill input={input} setInput={setInput} onSend={sendPrompt} sending={busy} error={error} sent={sent} autoFocus={chatOpen} onActive={() => setChatOpen(true)} />

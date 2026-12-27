@@ -132,6 +132,18 @@ export class EventSourcedRuntime {
 	 * truncation never chops context the provider already accepted), so it
 	 * cannot serve as the declared term anymore. */
 	private declaredContextBudget: number;
+	getRadarLog(): import("../radar/engine.js").RadarLog | undefined {
+		const store = this.rawStore;
+		if (!(store instanceof SqliteEventStore)) return undefined;
+		return {
+			read: after_sequence => store.query({ types: ["RADAR_CHANGED"], after_sequence }),
+			append: (payload, sequence) => store.appendBatch([{
+				type: "RADAR_CHANGED", actor_id: "runtime", payload,
+				correlation_id: payload.items[0]?.id ?? payload.rule?.id ?? payload.deleted,
+			}], { type: "RADAR_CHANGED", sequence })[0],
+		};
+	}
+
 	private readonly rawStore: EventStore;
 
 	/** Working directory for this runtime */

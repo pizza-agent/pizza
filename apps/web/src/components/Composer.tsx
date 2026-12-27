@@ -14,6 +14,7 @@ import {
 	type RejectedAttachment,
 } from "@/lib/file-attachment";
 import { FileAttachmentIcon } from "@/components/FileAttachmentIcon";
+import { RadarMenu } from "@/components/RadarMenu";
 import { ScheduleMenu } from "@/components/ScheduleMenu";
 import { MentionMenu, type MentionCategory, type MentionItem } from "@/components/MentionMenu";
 import { SlashMenu } from "@/components/SlashMenu";
@@ -2041,6 +2042,8 @@ ${insert}`;
 							)}
 							</div>
 							{/* Scheduled tasks — popover with this workspace's tasks + inline editor */}
+							<RadarMenu key={workspace} workspace={workspace} disabled={!sidecarReady}
+								analyze={text => setInput(previous => previous ? previous + "\n" + text : text)} />
 							<ScheduleMenu
 								workspace={workspace}
 								disabled={!sidecarReady}

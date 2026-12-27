@@ -72,6 +72,7 @@ export type ParsedBuiltinToolInput =
 				file?: string;
 			};
 	  }
+	| { command: "radar"; input: { args: string[] } }
 	  |
 		{
 			command: "cron";
@@ -205,6 +206,7 @@ export function parseBuiltinToolInput(
 			return { command: "history_tree", input: parseHistoryTreeInput(args) };
 		case "skill":
 			return { command: "skill", input: parseSkillInput(args) };
+		case "radar": return { command: "radar", input: { args } };
 		case "cron":
 			return { command: "cron", input: parseCronInput(args, heredoc) };
 		case "tell":
@@ -1072,6 +1074,8 @@ export function getBuiltinCommandHelp(command: string): string | undefined {
 				"  What files changed in the last commit?",
 				"  EOF",
 			].join("\n");
+		case "radar":
+			return "_radar list | explain <incidentId> | propose <owner/repo> <workflow.yml or ID> [branch] [minutes]. Draft only. Review in Radar.";
 		case "cron":
 			return [
 				"_cron - Manage scheduled/cron jobs",
@@ -1162,5 +1166,5 @@ export function getBuiltinCommandHelpForArgs(command: string, args: string[]): s
 	return getBuiltinCommandHelp(command);
 }
 
-export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_cron", "_tell", "_worktree"] as const;
+export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_radar", "_cron", "_tell", "_worktree"] as const;
 export type BuiltinCommand = (typeof BUILTIN_COMMANDS)[number];

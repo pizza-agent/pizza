@@ -141,6 +141,20 @@ describe("runRpcModeWithFacade", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("scopes Radar to the attached workspace", async () => {
+		const facade = createFacade();
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const workspaceId = facade.getProjection().getDescriptor().workspace_id;
+		const command = { type: "radar", workspaceId, request: { op: "list" } };
+		rpcIo.lineHandler!(JSON.stringify({ ...command, id: "list" }));
+		rpcIo.lineHandler!(JSON.stringify({ ...command, id: "wrong", workspaceId: "/other" }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "list", success: true, data: expect.objectContaining({ rules: [] }) }));
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "wrong", success: false }));
+		});
+	});
+
 	it("returns backend capabilities and preserves the request ID on unsupported commands", async () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
