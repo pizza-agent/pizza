@@ -12,6 +12,7 @@ import { firstPureCommandSegment, hasShellControlSyntax, splitShellWords } from 
 import { isHelpRequest, parseBuiltinCommand } from "./builtin-commands.js";
 import type { CliCommandSource, CommandRegistry } from "./command-registry.js";
 import { checkShellPolicy, type ShellOptions } from "./shell.js";
+import { getShellConfig, type ShellKind } from "../../utils/shell.js";
 import { validateToolArguments } from "./argument-validation.js";
 
 export type ResolvedCliCommand =
@@ -214,7 +215,17 @@ export function resolveCliCommand(rawCommand: string, context: ResolveCliCommand
 				`Available commands: ${availableNames(context.registry)}.`,
 		};
 	}
-	const violation = checkShellPolicy(raw, context.shell.policy);
+	const policy = context.shell.policy;
+	let shellKind: ShellKind = "bash";
+	if (policy && (policy.allow || policy.deny)) {
+		try {
+			shellKind = getShellConfig(context.shell.shellPath).kind ?? "bash";
+		} catch {
+			// The shell itself will report a missing custom path at execution time.
+			shellKind = "bash";
+		}
+	}
+	const violation = checkShellPolicy(raw, policy, shellKind);
 	if (violation) return { kind: "unavailable", raw, reason: violation };
 	return { kind: "shell", raw };
 }

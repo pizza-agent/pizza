@@ -15,9 +15,11 @@ import {
 	killProcessTree,
 	trackDetachedChildPid,
 	untrackDetachedChildPid,
+	type ShellKind,
 } from "../../utils/shell.js";
 import { makePrivateLogPath, PRIVATE_LOG_MODE } from "../../utils/temp-files.js";
 import { splitShellSegments, splitShellWords } from "../exec/shell-words.js";
+import { powerShellCommandFirstWords } from "../exec/powershell-words.js";
 import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateTail } from "./truncate.js";
 
 /**
@@ -177,7 +179,8 @@ function matchesRule(word: string, rule: string | RegExp): boolean {
  * First words of every segment a shell would run: chained segments
  * (&&, ||, ;, |, newline) plus command substitutions ($(...) and `...`).
  */
-export function shellCommandFirstWords(command: string): string[] {
+export function shellCommandFirstWords(command: string, shellKind: ShellKind = "bash"): string[] {
+	if (shellKind === "powershell") return powerShellCommandFirstWords(command);
 	const pieces = [command];
 	for (const match of command.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) {
 		pieces.push(match[1] ?? match[2] ?? "");
@@ -195,9 +198,9 @@ export function shellCommandFirstWords(command: string): string[] {
 }
 
 /** Returns a violation message, or undefined when the command passes the policy. */
-export function checkShellPolicy(command: string, policy: ShellPolicy | undefined): string | undefined {
+export function checkShellPolicy(command: string, policy: ShellPolicy | undefined, shellKind: ShellKind = "bash"): string | undefined {
 	if (!policy || (!policy.allow && !policy.deny)) return undefined;
-	for (const word of shellCommandFirstWords(command)) {
+	for (const word of shellCommandFirstWords(command, shellKind)) {
 		if (policy.deny?.some((rule) => matchesRule(word, rule))) {
 			return `Shell command "${word}" is denied by the session's shell policy.`;
 		}
