@@ -24,6 +24,7 @@
 
 import { WebSocketServer, type WebSocket } from "ws";
 import { spawnMinimalPty, resolveNativeDir, type MinimalPty } from "./unix-pty.js";
+import { resolvePtyShell } from "./pty-shell.js";
 
 /**
  * Backend-agnostic PTY process handle. Both node-pty (dev/Node) and the
@@ -128,7 +129,8 @@ export async function startPtyServer(options: PtyServerOptions = {}): Promise<Pt
 			const rows = opts.rows && opts.rows > 0 ? opts.rows : 24;
 			const cwd = opts.cwd?.trim() ? opts.cwd : defaultCwd;
 			try {
-				const proc = await spawnPty(process.env.SHELL || "sh", [], {
+				const { file, args } = resolvePtyShell();
+				const proc = await spawnPty(file, args, {
 					cols,
 					rows,
 					cwd,
