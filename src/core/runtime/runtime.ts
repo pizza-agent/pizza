@@ -12,7 +12,7 @@ import type { InteractionOrigin } from "../event-store/events.js";
 import type { EventBase, ImageContent, FileAttachment } from "../event-store/types.js";
 import type { EventStore, SubscribeOptions } from "../event-store/store.js";
 import type { SessionDescriptor } from "../projection/types.js";
-import type { ToolRegistry, ApprovalHandler } from "../intent/types.js";
+import type { ToolRegistry, ApprovalHandler, ResolvedToolCall } from "../intent/types.js";
 import type { LLMClient, ModelConfig, ToolDefinition } from "./llm-types.js";
 import { SqliteEventStore } from "../event-store/sqlite-store.js";
 import { ThreadScopedStore } from "../event-store/thread-scoped-store.js";
@@ -21,7 +21,7 @@ import { deriveWorkspaceId, getEventDatabasePath } from "../event-store/workspac
 import { SessionManager } from "../projection/session-manager.js";
 import { SessionProjection } from "../projection/session-projection.js";
 import { TimelineProjection, type TimelineQueryOptions } from "../projection/timeline-projection.js";
-import { IntentClassifier, type ClassifierConfig } from "../intent/classifier.js";
+import { IntentClassifier, needsRuntimeApproval, type ClassifierConfig } from "../intent/classifier.js";
 import { Reactor } from "./reactor.js";
 import { generateRunId, TurnState } from "./turn-state.js";
 import type { CheckpointRef, RuntimeAdapter, RuntimeStatus } from "./types.js";
@@ -704,6 +704,12 @@ export class EventSourcedRuntime {
 
 	getProjection(): SessionProjection {
 		return this.sessionManager?.getActiveSession() ?? this._createDefaultProjection();
+	}
+
+	/** Nested calls must honor the same live approval gates as top-level calls. */
+	requiresToolApproval(name: string, args: Record<string, unknown>, resolved?: ResolvedToolCall): boolean {
+		const intent = this.classifier.classify(name, args, resolved);
+		return needsRuntimeApproval(intent.requires_approval, intent, this.turnState.allowedCategories);
 	}
 
 	getTools(): ToolDefinition[] {

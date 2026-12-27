@@ -225,7 +225,12 @@ export function createReadToolDefinition(
 									selectedContent = allLines.slice(startLine).join("\n");
 								}
 								// Apply truncation, respecting both line and byte limits.
-								const truncation = truncateHead(selectedContent);
+								const maxBytes = ctx?.maxOutputBytes;
+								if (maxBytes !== undefined && Buffer.byteLength(selectedContent) > maxBytes) {
+									throw new Error("Read exceeds the caller's byte limit. Use offset and limit.");
+								}
+								const truncation = truncateHead(selectedContent, maxBytes === undefined
+									? undefined : { maxBytes, maxLines: Infinity });
 								let outputText: string;
 								if (truncation.firstLineExceedsLimit) {
 									// First line alone exceeds the byte limit. Point the model at a bash fallback.

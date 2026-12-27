@@ -511,7 +511,14 @@ export async function blockToModelContent(
 export async function limitTextOutput(
 	text: string,
 	extraBlocks: ImageContent[] = [],
+	maxOutputBytes?: number,
 ): Promise<{ content: (TextContent | ImageContent)[]; fullOutputPath?: string }> {
+	// An internal consumer needs an intact JSON envelope. Only model-facing
+	// output may be shortened and written to a continuation file.
+	if (maxOutputBytes !== undefined) {
+		if (Buffer.byteLength(text) > maxOutputBytes) throw agentCliErrors.execution("Tool output exceeds the caller's byte limit");
+		return { content: [{ type: "text", text }, ...extraBlocks] };
+	}
 	const truncation = truncateMiddle(text, MCP_OUTPUT_MAX_BYTES);
 	if (!truncation.truncated) {
 		return { content: [{ type: "text", text }, ...extraBlocks] };
@@ -1162,6 +1169,7 @@ async function handleResourceCommand(
 	kind: "resources" | "templates" | "resource",
 	rest: string[],
 	signal: AbortSignal | undefined,
+	maxOutputBytes?: number,
 ): Promise<AgentToolResult<any>> {
 	const conn = server.connection!;
 	const serverName = server.entry.name;
@@ -1186,7 +1194,7 @@ async function handleResourceCommand(
 					...("nextCursor" in page && page.nextCursor ? { nextCursor: page.nextCursor } : {}),
 				},
 			};
-			const { content, fullOutputPath } = await limitTextOutput(JSON.stringify(payload, null, 2));
+			const { content, fullOutputPath } = await limitTextOutput(JSON.stringify(payload, null, 2), [], maxOutputBytes);
 			return {
 				content,
 				details: { server: serverName, tool: "resources", ...(fullOutputPath ? { fullOutputPath } : {}) },
@@ -1203,7 +1211,7 @@ async function handleResourceCommand(
 				...("nextCursor" in page && page.nextCursor ? { nextCursor: page.nextCursor } : {}),
 			},
 		};
-		const { content, fullOutputPath } = await limitTextOutput(JSON.stringify(payload, null, 2));
+		const { content, fullOutputPath } = await limitTextOutput(JSON.stringify(payload, null, 2), [], maxOutputBytes);
 		return {
 			content,
 			details: { server: serverName, tool: "templates", ...(fullOutputPath ? { fullOutputPath } : {}) },
@@ -1232,6 +1240,7 @@ async function handleResourceCommand(
 	const { content, fullOutputPath } = await limitTextOutput(
 		textPart || `Resource ${uri} is empty.`,
 		images,
+		maxOutputBytes,
 	);
 	return {
 		content,
@@ -1325,7 +1334,7 @@ export function createAgentCliBuiltinCommand(host: AgentCliHost): CliCommandDefi
 					!tools.some((t) => t.name === toolName) &&
 					conn.hasResources
 				) {
-					return await handleResourceCommand(server, toolName, rest, signal);
+					return await handleResourceCommand(server, toolName, rest, signal, ctx?.maxOutputBytes);
 				}
 
 				// 2. Find tool definition
@@ -1445,7 +1454,7 @@ export function createAgentCliBuiltinCommand(host: AgentCliHost): CliCommandDefi
 					outputText = JSON.stringify(envelope, null, 2);
 				}
 
-				const { content, fullOutputPath } = await limitTextOutput(outputText, images);
+				const { content, fullOutputPath } = await limitTextOutput(outputText, images, ctx?.maxOutputBytes);
 				return {
 					content,
 					details: {

@@ -129,6 +129,10 @@ export type AgentMessage =
 
 /** Tool execution result returned to the LLM. */
 export interface AgentToolResult<T = unknown> {
+	/** Report a failed execution while retaining structured details for the UI. */
+	isError?: boolean;
+	/** Completed edits made by nested calls, including before a later error. */
+	fileMutations?: import("../event-store/types.js").FileMutation[];
 	/** Text or image content returned to the model. */
 	content: (TextContent | ImageContent)[];
 	/** Optional structured payload for logs/UI. */
@@ -147,12 +151,13 @@ export interface AgentTool<TParameters extends TSchema = TSchema, TDetails = unk
 	prepareArguments?: (args: unknown) => Static<TParameters>;
 	/** Resolve a call once before approval (classifier / tool_call hook / execute share it). */
 	resolve?: (args: Static<TParameters>, toolCallId: string) => import("../intent/types.js").ResolvedToolCall | undefined;
-	/** Execute the tool call. Throw on failure. */
+	/** Execute the tool call. Throw on failure or return isError with details. */
 	execute: (
 		toolCallId: string,
 		params: Static<TParameters>,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TDetails>,
+		maxOutputBytes?: number,
 	) => Promise<AgentToolResult<TDetails>>;
 }
 

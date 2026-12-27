@@ -82,7 +82,7 @@ export class AgentToolAdapter implements ToolExecutor {
 	private metadata: ToolMetadata;
 	private preparedCalls = new Map<string, { raw: string; normalized: string; args: Record<string, unknown> }>();
 
-	constructor(private tool: AgentTool<any, any>) {
+	constructor(private tool: AgentTool<any, any>, private readonly discardResolution?: (id: string) => void) {
 		const category = inferCategory(tool.name);
 		this.metadata = {
 			name: tool.name,
@@ -100,13 +100,21 @@ export class AgentToolAdapter implements ToolExecutor {
 			const prepared = options?.arguments_prepared ? args : this.prepareArguments(args, toolCallId);
 			if (options?.arguments_prepared) validateToolArguments(this.tool.parameters, prepared);
 			this.preparedCalls.delete(toolCallId);
-			const result = await this.tool.execute(toolCallId, prepared, options?.signal, options?.onUpdate);
+			const result = await this.tool.execute(
+				toolCallId, prepared, options?.signal, options?.onUpdate, options?.max_output_bytes,
+			);
 
 			const executionResult: ToolExecutionResult = {
 				content: result.content.map((block) => ({ ...block })),
 				details: result.details,
-				is_error: false,
+				is_error: result.isError === true,
 			};
+
+			if (result.fileMutations?.length) executionResult.file_mutations = result.fileMutations;
+			if (executionResult.is_error) {
+				executionResult.error_message = result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+				return executionResult;
+			}
 
 			// Detect file mutations
 			const mutations = inferFileMutations(this.tool.name, executionResult);
@@ -124,6 +132,11 @@ export class AgentToolAdapter implements ToolExecutor {
 				error_message: msg,
 			};
 		}
+	}
+
+	discardPreparedCall(toolCallId: string): void {
+		this.preparedCalls.delete(toolCallId);
+		this.discardResolution?.(toolCallId);
 	}
 
 	prepareArguments(args: Record<string, unknown>, toolCallId: string): Record<string, unknown> {

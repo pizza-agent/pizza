@@ -103,6 +103,8 @@ export interface ToolExecutionUpdate {
 
 /** Runtime-provided execution context for a tool call. */
 export interface ToolExecutionOptions {
+	/** Internal consumers can request full text up to this many bytes. */
+	max_output_bytes?: number;
 	tool_call_id?: string;
 	/** Arguments were already normalized before approval; validate without preparing again. */
 	arguments_prepared?: boolean;
@@ -113,11 +115,15 @@ export interface ToolExecutionOptions {
 /** Tool registry interface */
 export interface ToolRegistry {
 	get(name: string): ToolExecutor | undefined;
+	/** Live registries identify the definition checked before approval, even across wrapper rebuilds. */
+	getIdentity?(name: string): object | undefined;
 	list(): string[];
 }
 
 /** Tool executor interface */
 export interface ToolExecutor {
+	/** Release pre-approval state when a call is blocked or cancelled. */
+	discardPreparedCall?(toolCallId: string): void;
 	prepareArguments?(args: Record<string, unknown>, toolCallId: string): Record<string, unknown>;
 	execute(args: Record<string, unknown>, options?: ToolExecutionOptions): Promise<ToolExecutionResult>;
 	/** Resolve a call once before approval (see ResolvedToolCall). */
