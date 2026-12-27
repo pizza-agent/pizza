@@ -8,6 +8,7 @@
 import { compactWithDeadline } from "./compaction-deadline.js";
 
 import type { AgentMessage } from "../agent/types.js";
+import type { InteractionOrigin } from "../event-store/events.js";
 import type { EventBase, ImageContent, FileAttachment } from "../event-store/types.js";
 import type { EventStore, SubscribeOptions } from "../event-store/store.js";
 import type { SessionDescriptor } from "../projection/types.js";
@@ -201,6 +202,7 @@ export class EventSourcedRuntime {
 	 */
 	async prompt(
 		text: string, images?: ImageContent[], files?: FileAttachment[], expectedThreadId?: string,
+		interactionOrigin?: InteractionOrigin,
 	): Promise<void> {
 		if (this._isProcessing) {
 			throw new Error(
@@ -290,7 +292,7 @@ export class EventSourcedRuntime {
 			const userMessage = this.store.append({
 				actor_id: "user",
 				type: "USER_MESSAGE",
-				payload: { content: text, images, files },
+				payload: { content: text, images, files, ...(interactionOrigin && { interaction_origin: interactionOrigin }) },
 			});
 			promptThreadId = userMessage.thread_id;
 
@@ -314,6 +316,10 @@ export class EventSourcedRuntime {
 	 */
 	get isRunning(): boolean {
 		return this._isProcessing;
+	}
+
+	get isCompacting(): boolean {
+		return Boolean(this._idleCompaction || this.reactor?.isCompacting);
 	}
 
 	get signal(): AbortSignal | undefined {
@@ -363,16 +369,16 @@ export class EventSourcedRuntime {
 	 * Inject a steer message — interrupts the current turn and delivers the message
 	 * as a follow-up after the current turn settles.
 	 */
-	steer(text: string, images?: ImageContent[], files?: FileAttachment[]): void {
+	steer(text: string, images?: ImageContent[], files?: FileAttachment[], origin?: InteractionOrigin): void {
 		if (!this._isProcessing) {
 			// Idle: there is no turn to interrupt and no live reactor to pick up a
 			// bare USER_MESSAGE — run it as a normal prompt cycle so it is actually
 			// answered. If we lose a race with a concurrent prompt(), queue it as a
 			// follow-up instead. Only the already-processing race is downgraded —
 			// real prompt failures (LLM/tool errors) must not be silently re-queued.
-			this.prompt(text, images, files).catch((err: unknown) => {
+			this.prompt(text, images, files, undefined, origin).catch((err: unknown) => {
 				if (err instanceof Error && err.message.includes("already processing")) {
-					this.followUp(text, images, files);
+					this.followUp(text, images, files, origin);
 				}
 			});
 			return;
@@ -380,7 +386,7 @@ export class EventSourcedRuntime {
 		this.store.append({
 			actor_id: "user",
 			type: "USER_INTERRUPT",
-			payload: { content: text, images, files, reason: "steer" },
+			payload: { content: text, images, files, reason: "steer", ...(origin && { interaction_origin: origin }) },
 		});
 	}
 
@@ -485,11 +491,11 @@ export class EventSourcedRuntime {
 	 * Queue a follow-up message — delivered after the current turn naturally completes.
 	 * If the runtime is not processing, queues it for the next prompt.
 	 */
-	followUp(text: string, images?: ImageContent[], files?: FileAttachment[]): void {
+	followUp(text: string, images?: ImageContent[], files?: FileAttachment[], origin?: InteractionOrigin): void {
 		this.store.append({
 			actor_id: "user",
 			type: "USER_FOLLOWUP_QUEUED",
-			payload: { content: text, images, files, run_id: this.turnState.runId },
+			payload: { content: text, images, files, run_id: this.turnState.runId, ...(origin && { interaction_origin: origin }) },
 		});
 	}
 
@@ -659,6 +665,11 @@ export class EventSourcedRuntime {
 	 */
 	setLlmClient(llmClient: LLMClient): void {
 		this.config.llmClient = llmClient;
+	}
+
+	/** Current client, including a provider configured after startup. */
+	getLlmClient(): LLMClient | undefined {
+		return this.config.llmClient;
 	}
 
 	getModel(): ModelConfig {

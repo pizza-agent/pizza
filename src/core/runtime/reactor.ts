@@ -581,7 +581,7 @@ export class Reactor {
 		this._turnInFlight = true;
 
 		// Run before_agent_start extension hooks so system-prompt injections
-		// (e.g. built-in extensions like agent-browser) apply to this turn.
+		// (e.g. configured MCP servers) apply to this turn.
 		// Fires once per user prompt — not per tool-results round.
 		if (this.config.beforeAgentStart) {
 			try {
@@ -1618,10 +1618,12 @@ export class Reactor {
 			});
 			return;
 		}
+		const source = next.sourceEventId ? this.config.store.get(next.sourceEventId) : undefined;
+		const origin = (source?.payload as { interaction_origin?: string } | undefined)?.interaction_origin;
 		this._emit({
 			actor_id: "user",
 			type: "USER_MESSAGE",
-			payload: { content: next.content, images: next.images },
+			payload: { content: next.content, images: next.images, ...(origin && { interaction_origin: origin }) },
 			caused_by: next.sourceEventId ?? causedByFallback,
 		});
 	}

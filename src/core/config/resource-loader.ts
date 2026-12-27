@@ -106,7 +106,7 @@ export interface ResourceLoader {
 	getLongTermMemory?(): MemoryEntry[];
 	/**
 	 * Synchronously re-read main-agent soul + memory from disk without a full
-	 * resource reload. Called on session boundaries so freshly-written memory is
+	 * resource reload. Called before regular prompts and at session boundaries so new memory is
 	 * picked up in the rebuilt system prompt. No-op for normal workspaces.
 	 */
 	refreshMainAgentResources?(): void;

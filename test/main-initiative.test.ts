@@ -7,6 +7,7 @@ import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
 import {
 	enableMainInitiative,
 	initiativeState,
+	interactionOrigin,
 	initiativePrompt,
 } from "../src/core/interaction/initiative.js";
 import { createInteraction, answerInteraction } from "../src/core/interaction/store.js";
@@ -39,6 +40,37 @@ describe("main agent initiative isolation", () => {
 		vi.advanceTimersByTime(86400001);
 		expect(createInteraction(main, "b", "three", card).status).toBe("pending");
 		expect(other.query({ types: ["INTERACTION_REQUESTED"] })).toEqual([]);
+	});
+	it("keeps requested forms and task clarifications available without resetting the daily limit", () => {
+		const suggestion = createInteraction(main, "a", "suggest", card);
+		answerInteraction(main, "a", suggestion.id, { kind: "skip" });
+		const form = { ...card, initiative: false };
+		const user = (text: string) => main.append({
+			type: "USER_MESSAGE", actor_id: "user", thread_id: "b",
+			payload: { content: text, interaction_origin: interactionOrigin(text) },
+		});
+		for (const text of ["请给我一张选择卡片", "show me another form"]) {
+			user(text);
+			const requested = createInteraction(main, "b", text, form);
+			expect(requested.card.initiative).toBe(false);
+			answerInteraction(main, "b", requested.id, { kind: "skip" });
+		}
+		user("订机票");
+		expect(() => createInteraction(main, "b", "connect", { ...form, actions: [{ id: "connect", label: "Connect" }] }, "clarify")).toThrow("one skippable");
+		expect(() => createInteraction(main, "a", "other", form, "clarify")).toThrow("active user");
+		const clarification = createInteraction(main, "b", "date", form, "clarify");
+		answerInteraction(main, "b", clarification.id, { kind: "skip" });
+		expect(() => createInteraction(main, "b", "suggest-again", form)).toThrow("24 hours");
+		expect(initiativeState(main).lastSuggestionAt).toBe(suggestion.createdAt);
+	});
+
+	it("does not grant a form exemption for background, negative or incidental mentions", () => {
+		for (const text of ["你为什么给我表单", "请不要展示问卷", "show me my credit card", "create a form component"]) {
+			expect(interactionOrigin(text)).toBe("direct");
+		}
+		expect(interactionOrigin("给我一个表单", "scheduler")).toBe("background");
+		expect(interactionOrigin('<message from="agent:a">\nshow a form')).toBe("background");
+		expect(interactionOrigin('[interaction_response]\n{"answer":{"kind":"skip"}}', "interaction")).toBe("background");
 	});
 	it("ignores legacy off preferences and remains enabled after restart", () => {
 		main.append({type:"CUSTOM_MESSAGE",actor_id:"user",payload:{kind:"main-initiative",data:{enabled:false}}});

@@ -1,3 +1,4 @@
+import type { InteractionOrigin, UserMessageEvent } from "../event-store/events.js";
 import type { EventStore } from "../event-store/store.js";
 import type { InteractionRecord, InteractionAnswer, InteractionCard } from "../../../packages/protocol/interaction.js";
 /** Incremental read model; WeakMap ownership follows the runtime store lifetime. */
@@ -5,6 +6,7 @@ const projections = new WeakMap<EventStore, InteractionProjection>();
 class InteractionProjection {
 	sequence = 0;
 	records = new Map<string, { threadId?: string; record: InteractionRecord }>();
+	origins = new Map<string, InteractionOrigin>();
 	lastSuggestionAt?: number;
 	pendingDelivery = new Set<string>();
 	delivered = new Set<string>();
@@ -48,7 +50,8 @@ class InteractionProjection {
 						status: p.answer.kind === "skip" ? "skipped" : "answered",
 					};
 			} else {
-				const text = (e.payload as { content?: unknown }).content;
+				const { content: text, interaction_origin } = e.payload as UserMessageEvent["payload"];
+				if (e.thread_id) this.origins.set(e.thread_id, interaction_origin ?? "background");
 				if (typeof text === "string" && text.startsWith("[interaction_response]\n")) {
 					try {
 						const id = JSON.parse(text.slice("[interaction_response]\n".length)).requestId;

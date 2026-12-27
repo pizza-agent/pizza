@@ -118,6 +118,7 @@ export type EventType =
 	| "CHECKPOINT_FAILED"
 	| "MODEL_CHANGED"
 	| "THINKING_LEVEL_CHANGED"
+	| "DREAM_RUN"
 	| "RUNTIME_ERROR"
 	// Goal Lifecycle
 	| "GOAL_CREATED"

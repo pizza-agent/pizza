@@ -362,12 +362,18 @@ describe("detectScheduleIntent", () => {
 	});
 });
 describe("SchedulerEngine — session-level concurrency", () => {
-	it("serializes dispatches across different target sessions in one runtime", async () => {
+	it("serializes dispatches across different target sessions in one runtime", async ({ onTestFinished }) => {
 		let activeDispatches = 0;
 		let maxActiveDispatches = 0;
 		const dispatched: string[] = [];
+		let remaining = 2;
+		let finish!: () => void;
+		const bothCompleted = new Promise<void>((resolve) => { finish = resolve; });
 		const engine = new SchedulerEngine({
 			scope: "main",
+			listener: ({ type }) => {
+				if (type === "task.completed" && --remaining === 0) finish();
+			},
 			dispatcher: {
 				dispatch: vi.fn(async (task: ScheduledTask) => {
 					activeDispatches += 1;
@@ -377,7 +383,8 @@ describe("SchedulerEngine — session-level concurrency", () => {
 						if (activeDispatches > 1) {
 							return { error: "EventSourcedRuntime is already processing a prompt" };
 						}
-						await new Promise((resolve) => setTimeout(resolve, 40));
+						// Give a concurrent dispatch a chance to enter before this one returns.
+						await new Promise<void>((resolve) => setImmediate(resolve));
 						const target = task.sessionTarget;
 						return {
 							eventId: `e-${task.id}`,
@@ -389,6 +396,7 @@ describe("SchedulerEngine — session-level concurrency", () => {
 				}),
 			},
 		});
+		onTestFinished(() => engine.dispose());
 		const pinned = engine.create({
 			name: "Pinned", prompt: "pinned",
 			schedule: { mode: "every_n_minutes", everyN: { n: 60, unit: "minute" } },
@@ -407,14 +415,14 @@ describe("SchedulerEngine — session-level concurrency", () => {
 			engine.runNow(pinned.task.id),
 			engine.runNow(fresh.task.id),
 		]);
-		await new Promise((resolve) => setTimeout(resolve, 120));
+		// runNow acknowledges submission. task.completed follows the history write.
+		await bothCompleted;
 
 		expect(maxActiveDispatches).toBe(1);
 		expect(dispatched).toEqual([pinned.task.id, fresh.task.id]);
 		expect(engine.history(pinned.task.id)[0]?.status).toBe("ok");
 		expect(engine.history(fresh.task.id)[0]?.status).toBe("ok");
 		expect(engine.history(fresh.task.id)[0]?.sessionId).toBe(`sess_new_${fresh.task.id}`);
-		engine.dispose();
 	});
 
 	it("skips the second task when concurrencyPolicy = skip and session is busy", async () => {
