@@ -31,6 +31,9 @@ jobs:
       PIZZA_GOOGLE_DESKTOP_CLIENT_JSON: ${{ secrets.PIZZA_GOOGLE_DESKTOP_CLIENT_JSON }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Manual recovery can use a fixed workflow while rebuilding the exact release tag.
+          ref: ${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}
 
       - name: Setup Node 22
         uses: actions/setup-node@v5
@@ -227,7 +230,11 @@ jobs:
           BUNDLE_DIR="apps/desktop/target/release/bundle"
           VERSION=$(grep -o '"version": "[^"]*"' apps/desktop/tauri.conf.json | head -1 | cut -d'"' -f4)
 
-          find "$BUNDLE_DIR" -type f \( -name "*.dmg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.exe" -o -name "*.msi" -o -name "*.AppImage" -o -name "*.app.tar.gz" \) | while read -r file; do
+          # Tauri writes bundles directly under each format directory. Recursing
+          # into appimage/tools would give linuxdeploy the same name as Pizza.
+          shopt -s nullglob
+          for file in "$BUNDLE_DIR"/*/*.{dmg,deb,rpm,exe,msi,AppImage,app.tar.gz}; do
+            [ -f "$file" ] || continue
             dir=$(dirname "$file")
             base=$(basename "$file")
             prefix="Pizza_${VERSION}_${PLATFORM}_${ARCH}"
@@ -253,6 +260,10 @@ jobs:
                 fi
                 ;;
             esac
+            if [ "$base" != "$new_name" ] && [ -e "$dir/$new_name" ]; then
+              echo "::error::Multiple bundles map to $new_name"
+              exit 1
+            fi
             if [ "$base" != "$new_name" ]; then
               mv "$file" "$dir/$new_name"
               echo "Renamed: $base -> $new_name"
@@ -264,6 +275,14 @@ jobs:
               mv "$file.sig" "$dir/$new_name.sig"
             fi
           done
+
+          if [ "$PLATFORM" = linux ]; then
+            image="$BUNDLE_DIR/appimage/Pizza_${VERSION}_${PLATFORM}_${ARCH}.AppImage"
+            if [ ! -s "$image" ] || [ ! -s "$image.sig" ]; then
+              echo "::error::Missing Pizza AppImage or updater signature"
+              exit 1
+            fi
+          fi
         shell: bash
 
       - name: Upload artifacts
@@ -271,14 +290,14 @@ jobs:
         with:
           name: pizza-${{ matrix.label }}
           path: |
-            apps/desktop/target/release/bundle/**/*.dmg
-            apps/desktop/target/release/bundle/**/*.deb
-            apps/desktop/target/release/bundle/**/*.rpm
-            apps/desktop/target/release/bundle/**/*.msi
-            apps/desktop/target/release/bundle/**/*.exe
-            apps/desktop/target/release/bundle/**/*.AppImage
-            apps/desktop/target/release/bundle/**/*.app.tar.gz
-            apps/desktop/target/release/bundle/**/*.sig
+            apps/desktop/target/release/bundle/*/*.dmg
+            apps/desktop/target/release/bundle/*/*.deb
+            apps/desktop/target/release/bundle/*/*.rpm
+            apps/desktop/target/release/bundle/*/*.msi
+            apps/desktop/target/release/bundle/*/*.exe
+            apps/desktop/target/release/bundle/appimage/Pizza_*.AppImage
+            apps/desktop/target/release/bundle/*/*.app.tar.gz
+            apps/desktop/target/release/bundle/*/*.sig
           if-no-files-found: error
 
   release:
