@@ -20,6 +20,26 @@ export interface ShellResolutionDeps {
 	findPowerShell?: () => string | null;
 }
 
+export type ShellDiagnosticSource =
+	| "custom"
+	| "git-bash"
+	| "bash-path"
+	| "powershell-program-files"
+	| "powershell-path"
+	| "unix-bash"
+	| "unix-path"
+	| "unix-sh";
+
+export interface ShellDiagnostics extends ShellResolutionDeps {
+	platform: NodeJS.Platform;
+	backend: ShellKind | "none";
+	shell?: string;
+	source?: ShellDiagnosticSource;
+	gitBash?: string;
+	powerShell7?: string;
+	error?: string;
+}
+
 const POWERSHELL_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"];
 
 function shellKindForPath(shellPath: string): ShellKind {
@@ -184,6 +204,66 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 /** Clear the default cache (settings reload or tests). */
 export function clearShellConfigCache(): void {
 	cachedDefaultShell = undefined;
+}
+
+/**
+ * Read-only shell diagnostics for `pizza --mode doctor`.
+ * Mirrors the resolution order but reports what was found (including
+ * fallback availability and why a shell was rejected) without changing state.
+ */
+export function getShellDiagnostics(deps: ShellResolutionDeps = {}): ShellDiagnostics {
+	const platform = deps.platform ?? process.platform;
+	const env = deps.env ?? process.env;
+	const exists = deps.exists ?? existsSync;
+	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists));
+	const findPowerShell = deps.findPowerShell ?? (() => findPowerShellOnPath(platform, exists));
+
+	let config: ShellConfig | undefined;
+	let error: string | undefined;
+	try {
+		config = resolveShellConfig(undefined, { ...deps, platform, env, exists, findBash, findPowerShell });
+	} catch (cause) {
+		error = cause instanceof Error ? cause.message : String(cause);
+	}
+
+	let source: ShellDiagnosticSource | undefined;
+	if (config) {
+		if (platform !== "win32") {
+			source = config.shell === "sh" ? "unix-sh" : exists("/bin/bash") && config.shell === "/bin/bash" ? "unix-bash" : "unix-path";
+		} else if (config.kind === "powershell") {
+			source = config.shell.toLowerCase().includes("\\powershell\\") ? "powershell-program-files" : "powershell-path";
+		} else {
+			source = config.shell.toLowerCase().includes("\\git\\") ? "git-bash" : "bash-path";
+		}
+	}
+
+	let gitBash: string | undefined;
+	let powerShell7: string | undefined;
+	if (platform === "win32") {
+		const programFiles = env.ProgramFiles;
+		const programFilesX86 = env["ProgramFiles(x86)"];
+		const bashCandidates = [
+			...(programFiles ? [`${programFiles}\\Git\\bin\\bash.exe`] : []),
+			...(programFilesX86 ? [`${programFilesX86}\\Git\\bin\\bash.exe`] : []),
+		];
+		gitBash = bashCandidates.find((candidate) => exists(candidate)) ?? findBash() ?? undefined;
+		const powerShellCandidates = [
+			...(programFiles ? [`${programFiles}\\PowerShell\\7\\pwsh.exe`] : []),
+			...(programFilesX86 ? [`${programFilesX86}\\PowerShell\\7\\pwsh.exe`] : []),
+		];
+		powerShell7 = powerShellCandidates.find((candidate) => exists(candidate)) ?? findPowerShell() ?? undefined;
+	} else {
+		gitBash = config?.kind === "bash" && config.shell !== "sh" ? config.shell : undefined;
+	}
+
+	return {
+		platform,
+		backend: config?.kind ?? "none",
+		...(config ? { shell: config.shell, source } : {}),
+		...(gitBash ? { gitBash } : {}),
+		...(powerShell7 ? { powerShell7 } : {}),
+		...(error ? { error } : {}),
+	};
 }
 
 export function getShellEnv(): NodeJS.ProcessEnv {

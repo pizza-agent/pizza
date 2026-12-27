@@ -529,6 +529,9 @@ export async function main(args: string[], options?: MainOptions) {
 		const { scanPizzaHome, cleanFindings, formatReport, formatBytes } = await import("./core/doctor.js");
 		const report = scanPizzaHome();
 		console.log(formatReport(report));
+		const { inspectShell, formatShellReport } = await import("./core/shell-doctor.js");
+		console.log("");
+		console.log(formatShellReport(inspectShell()));
 		if (parsed.clean && report.cleanableBytes >= 0) {
 			const { removed, skipped } = cleanFindings(report);
 			console.log("");
