@@ -8,6 +8,8 @@
 
 import type { ToolDefinition as ExtensionToolDefinition, ToolInfo } from "../extensions/index.js";
 import type { ExtensionRunner } from "../extensions/index.js";
+import { AgentToolAdapter } from "../intent/tool-adapter.js";
+import type { ToolExecutor, ToolRegistry } from "../intent/types.js";
 import type { ToolDefinition as RuntimeToolDefinition } from "../runtime/llm-types.js";
 import type { EventSourcedRuntime } from "../runtime/runtime.js";
 import { createSyntheticSourceInfo } from "../skills/source-info.js";
@@ -15,6 +17,7 @@ import { createCliToolDefinition } from "../tools/cli.js";
 import type { CommandRegistry } from "../tools/command-registry.js";
 import type { ResolvedCliCommand } from "../tools/command-resolve.js";
 import type { ShellOptions } from "../tools/shell.js";
+import { wrapToolDefinition } from "../tools/tool-definition-wrapper.js";
 import type { PromptBuilder } from "./prompt-builder.js";
 
 export function toRuntimeToolDefinition(definition: ExtensionToolDefinition): RuntimeToolDefinition {
@@ -41,11 +44,37 @@ export interface ToolAssemblyDeps {
 }
 
 export class ToolAssembly {
-	private _available: ExtensionToolDefinition[] = [];
+	private _available = new Map<string, ExtensionToolDefinition>();
 	private _active: ExtensionToolDefinition[] = [];
 	private _sources = new Map<string, ToolInfo["sourceInfo"]>();
 	private _systemPrompt = "";
 	private _runtime: EventSourcedRuntime | undefined;
+
+	// A refresh can add or replace a tool. Keep the executor (and its prepared
+	// arguments) only while the exact definition is still registered.
+	private readonly executors = new WeakMap<ExtensionToolDefinition, ToolExecutor>();
+	readonly toolRegistry: ToolRegistry = {
+		get: (name) => {
+			if (this._runtime && !this._runtime.getTools().some((tool) => tool.name === name)) return undefined;
+			const definition = this._available.get(name);
+			if (!definition) return undefined;
+			let executor = this.executors.get(definition);
+			if (!executor) {
+				const tool = wrapToolDefinition(definition, (limit) => this.deps.extensionRunner.createContext(limit));
+				executor = new AgentToolAdapter(tool, (id) => this.deps.resolvedCommandCache.delete(id));
+				this.executors.set(definition, executor);
+			}
+			return executor;
+		},
+		// Rebuilding the built-in CLI description keeps the same command table.
+		// The CLI checks the resolved command's own identity at execution.
+		getIdentity: (name) => {
+			const executor = this.toolRegistry.get(name);
+			return executor && name === "cli" && this._sources.get(name)?.source === "builtin"
+				? this.deps.commandRegistry : executor;
+		},
+		list: () => this._runtime?.getTools().map((tool) => tool.name) ?? this.activeToolNames,
+	};
 
 	constructor(private readonly deps: ToolAssemblyDeps) {}
 
@@ -55,7 +84,7 @@ export class ToolAssembly {
 	}
 
 	get availableToolDefinitions(): ExtensionToolDefinition[] {
-		return this._available;
+		return [...this._available.values()];
 	}
 
 	get activeToolDefinitions(): ExtensionToolDefinition[] {
@@ -100,7 +129,7 @@ export class ToolAssembly {
 			definitions.set(definition.name, definition);
 			sources.set(definition.name, createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }));
 		}
-		this._available = Array.from(definitions.values());
+		this._available = definitions;
 		this._sources = sources;
 	}
 
@@ -112,9 +141,8 @@ export class ToolAssembly {
 	applyActiveTools(toolNames?: string[]): void {
 		this._buildAvailable();
 		const activeNames = toolNames ? new Set(toolNames) : undefined;
-		this._active = activeNames
-			? this._available.filter((definition) => activeNames.has(definition.name))
-			: [...this._available];
+		const available = this.availableToolDefinitions;
+		this._active = activeNames ? available.filter((definition) => activeNames.has(definition.name)) : available;
 		this._systemPrompt = this.deps.buildPrompt(this._active);
 
 		if (this._runtime) {
@@ -139,7 +167,7 @@ export class ToolAssembly {
 	}
 
 	getToolInfos(): ToolInfo[] {
-		return this._available.map((definition) => ({
+		return this.availableToolDefinitions.map((definition) => ({
 			name: definition.name,
 			description: definition.description,
 			parameters: definition.parameters,

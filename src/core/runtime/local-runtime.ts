@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { ToolExecutionResult, ToolRegistry } from "../intent/types.js";
 import { getWorkspaceDir } from "../event-store/workspace.js";
 import { LocalCheckpointService } from "./checkpoint.js";
+import { ToolExecutionQueue } from "./tool-execution-queue.js";
 import type {
 	CheckpointRef,
 	CheckpointRequest,
@@ -25,8 +26,7 @@ export class LocalRuntimeAdapter implements RuntimeAdapter {
 	readonly kind: RuntimeKind = "local";
 	private checkpointService: LocalCheckpointService | undefined;
 	private status: RuntimeStatus["status"] = "idle";
-	private toolBarrier: Promise<void> = Promise.resolve();
-	private parallelTools = new Set<Promise<void>>();
+	private readonly queue = new ToolExecutionQueue();
 	private activeTools = 0;
 
 	constructor(private options: LocalRuntimeAdapterOptions) {
@@ -65,15 +65,7 @@ export class LocalRuntimeAdapter implements RuntimeAdapter {
 			}
 		};
 		const sequential = (request.execution_mode ?? tool.getMetadata().executionMode) === "sequential";
-		const preceding = sequential ? Promise.all([this.toolBarrier, ...this.parallelTools]) : this.toolBarrier;
-		const result = preceding.then(run);
-		const settled = result.then(() => {}, () => {});
-		if (sequential) this.toolBarrier = settled;
-		else {
-			this.parallelTools.add(settled);
-			void settled.then(() => this.parallelTools.delete(settled));
-		}
-		return result;
+		return this.queue.run(sequential, run);
 	}
 
 	async createCheckpoint(request: CheckpointRequest): Promise<CheckpointRef> {

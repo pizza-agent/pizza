@@ -167,6 +167,15 @@ function messageToolCalls(message: unknown): ExtractedToolCall[] {
 	return out;
 }
 
+/** Only execution metadata is kept for _code. The tool output stays copyable on its own. */
+function codeCalls(details: unknown): TimelineItem["codeCalls"] {
+	const command = (details as { command?: { name?: string; details?: { calls?: unknown } } } | null)?.command;
+	const calls = command?.details?.calls;
+	if (command?.name !== "_code" || !Array.isArray(calls) || !calls.length) return undefined;
+	return calls.filter((call) => call && typeof call.id === "number" && (call.command === undefined || typeof call.command === "string") &&
+		typeof call.tool === "string" && typeof call.durationMs === "number" && typeof call.status === "string");
+}
+
 function toolResultText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
@@ -300,6 +309,7 @@ function buildTimelineFromMessages(
 			const resultImages = messageImages(msg);
 			if (existing) {
 				existing.toolResult = resultText;
+				existing.codeCalls = codeCalls(msg.details);
 				if (typeof msg.timestamp === "number" && existing.toolStartedAt !== undefined && existing.toolDurationMs === undefined) {
 					existing.toolDurationMs = Math.max(0, msg.timestamp - existing.toolStartedAt);
 				}
@@ -308,7 +318,7 @@ function buildTimelineFromMessages(
 				existing.status = isError ? "ERROR" : "DONE";
 			} else {
 				// Orphan result (no matching call) — still show it.
-				history.push({ id: toolCallId ? `orphan-${toolCallId}` : `hist-orphan-${abs}`, role: "tool", title: String(msg.toolName ?? msg.name ?? "tool"), text: "", status: isError ? "ERROR" : "DONE", streaming: false, toolName: String(msg.toolName ?? msg.name ?? "tool"), toolResult: resultText, ...(resultImages.length > 0 ? { toolImages: resultImages } : {}), isError, timestamp: ts });
+				history.push({ id: toolCallId ? `orphan-${toolCallId}` : `hist-orphan-${abs}`, role: "tool", title: String(msg.toolName ?? msg.name ?? "tool"), text: "", status: isError ? "ERROR" : "DONE", streaming: false, toolName: String(msg.toolName ?? msg.name ?? "tool"), toolResult: resultText, codeCalls: codeCalls(msg.details), ...(resultImages.length > 0 ? { toolImages: resultImages } : {}), isError, timestamp: ts });
 				// (title intentionally uses raw tool name, not translated)
 			}
 		}
@@ -1225,6 +1235,7 @@ export default function AgentView({
 									status: isError ? "ERROR" : "DONE",
 									streaming: false,
 									toolResult: resultText || it.toolResult,
+									codeCalls: codeCalls(payload.details),
 									...(resultImages.length > 0 ? { toolImages: resultImages } : {}),
 									...(fileChanges.length > 0
 										? { fileChanges: mergeFileChanges(it.fileChanges, fileChanges) }

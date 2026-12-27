@@ -21,7 +21,7 @@ import { enableMainInitiative, initiativePrompt } from "../interaction/initiativ
 import { join } from "node:path";
 import type { ImageContent, Model } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, getMainMemoryDir } from "../../config.js";
-import type { AgentTool, ThinkingLevel } from "../agent/index.js";
+import type { ThinkingLevel } from "../agent/index.js";
 import { AuthStorage } from "../auth/auth-storage.js";
 import {
 	EventStoreExtensionSessionManager,
@@ -30,7 +30,6 @@ import {
 	type SessionStartEvent,
 	type ToolDefinition as ExtensionToolDefinition,
 } from "../extensions/index.js";
-import { createToolRegistry } from "../intent/tool-adapter.js";
 import { ModelRegistry } from "../models/model-registry.js";
 import { attachPetToSession } from "../pet/session.js";
 import {
@@ -46,12 +45,12 @@ import { SessionFacade } from "./session-facade.js";
 import { SettingsManager } from "../config/settings-manager.js";
 import { DEFAULT_TOOLS, parseToolsOption, type ToolsOptionEntry } from "../tools/index.js";
 import { createBuiltinCliCommands } from "../tools/builtin-cli-commands.js";
+import { createCodeCommand } from "../tools/code.js";
 import { createOpenTasksCommand } from "../tools/open-tasks.js";
 import { CommandRegistry } from "../tools/command-registry.js";
 import type { ResolvedCliCommand } from "../tools/command-resolve.js";
 import type { ShellOptions } from "../tools/shell.js";
 import type { SchedulerEngine } from "../scheduler/engine.js";
-import { wrapToolDefinitions } from "../tools/tool-definition-wrapper.js";
 import { bindExtensionCore } from "../facade/extension-binding.js";
 import type { ForkSource } from "../facade/fork.js";
 import { createLlmClientFactory } from "../facade/llm-client.js";
@@ -114,7 +113,7 @@ export interface CreateSessionFacadeOptions {
 	 * Defaults come from settings (shellCommandPrefix / shellPath).
 	 */
 	shell?: ShellOptions;
-	/** Custom function tools exposed next to cli (independent of `tools`). */
+	/** Custom function tools exposed directly and via tools.name({...}) inside _code when cli is enabled. */
 	customTools?: ExtensionToolDefinition[];
 	/** Session start event metadata for extension runtime startup. */
 	sessionStartEvent?: SessionStartEvent;
@@ -402,8 +401,6 @@ export async function createSessionFacade(
 		customTools: options.customTools ?? [],
 		buildPrompt,
 	});
-	toolAssembly.applyActiveTools();
-
 	bindExtensionCore({
 		store,
 		projection,
@@ -424,10 +421,17 @@ export async function createSessionFacade(
 		},
 	});
 
-	const tools: AgentTool[] = wrapToolDefinitions(
-		toolAssembly.availableToolDefinitions,
-		() => extensionRunner.createContext(),
-	);
+	// _code composes only the session's existing capabilities. It is also
+	// available with SDK command tables and without any built-in extensions.
+	if (cliEnabled && !commandRegistry.get("_code")) {
+		builtinCommands.push(createCodeCommand({
+			getTool: toolAssembly.toolRegistry.get,
+			requiresApproval: (name, args, resolved) => runtime?.requiresToolApproval(name, args, resolved) ?? true,
+			// Capture this binding before another facade can reuse the loader.
+			appendEntry: extensionsResult.runtime.appendEntry,
+		}));
+	}
+	toolAssembly.applyActiveTools();
 
 	// ── LLM client (AI stream function -> reactor LLMClient) ───────────────
 	const buildLlmClient = createLlmClientFactory({
@@ -449,7 +453,7 @@ export async function createSessionFacade(
 		ownsStore: true,
 		sessionManager,
 		threadId: currentThreadId,
-		toolRegistry: createToolRegistry(tools),
+		toolRegistry: toolAssembly.toolRegistry,
 		llmClient: llmClient as NonNullable<typeof llmClient>,
 		systemPrompt: toolAssembly.systemPrompt,
 		model: toModelConfig(model ?? ({ provider: "none", id: "none" } as Model<any>), thinkingLevel),

@@ -143,6 +143,11 @@ export interface ReactorConfig {
 	}) => Promise<{ systemPrompt?: string } | undefined>;
 }
 
+interface PreparedToolCall {
+	resolved?: ResolvedToolCall;
+	identity?: object;
+}
+
 /** A single event handler. Returns void or void Promise. */
 export type EventHandler = (event: EventBase) => void | Promise<void>;
 	
@@ -269,7 +274,7 @@ export class Reactor {
 	 */
 	private _lastToolUpdateAt = new Map<string, number>();
 	/** Resolutions made at classification time, consumed when the call executes. */
-	private readonly _resolvedToolCalls = new Map<string, ResolvedToolCall>();
+	private readonly _resolvedToolCalls = new Map<string, PreparedToolCall>();
 	private readonly _toolPreparationErrors = new Map<string, string>();
 	private static readonly TOOL_UPDATE_MIN_INTERVAL_MS = 120;
 	constructor(config: ReactorConfig) {
@@ -1044,8 +1049,10 @@ export class Reactor {
 			let args = toolCall.arguments;
 			let resolved: ResolvedToolCall | undefined;
 			try {
+				const identity = this.config.toolRegistry.getIdentity?.(toolCall.name);
 				args = this.config.toolRegistry.get(toolCall.name)?.prepareArguments?.(args, toolCall.id) ?? args;
 				resolved = this._resolveToolCall(toolCall.name, args, toolCall.id);
+				this._resolvedToolCalls.set(toolCall.id, { resolved, identity });
 			} catch (error) {
 				this._toolPreparationErrors.set(toolCall.id, error instanceof Error ? error.message : String(error));
 			}
@@ -1076,7 +1083,6 @@ export class Reactor {
 		} catch {
 			resolved = undefined;
 		}
-		if (resolved) this._resolvedToolCalls.set(toolCallId, resolved);
 		return resolved;
 	}
 
@@ -1173,7 +1179,8 @@ export class Reactor {
 
 		// Private copy: gate mutations must not leak into the logged intent event.
 		const args = structuredClone(payload.arguments ?? {});
-		const resolved = this._resolvedToolCalls.get(payload.tool_call_id);
+		const prepared = this._resolvedToolCalls.get(payload.tool_call_id);
+		const resolved = prepared?.resolved;
 		this._resolvedToolCalls.delete(payload.tool_call_id);
 		const callSignal = this.abortController?.signal;
 		if (this.config.beforeToolCall) {
@@ -1206,10 +1213,13 @@ export class Reactor {
 		// The hook may have awaited while the user cancelled the turn.
 		if (callSignal?.aborted || this._shouldInterrupt()) return;
 		// Execute the tool
-		await this._executeTool(event.event_id, payload.tool_call_id, payload.tool_name, args, resolved?.executionMode);
+		await this._executeTool(event.event_id, payload.tool_call_id, payload.tool_name, args, prepared);
 	}
 
-	private async _executeTool(causedBy: string, tool_call_id: string, tool_name: string, args: Record<string, unknown>, executionMode?: "sequential" | "parallel"): Promise<void> {
+	private async _executeTool(
+		causedBy: string, tool_call_id: string, tool_name: string, args: Record<string, unknown>,
+		prepared?: PreparedToolCall,
+	): Promise<void> {
 		const startTime = Date.now();
 		const signal = this.abortController?.signal;
 
@@ -1223,13 +1233,16 @@ export class Reactor {
 		try {
 			if (this.config.store.flush) await this.config.store.flush();
 			if (signal?.aborted) throw new Error("Operation aborted before execution");
+			if (prepared && prepared.identity !== this.config.toolRegistry.getIdentity?.(tool_name)) {
+				throw new Error(`Tool ${tool_name} changed after approval. Reissue the call.`);
+			}
 			const result = await this.config.runtimeAdapter.executeTool({
 				tool_call_id,
 				tool_name,
 				arguments: args,
 				caused_by: causedBy,
 				arguments_prepared: true,
-				execution_mode: executionMode,
+				execution_mode: prepared?.resolved?.executionMode,
 				signal,
 				onUpdate: (partial) => {
 					this._emitToolExecutionUpdate(tool_call_id, partial, causedBy);

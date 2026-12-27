@@ -10,7 +10,7 @@
 import { Container, Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import { type Static, Type } from "@sinclair/typebox";
 import type { AgentToolResult } from "../agent/types.js";
-import type { CliCommandDefinition, ToolDefinition, ToolRenderResultOptions } from "../extensions/types.js";
+import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.js";
 import type { CliCommandSource, CommandRegistry } from "./command-registry.js";
 import { type ResolvedCliCommand, resolveCliCommand, toResolvedToolCall } from "./command-resolve.js";
 import { toolRenderBridge as tui } from "./render-bridge.js";
@@ -199,8 +199,10 @@ async function runWithTimeout<T>(
 	}
 }
 
-function describeCli(available: CliCommandDefinition[], shell: ShellOptions | undefined): { description: string; snippet: string } {
-	const names = available.map((spec) => spec.name);
+function describeCli(registry: CommandRegistry, shell: ShellOptions | undefined): { description: string; snippet: string } {
+	const available = registry.available();
+	const names = available.map(({ spec }) => spec.name);
+	const hasCode = available.some(({ source, spec }) => source === "builtin" && spec.name === "_code");
 	const list = names.join(", ") || "(none)";
 	const hasVerbatimCommands = names.includes("_edit") || names.includes("_write");
 	const shellPart = shell
@@ -208,6 +210,7 @@ function describeCli(available: CliCommandDefinition[], shell: ShellOptions | un
 		: " Shell commands are disabled in this session.";
 	const description =
 		`Execute a CLI command in the working directory. Internal underscore commands (single pure command, no shell operators; "<name> --help" for usage): ${list}.${shellPart}` +
+		(hasCode ? " Use _code with a JS heredoc to combine await tools.name({...}) or await tools.cli({command: ...}) calls and return a JSON summary." : "") +
 		(hasVerbatimCommands
 			? " For _edit/_write values containing quotes, spaces, or newlines, use --edits JSON, --content, or <<EOF heredoc (bare tokens strip quotes)."
 			: "") +
@@ -227,10 +230,7 @@ export function createCliToolDefinition(
 	const resolveContext = { registry, shell };
 	/** Resolutions made before approval, consumed by execute (keyed by tool call id). */
 	const resolvedCache = options.resolvedCache ?? new Map<string, ResolvedCliCommand>();
-	const { description, snippet } = describeCli(
-		registry.available().map((entry) => entry.spec),
-		shell,
-	);
+	const { description, snippet } = describeCli(registry, shell);
 
 	const takeResolved = (toolCallId: string, command: string): ResolvedCliCommand => {
 		const cached = resolvedCache.get(toolCallId);
@@ -273,6 +273,7 @@ export function createCliToolDefinition(
 					return runShellCommand(resolved.raw, {
 						cwd,
 						operations: operations!,
+						maxOutputBytes: ctx?.maxOutputBytes,
 						commandPrefix: shell?.commandPrefix,
 						spawnHook: shell?.spawnHook,
 						timeout: timeout ?? DEFAULT_CLI_SHELL_TIMEOUT_MS,
@@ -302,6 +303,8 @@ export function createCliToolDefinition(
 					);
 					return {
 						content: result.content,
+						...(result.isError ? { isError: true } : {}),
+						...(result.fileMutations?.length ? { fileMutations: result.fileMutations } : {}),
 						details: {
 							command: { source: resolved.source, name: resolved.name, args: resolved.params, details: result.details },
 						},

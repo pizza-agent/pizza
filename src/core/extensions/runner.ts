@@ -2,6 +2,7 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "../agent/types.js";
 import type { ImageContent, Model, TextContent, ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import type { KeyId } from "@earendil-works/pi-tui";
@@ -825,10 +826,18 @@ export class ExtensionRunner {
 	 * Create an ExtensionContext for use in event handlers and tool execution.
 	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
 	 */
-	createContext(): ExtensionContext {
+	createContext(maxOutputBytes?: number): ExtensionContext {
 		const runner = this;
 		const getModel = this.getModel;
 		return {
+			maxOutputBytes,
+			async checkToolCall(event) {
+				runner.assertActive();
+				const copy = structuredClone(event);
+				const decision = await runner.emitToolCall(copy, { failClosed: true });
+				if (decision?.block) throw new Error(decision.reason || "Blocked by tool_call hook");
+				if (!isDeepStrictEqual(event, copy)) throw new Error("tool_call hook changed the nested call");
+			},
 			get ui() {
 				runner.assertActive();
 				return runner.uiContext;
