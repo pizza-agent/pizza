@@ -329,29 +329,38 @@ jobs:
         env:
           TAG: ${{ inputs.tag_name || github.ref_name }}
 
-      - name: Create GitHub release
+      - name: Prepare default notes for an empty release
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag_name || github.ref_name }}
+        run: |
+          # The author may edit notes during the build. Manual retries also
+          # lack a release event payload, so check the live release body.
+          if ! length=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '(.body // "") | length'); then
+            echo "::warning::Could not check release notes. Skipping default text."
+            exit 0
+          fi
+          if [ "$length" != 0 ]; then exit 0; fi
+
+          cat > quick-start.md <<'EOF'
+          ## Quick Start
+
+          Download the desktop installer for your platform from the release assets, or install the CLI with npm.
+
+          ```sh
+          npm install -g @tomsun28/pizza
+          pizza
+          ```
+          EOF
+          echo "path=quick-start.md" >> "$GITHUB_OUTPUT"
+
+      - name: Upload desktop release assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
-          body: |
-            ## Quick Start
-
-            ### Desktop
-
-            Download the installer for your platform (macOS / Linux / Windows), install and launch.
-
-            **For macOS users**: Since the app is unsigned, you may see "Pizza.app is damaged and can't be opened." Run the following command in Terminal to fix this:
-
-            ```bash
-            xattr -cr /Applications/Pizza.app
-            ```
-
-            ### CLI
-
-            ```bash
-            npm install -g @tomsun28/pizza
-            pizza
-            ```
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.path != '' }}
           files: |
             artifacts/**/*.dmg
             artifacts/**/*.deb
@@ -362,5 +371,4 @@ jobs:
             artifacts/**/*.app.tar.gz
             artifacts/**/*.sig
             artifacts/latest.json
-          generate_release_notes: true
           draft: false
