@@ -1,6 +1,6 @@
 {
 	"name": "@tomsun28/pizza",
-	"version": "0.7.3",
+	"version": "0.7.4",
 	"description": "Pizza - Pizza is an event-driven agent, without while true. Every conversation, tool call, and file edit is an event in an immutable log. Your UI, the LLM context, and the session tree are all projections of that log.",
 	"type": "module",
 	"pizzaConfig": {
@@ -44,7 +44,7 @@
 		"start": "node dist/src/cli.js",
 		"build": "tsc -p tsconfig.build.json && shx chmod +x dist/src/cli.js && shx cp package.json README.md dist/ && npm run generate-providers && npm run copy-assets && node scripts/prepare-google-desktop-oauth.mjs",
 		"build:release": "npm run build && npm run vendor-tools",
-		"build:binary": "npm run build && npm run vendor-tools && bun build --compile ./dist/src/bun/cli.js --outfile dist/pizza && npm run copy-binary-assets && node scripts/prepare-macos-binary.mjs",
+		"build:binary": "npm run build && npm run vendor-tools && bun build --compile ./dist/src/bun/cli.js ./dist/src/core/tools/code-worker.js --outfile dist/pizza && npm run copy-binary-assets && node scripts/prepare-macos-binary.mjs",
 		"build:remote-server": "node scripts/build-remote-server.mjs",
 		"build:desktop": "npm run clean && npm run build:binary && npm run build:remote-server && npm run prepare-desktop-vendor && bash scripts/sign-dist-macos.sh && cd apps/desktop && cargo tauri build",
 		"dev:desktop": "npm run build && npm run fix:pty-permissions && npm run prepare-desktop-resources && npm run prepare-desktop-vendor && node scripts/dev-desktop.mjs",
@@ -67,6 +67,7 @@
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.10.0",
 		"@earendil-works/pi-tui": "1.10.0",
+		"@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
 		"@larksuiteoapi/node-sdk": "^1.74.0",
 		"@mariozechner/jiti": "^2.6.2",
 		"@silvia-odwyer/photon-node": "^0.3.4",
@@ -88,6 +89,7 @@
 		"minimatch": "^10.2.3",
 		"node-pty": "^1.0.0",
 		"proper-lockfile": "^4.1.2",
+		"quickjs-emscripten-core": "0.32.0",
 		"strip-ansi": "^7.1.0",
 		"undici": "^7.19.1",
 		"uuid": "^11.1.0",

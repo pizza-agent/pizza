@@ -334,6 +334,10 @@ export interface CompactOptions {
  * Context passed to extension event handlers.
  */
 export interface ExtensionContext {
+	/** Internal output budget for this call. Omitted for normal model-facing output. */
+	readonly maxOutputBytes?: number;
+	/** Apply tool_call policy hooks to a nested operation within an approved command. */
+	checkToolCall?(event: ToolCallEvent): Promise<void>;
 	/** UI methods for user interaction */
 	ui: ExtensionUIContext;
 	/** Whether UI is available (false in print/RPC mode) */

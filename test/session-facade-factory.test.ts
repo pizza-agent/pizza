@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { Type } from "@sinclair/typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth/auth-storage.js";
 import { createExtensionRuntime, type Extension, type ToolDefinition } from "../src/core/extensions/index.js";
 import { ModelRegistry } from "../src/core/models/model-registry.js";
@@ -60,6 +61,8 @@ describe("createSessionFacade", () => {
 			commands: new Map(),
 			flags: new Map(),
 			shortcuts: new Map(),
+			settingsItems: new Map(),
+			menus: new Map(),
 		};
 	}
 
@@ -67,6 +70,7 @@ describe("createSessionFacade", () => {
 		provider: "test",
 		id: "test-model",
 		name: "Test Model",
+		input: ["text"],
 		reasoning: false,
 		contextWindow: 64000,
 		baseUrl: "https://example.com",
@@ -165,6 +169,260 @@ describe("createSessionFacade", () => {
 		expect(sawEventBackedContext).toBe(true);
 
 		facade.dispose();
+	});
+
+	it("uses newly activated and replaced tools for both SDK and _code calls", async () => {
+		const extension = makeExtension();
+		const extRuntime = createExtensionRuntime();
+		const { facade, runtime } = await createSessionFacade({
+			...makeOptions(), resourceLoader: makeResourceLoader([extension], extRuntime), tools: ["_read"],
+		});
+		const install = (text: string) => {
+			const definition: ToolDefinition = {
+				name: "late", label: "Late", description: text, parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text }] }),
+			};
+			extension.tools.set("late", { definition, sourceInfo: extension.sourceInfo });
+			extRuntime.setActiveTools(["cli", "late"]);
+		};
+		const run = () => runtime.runtimeAdapter.executeTool({
+			tool_call_id: "dynamic", tool_name: "cli", arguments: { command: `_code 'return tools.late()'` },
+		});
+		try {
+			install("first");
+			expect((await run()).content[0].text).toBe('"first"');
+			install("second");
+			expect((await run()).content[0].text).toBe('"second"');
+			const direct = await runtime.runtimeAdapter.executeTool({
+				tool_call_id: "direct", tool_name: "late", arguments: {},
+			});
+			expect(direct.content[0].text).toBe("second");
+			extension.handlers.set("tool_call", [async (event: any) => {
+				if (event.toolName === "late") install("replaced during check");
+			}]);
+			expect((await run()).content[0].text).toContain("no longer active");
+
+			let first = true;
+			runtime.setLlmClient({ async complete() {
+				const call = first;
+				first = false;
+				return {
+					content: call ? [{ type: "tool_call", id: "dynamic", name: "late", arguments: {} }] : [{ type: "text", text: "done" }],
+					stopReason: call ? "tool_use" : "stop", provider: "test", model: "test",
+					usage: { input: 0, output: 0, cache_read: 0, cache_write: 0, total: 0, cost: 0 },
+				};
+			} });
+			await facade.prompt("call late");
+			const ends = runtime.store.query({ types: ["TOOL_EXECUTION_END"] });
+			expect(ends[0].payload).toMatchObject({
+				is_error: true, result: [{ type: "text", text: expect.stringContaining("changed after approval") }],
+			});
+		} finally {
+			await facade.disposeAsync();
+		}
+	});
+
+	it("keeps _code events in the originating SDK session when loaders are reused", async () => {
+		const resourceLoader = makeResourceLoader();
+		const open = () => createSessionFacade({ ...makeOptions(), resourceLoader, tools: ["_read"] });
+		const a = await open();
+		const b = await open();
+		const records = ({ runtime }: typeof a) => runtime.store.query({ types: ["SESSION_ENTRY_APPENDED"] })
+			.filter(e => (e.payload as { entry: { customType?: string } }).entry.customType === "code.tool");
+		try {
+			const result = await a.runtime.runtimeAdapter.executeTool({
+				tool_call_id: "shared", tool_name: "cli", arguments: { command: `_code 'return tools.cli({command:"_read --help"})'` },
+			});
+			expect(result.is_error).toBe(false);
+			expect(records(a)).toHaveLength(1);
+			expect(records(b)).toHaveLength(0);
+		} finally {
+			await a.facade.disposeAsync();
+			await b.facade.disposeAsync();
+		}
+	});
+
+	it("enforces active tools, validation, hooks, approvals and CLI isolation inside _code", async () => {
+		const extension = makeExtension();
+		const extRuntime = createExtensionRuntime();
+		const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ok" }] }));
+		const tool: ToolDefinition = {
+			name: "test-data", label: "Test", description: "Read data",
+			parameters: Type.Object({ key: Type.String() }), execute,
+			resolve: ({ key }) => ({ intent: { category: "file_read", forceApproval: key === "forced" } }),
+		};
+		extension.tools.set(tool.name, { definition: tool, sourceInfo: extension.sourceInfo });
+		extension.handlers.set("tool_call", [async (event: any) => {
+			if (event.input.key === "denied") return { block: true, reason: "denied by hook" };
+			if (event.input.key === "mutate") event.input.key = "other";
+			if (event.input.key === "disable") extRuntime.setActiveTools(["cli"]);
+		}]);
+		const { facade, runtime } = await createSessionFacade({
+			...makeOptions(), resourceLoader: makeResourceLoader([extension], extRuntime), tools: ["_read"],
+		});
+		try {
+			const run = async (code: string) => {
+				const result = await runtime.runtimeAdapter.executeTool({
+					tool_call_id: "policy", tool_name: "cli", arguments: { command: `_code '${code}'` },
+				});
+				return result.content[0].text;
+			};
+			expect(await run('return tools["test-data"]({key:"ok"})')).toBe('"ok"');
+			expect(await run('return tools["test-data"]({key:1})')).toContain("Invalid tool arguments");
+			expect(await run('return tools["test-data"]({key:"forced"})')).toContain("requires approval");
+			expect(await run('return tools["test-data"]({key:"denied"})')).toContain("denied by hook");
+			expect(await run('return tools["test-data"]({key:"mutate"})')).toContain("hook changed");
+			expect(await run('return tools["test-data"]({key:"disable"})')).toContain("no longer active");
+			expect(await run('return tools["test-data"]({key:"ok"})')).toContain("unavailable");
+			expect(await run('return tools.cli({command:"_read --help"})')).toContain("_read");
+			expect(await run('return tools.cli({command:"echo hello"})')).toContain("Shell commands are disabled");
+			expect(await run('return tools.cli({command:"_write a b"})')).toContain("Unknown underscore command");
+			expect(await run("return typeof mcp")).toBe('"undefined"');
+			expect(execute).toHaveBeenCalledTimes(1);
+		} finally {
+			facade.dispose();
+		}
+	});
+
+	it("uses the session's CLI, SDK commands and shell backend without truncating intermediate text", async () => {
+		const options = makeOptions();
+		const rows = Array.from({ length: 5000 }, (_, id) => ({ id }));
+		writeFileSync(join(options.cwd, "rows.json"), JSON.stringify(rows, null, 2));
+		const exec = vi.fn(async (command, cwd, { onData }) => {
+			expect(command).toBe("dataset");
+			expect(cwd).toBe(options.cwd);
+			onData(Buffer.from(JSON.stringify(rows, null, 2)));
+			return { exitCode: 0 };
+		});
+		const { facade, runtime } = await createSessionFacade({
+			...options,
+			tools: ["_read", "shell", {
+				name: "_double", description: "Double", parameters: Type.Object({ value: Type.Integer() }),
+				execute: async (_id, { value }) => ({ content: [{ type: "text", text: JSON.stringify(value * 2) }] }),
+			}],
+			shell: { operations: { exec }, policy: { allow: ["dataset"] } },
+			safeModeDefault: false, approvalUi: false,
+		});
+		try {
+			const command = `_code <<'JS'
+const [file, shell] = await Promise.all([
+	tools.cli({command:"_read rows.json --raw"}),
+	tools.cli({command:"dataset"})
+])
+const doubled = await tools.cli({command:"_double --value " + file.length})
+return {doubled, last:shell.at(-1).id}
+JS`;
+			const result = await runtime.runtimeAdapter.executeTool({
+				tool_call_id: "combined", tool_name: "cli", arguments: { command },
+			});
+			expect(result.content[0].text).toBe('{"doubled":10000,"last":4999}');
+			expect(result.details).toMatchObject({ command: { details: { calls: [
+				{ tool: "cli", command: "_read" }, { tool: "cli", command: "shell" }, { tool: "cli", command: "_double" },
+			] } } });
+			const blocked = await runtime.runtimeAdapter.executeTool({
+				tool_call_id: "blocked", tool_name: "cli", arguments: { command: `_code 'return tools.cli({command:"other"})'` },
+			});
+			expect(blocked.error_message).toContain("not allowed");
+			expect(exec).toHaveBeenCalledTimes(1);
+			const direct = await runtime.runtimeAdapter.executeTool({
+				tool_call_id: "direct", tool_name: "cli", arguments: { command: "_read rows.json --raw" },
+			});
+			expect(direct.content[0].text).toContain("to continue");
+		} finally {
+			facade.dispose();
+		}
+	});
+
+	it("rejects invalid nested CLI input before contacting the SDK shell", async () => {
+		const exec = vi.fn(async () => ({ exitCode: 0 }));
+		const { runtime, facade } = await createSessionFacade({
+			...makeOptions(), tools: ["shell"], shell: { operations: { exec } },
+		});
+		try {
+			for (const args of [{}, { command: 123 }, { command: "  " }]) {
+				const result = await runtime.runtimeAdapter.executeTool({
+					tool_name: "cli", tool_call_id: "blank", arguments: { command: `_code 'return tools.cli(${JSON.stringify(args)})'` },
+				});
+				expect(result.error_message).toContain("non-empty command");
+			}
+			expect(exec).not.toHaveBeenCalled();
+		} finally {
+			await facade.disposeAsync();
+		}
+	});
+
+	it("blocks resolved recursion and gated commands, and reports completed writes on script failure", async () => {
+		const options = makeOptions();
+		const execute = vi.fn(async () => ({ content: [] }));
+		const { facade, runtime } = await createSessionFacade({
+			...options, tools: ["_write", {
+				name: "_protected", description: "Protected", parameters: Type.Object({}),
+				classify: () => ({ category: "shell_safe", forceApproval: true }), execute,
+			}],
+		});
+		const run = (code: string) => runtime.runtimeAdapter.executeTool({
+			tool_call_id: "parent", tool_name: "cli", arguments: { command: `_code <<'JS'\n${code}\nJS` },
+		});
+		try {
+			expect((await run(`return tools.cli({command:"  _CoDe 'return 1'"})`)).error_message).toContain("Recursive");
+			expect((await run(`return tools.cli({command:"_protected --json {}"})`)).error_message).toContain("requires approval");
+			expect(execute).not.toHaveBeenCalled();
+			runtime.setSafeMode(true);
+			const write = 'await tools.cli({command:"_write result.txt ok"})';
+			expect((await run(write)).error_message).toContain("requires approval");
+			expect(existsSync(join(options.cwd, "result.txt"))).toBe(false);
+			runtime.setSafeMode(false);
+			const result = await run(write + '; throw Error("later failure")');
+			expect(result.error_message).toContain("later failure");
+			expect(result.file_mutations).toMatchObject([{ path: "result.txt", operation: "create" }]);
+			expect(existsSync(join(options.cwd, "result.txt"))).toBe(true);
+		} finally {
+			facade.dispose();
+		}
+	});
+
+	it("serializes sequential subcalls and propagates tool errors back to JavaScript", async () => {
+		const order: string[] = [];
+		const { facade, runtime } = await createSessionFacade({
+			...makeOptions(), tools: ["shell"], customTools: [{
+				name: "step", label: "Step", description: "Record step", executionMode: "sequential",
+				parameters: Type.Object({ id: Type.Integer() }),
+				async execute(_callId, { id }) {
+					order.push(`start ${id}`);
+					await new Promise((resolve) => setTimeout(resolve, 5));
+					order.push(`end ${id}`);
+					return { isError: id === 1, content: [{ type: "text", text: id === 1 ? "failed" : "ok" }] };
+				},
+			}],
+		});
+		try {
+			const result = await runtime.runtimeAdapter.executeTool({
+				tool_call_id: "sequence", tool_name: "cli",
+				arguments: { command: `_code 'return Promise.all([1,2].map(id => tools.step({id}).catch(e => e.message)))'` },
+			});
+			expect(result.content[0].text).toBe('["failed","ok"]');
+			expect(order).toEqual(["start 1", "end 1", "start 2", "end 2"]);
+		} finally {
+			facade.dispose();
+		}
+	});
+
+	it("preserves an SDK command already named _code without advertising the JS sandbox", async () => {
+		const { runtime, facade } = await createSessionFacade({
+			...makeOptions(), tools: [{
+				name: "_code", description: "SDK lookup", parameters: Type.Object({ id: Type.String() }),
+				execute: async (_id, { id }) => ({ content: [{ type: "text", text: id }] }),
+			}],
+		});
+		try {
+			expect(runtime.getTools()[0].description).not.toContain("tools.cli");
+			const result = await runtime.runtimeAdapter.executeTool({
+				tool_name: "cli", tool_call_id: "lookup", arguments: { command: "_code --id sample" },
+			});
+			expect(result.content[0].text).toBe("sample");
+		} finally {
+			await facade.disposeAsync();
+		}
 	});
 
 	it("omits the cli tool for tools:[] even when extensions register commands", async () => {

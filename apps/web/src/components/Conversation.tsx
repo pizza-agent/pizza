@@ -76,6 +76,7 @@ export interface TimelineItem {
 	toolName?: string;
 	toolArgs?: string;
 	toolResult?: string;
+	codeCalls?: Array<{ id: number; command?: string; tool: string; status: string; durationMs: number }>;
 	/** Images returned by the tool (data URLs), rendered as thumbnails. */
 	toolImages?: string[];
 	isError?: boolean;
@@ -840,6 +841,20 @@ const ToolRow = memo(function ToolRow({
 							))}
 						</div>
 					)}
+					{item.codeCalls?.length ? (
+						<ol className="max-h-56 space-y-1 overflow-y-auto border-t border-border/50 pt-2 font-mono text-xs text-muted">
+							{item.codeCalls.map((call) => (
+								<li className="flex items-baseline gap-2" key={call.id}>
+									<span className="tabular-nums">#{call.id}</span>
+									<span className="min-w-0 flex-1 break-all text-fg/90">tools.{call.tool}{call.command ? ` ${call.command}` : ""}</span>
+									{call.status === "ok" ? <Check className="h-3 w-3 text-success" aria-label={t("schedule.runOk")} /> : (
+										<span className="text-danger">{t(call.status === "error" ? "conversation.activity.failed" : "conversation.activity.interrupted")}</span>
+									)}
+									<span className="tabular-nums">{formatDuration(call.durationMs)}</span>
+								</li>
+							))}
+						</ol>
+					) : null}
 					{item.toolResult && (
 						<div className="border-t border-border/50 pt-2">
 							<CollapsibleCode

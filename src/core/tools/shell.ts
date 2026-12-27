@@ -246,6 +246,8 @@ export function detectChainedBuiltin(command: string, tokens: readonly string[])
 }
 
 export interface RunShellCommandOptions {
+	/** Capture complete output for an internal caller, failing on overflow. */
+	maxOutputBytes?: number;
 	cwd: string;
 	operations: BashOperations;
 	commandPrefix?: string;
@@ -263,7 +265,7 @@ export interface RunShellCommandOptions {
  * abort so the call is recorded as an error.
  */
 export function runShellCommand(command: string, options: RunShellCommandOptions): Promise<AgentToolResult<ShellDetails | undefined>> {
-	const { cwd, operations, commandPrefix, spawnHook, timeout, signal, onUpdate } = options;
+	const { cwd, operations, commandPrefix, spawnHook, timeout, signal, onUpdate, maxOutputBytes } = options;
 	const prefixed = commandPrefix ? `${commandPrefix}\n${command}` : command;
 	const baseContext: BashSpawnContext = { command: prefixed, cwd, env: { ...getShellEnv() } };
 	const spawnContext = spawnHook ? spawnHook(baseContext) : baseContext;
@@ -285,6 +287,10 @@ export function runShellCommand(command: string, options: RunShellCommandOptions
 
 		const handleData = (data: Buffer) => {
 			totalBytes += data.length;
+			if (maxOutputBytes !== undefined) {
+				if (totalBytes <= maxOutputBytes) chunks.push(data);
+				return;
+			}
 			// Start writing to a temp file once output exceeds the in-memory threshold.
 			if (totalBytes > DEFAULT_MAX_BYTES) {
 				ensureTempFile();
@@ -321,8 +327,12 @@ export function runShellCommand(command: string, options: RunShellCommandOptions
 				env: spawnContext.env,
 			})
 			.then(({ exitCode }) => {
+				if (maxOutputBytes !== undefined && totalBytes > maxOutputBytes) {
+					throw new Error("Shell output exceeds the caller's byte limit. Narrow the command.");
+				}
 				const fullOutput = Buffer.concat(chunks).toString("utf-8");
-				const truncation = truncateTail(fullOutput);
+				const truncation = truncateTail(fullOutput, maxOutputBytes === undefined
+					? undefined : { maxBytes: maxOutputBytes, maxLines: Infinity });
 				if (truncation.truncated) {
 					ensureTempFile();
 				}
