@@ -10,7 +10,7 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
-[Website](https://pizza.hertzbeat.com/) · [Desktop demo](https://pizza.hertzbeat.com/media/demos/pizza-assistant-workspaces-35s-2026-11-15-0d7d4ab.mp4) · [Terminal demo](https://pizza.hertzbeat.com/media/demos/pizza-terminal-legacy-2026-11-15.gif)
+[Website](https://pizza.hertzbeat.com/) · [Desktop demo](https://pizza.hertzbeat.com/media/demos/pizza-promo-60s-2026-12-27-3f7c0ddb.mp4) · [Terminal demo](https://pizza.hertzbeat.com/media/demos/pizza-terminal-legacy-2026-11-15.gif)
 
 ## About It
 

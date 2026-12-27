@@ -65,7 +65,12 @@ export default function App({ lang = 'en' }) {
   try { await navigator.clipboard.writeText('npm install -g @tomsun28/pizza'); setCopied(true); setCopyError(false); clearTimeout(copyTimer.current); copyTimer.current = setTimeout(() => setCopied(false), 2400); }
   catch { setCopyError(true); }
  }
- function openDemo(event) { demoOpener.current = event.currentTarget; dialog.current.showModal(); }
+ function openDemo(event) {
+  demoOpener.current = event.currentTarget;
+  dialog.current.showModal();
+  // Keep native controls available if the browser requires another tap.
+  dialog.current.querySelector('video')?.play().catch(() => {});
+ }
  function closeDemo() { dialog.current.querySelector('video')?.pause(); dialog.current.close(); demoOpener.current?.focus(); }
  return <>
   <a className="skip-link" href="#main">{c.skip}</a>

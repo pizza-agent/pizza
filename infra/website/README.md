@@ -34,7 +34,7 @@ Download links reflect the latest public release when `refresh:release` was last
 ## Assets and provenance
 
 - Product media is stored outside Git in the dedicated Cloudflare R2 bucket `pizza-public-media`. The existing Worker exposes only read-only `/media/demos/` objects, including byte ranges for seeking. Deploying the website does not copy, download or remove those objects.
-- `src/demo.json` contains the public video/poster URLs. The desktop video and poster now come from the current native Pizza Dev recording described below; the `legacy-2026-11-15` desktop objects are retained only as an archive and have no website references. The old terminal GIF is archived at https://pizza.hertzbeat.com/media/demos/pizza-terminal-legacy-2026-11-15.gif.
+- `src/demo.json` contains the public video/poster URLs. The current 60-second film and its poster are described below; the `legacy-2026-11-15` desktop objects are retained only as an archive and have no website references. The old terminal GIF is archived at https://pizza.hertzbeat.com/media/demos/pizza-terminal-legacy-2026-11-15.gif.
 - MP4/MOV/WebM recordings and resource demo GIFs are ignored. No demo video binaries remain in the current Git tree; existing Git history is preserved.
 - App icon: the existing `apps/web/public/pizza-icon.png`, resized during build. The brand mark is unchanged.
 - App and channel marks: Simple Icons, presented as supported connections, not customer endorsements. Interface glyphs: Phosphor.
@@ -79,9 +79,15 @@ The bucket is bound as `PUBLIC_MEDIA`; no public R2 bucket endpoint or client wr
 
 Media migration validation (2026-11-15): the real workerd/R2 fixture passed full responses, HEAD, bounded/open/suffix byte ranges, 416 handling, ETags and read-only routing; the existing SQLite OAuth fixture also passed. All 20 focused Worker route tests passed. Production English/Chinese pages reference the external video, video/poster/terminal GIF return 200, video seeking returns 206, missing media returns 404 and media writes return 405. The current native desktop recording is now complete; its MP4 and poster are published independently of the Git checkout.
 
-## Current desktop demo (2026-11-15)
+## Current desktop demo (2026-12-27)
 
-The current recording tells one 35-second story: **give the personal assistant a goal → workspaces execute → review the deliveries with the assistant**. It replaces the previous 90-second UI tour. Settings, MCP schemas and event-log inspection are excluded from this cut.
+Both language pages use the unmodified `Pizza-60s-Music.mp4` export. The film runs for 60 seconds at 1920 × 1080 and 30 fps, with H.264 video, AAC music and sound effects, Chinese on-screen text and no narration. Its WebP poster comes from 5.45 seconds into the same export. The filenames, checksums and chapter times are in `src/demo.json`.
+
+The cross-workspace sequence uses the native recording archived below. The other sequences use animation and Pizza screens captured with an isolated example project at commit `c4f368e`. The branch and event-log demonstrations use scripted model replies with real file operations. Scheduling, channel configuration and memory preferences use example data. The opening countdown is part of the story.
+
+## Archived desktop demo (2026-11-15)
+
+The previous recording tells one 35-second story: **give the personal assistant a goal → workspaces execute → review the deliveries with the assistant**. It replaces the previous 90-second UI tour. Settings, MCP schemas and event-log inspection are excluded from this cut.
 
 - Source: Pizza **0.5.5 development build**, commit `0d7d4ab35236b7b1662edf538f242323f4ac25ef`, native macOS app `ai.pizza.gui.dev`. All task input, delegation, workspace navigation, file modifications and replies are real desktop operations. No simulated interface or injected assistant response is used.
 - Video: https://pizza.hertzbeat.com/media/demos/pizza-assistant-workspaces-35s-2026-11-15-0d7d4ab.mp4
@@ -108,7 +114,7 @@ Current-cut verification: all 840 video frames decode without errors; the MP4 is
 
 ## README features on the website
 
-The page keeps the existing brand, routes, real 35-second desktop video, light/dark tokens and download flow. The design explorer is placed immediately after the hero and first in the navigation. Its desktop panel places the explanation beside the diagram, with a single-column mobile layout and deliberate headline wrapping. It leads into the real product demo and everyday capabilities, with model choice and extensibility under the open-source section. The layout retains variance 7 / motion 4 / density 3. It uses native CSS and the existing React/Phosphor stack, without new dependencies or simulated product screenshots.
+The page keeps the existing brand, routes, light/dark tokens and download flow. The design explorer is placed immediately after the hero and first in the navigation. Its desktop panel places the explanation beside the diagram, with a single-column mobile layout and deliberate headline wrapping. It leads into the real product demo and everyday capabilities, with model choice and extensibility under the open-source section. The layout retains variance 7 / motion 4 / density 3. It uses native CSS and the existing React/Phosphor stack, without new dependencies or simulated product screenshots.
 
 | README topic | Website expression |
 | --- | --- |
