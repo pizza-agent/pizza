@@ -953,7 +953,7 @@ export default function Layout({
 				</div>
 			</aside>
 
-			<main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+			<main className={cn("flex min-w-0 flex-1 flex-col overflow-hidden", collapsed && "[--window-controls-width:120px]")}>
 				<UpdateBanner />
 				<div className="min-h-0 flex-1">
 				{isSettingsRoute ? (

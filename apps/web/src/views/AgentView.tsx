@@ -1714,7 +1714,7 @@ export default function AgentView({
 		window.addEventListener("focus", tryGreet);
 		return () => window.removeEventListener("focus", tryGreet);
 	}, [canGreet, tryGreet]);
-	const greetingInFlight = greetingStarted && items.length === 0 && !error;
+	const greetingInFlight = isMainAgent && greetingStarted && items.length === 0 && !error;
 
 	return (
 		<div

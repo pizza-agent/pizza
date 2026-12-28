@@ -52,10 +52,20 @@ export default function ProcessTerminal({ workspaceId, id, interactive, control 
 		const onResize = term.onResize(({ cols, rows }) => {
 			if (interactive) void processRequest(workspaceId, { op: "resize", id, cols, rows }).catch(report);
 		});
-		const observer = new ResizeObserver(() => {
-			if (el.clientWidth > 0 && el.clientHeight > 0) fit.fit();
-		});
+		const fitViewport = () => {
+			if (!disposed && el.clientWidth > 0 && el.clientHeight > 0) fit.fit();
+		};
+		// WKWebView can suspend animation frames while the window is covered.
+		// Redraw even if the command finished while hidden and no more data is due.
+		const onVisibility = () => {
+			if (document.hidden || disposed) return;
+			fitViewport();
+			term.refresh(0, term.rows - 1);
+		};
+		const observer = new ResizeObserver(fitViewport);
 		observer.observe(el);
+		fitViewport();
+		document.addEventListener("visibilitychange", onVisibility);
 
 		const read = async () => {
 			try {
@@ -78,6 +88,7 @@ export default function ProcessTerminal({ workspaceId, id, interactive, control 
 			disposed = true;
 			window.clearTimeout(timer);
 			observer.disconnect();
+			document.removeEventListener("visibilitychange", onVisibility);
 			onInput.dispose();
 			onResize.dispose();
 			disposeTerminal(term);

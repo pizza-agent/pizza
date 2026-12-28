@@ -73,7 +73,9 @@ export default function ProcessDock({ workspaceId, remote, model, close, large, 
 		} catch (e) { setNotice(message(e)); }
 	}
 	return <section aria-label={t("title")} className="@container flex h-full min-h-0 flex-col bg-bg text-fg">
-		<div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border px-2 text-xs">
+		<div data-tauri-drag-region={large ? "deep" : undefined}
+			className={cn("flex shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border px-2 text-xs",
+				large ? "h-11 ml-[var(--window-controls-width,0px)]" : "h-10")}>
 			<TerminalSquare className="mx-1 text-muted" size={15} />
 			<strong>{t("title")}</strong>
 			{count > 0 && <span className="ml-1 hidden @[420px]:inline-flex items-center gap-1.5 text-accent"><span className="size-1.5 rounded-full bg-current" />{t("count", { n: count })}</span>}

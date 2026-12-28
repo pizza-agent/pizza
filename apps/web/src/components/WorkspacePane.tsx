@@ -145,7 +145,7 @@ export default function WorkspacePane({
 	return (
 		<div className="relative flex h-full flex-col">
 			{/* Main row: routed view + right dock. */}
-			<div className="relative flex min-h-0 flex-1">
+			<div className={cn("relative min-h-0 flex-1", tasksVisible && large ? "hidden" : "flex")}>
 				{/* Leave room for the third control beside chat search when the right dock is closed. */}
 				<div className={cn("relative min-w-0 flex-1 overflow-hidden", !rightOpen && !isMain && processWorkspaceId && "[--task-control-width:36px]")}>
 					{!rightOpen && <div className={cn("absolute right-2 top-2 flex items-center gap-1", Z.chrome)}>{dockControls}</div>}
@@ -175,10 +175,12 @@ export default function WorkspacePane({
 			{tasksVisible && processWorkspaceId && <>
 				{!large && <ResizeHandle orientation="horizontal" subtle invert getSize={() => taskHeight}
 					onResize={height => setTaskHeight(Math.max(240, Math.min(BOTTOM_MAX, height)))} />}
-				<div className="shrink-0 border-t border-border" style={{ height: large ? "85%" : taskHeight, maxHeight: large ? "85%" : "72%" }}>
+				{/* Leave room for the chat header and composer at the desktop minimum height. */}
+				<div className={large ? "min-h-0 flex-1" : "shrink-0 border-t border-border"}
+					style={large ? undefined : { height: taskHeight, maxHeight: "min(72%, max(160px, 100% - 14rem))" }}>
 					<Suspense fallback={<div className="h-full bg-bg" />}>
 						<ProcessDock key={processWorkspaceId} workspaceId={processWorkspaceId} remote={isRemoteWorkspaceKey(workspace)} model={model} online={connected}
-							close={() => setTasksOpen(false)} large={large} toggleSize={() => setLarge(value => !value)} />
+							close={() => { setLarge(false); setTasksOpen(false); }} large={large} toggleSize={() => setLarge(value => !value)} />
 					</Suspense>
 				</div>
 			</>}
