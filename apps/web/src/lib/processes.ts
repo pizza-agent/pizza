@@ -20,7 +20,9 @@ export async function processRequest(workspaceId: string, request: ProcessReques
 
 export function useProcesses(workspaceId: string | undefined, open: boolean, connected: boolean) {
 	const [snapshot, setSnapshot] = useState<{ workspaceId: string; tasks: ProcessInfo[] }>();
-	const [selectedId, select] = useState<string>();
+	// An explicit request from the composer also leaves the launch form, even
+	// when the user opens the same command a second time.
+	const [selection, select] = useState<{ id: string; fromChat?: boolean }>();
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [attention, setAttention] = useState(false);
@@ -28,7 +30,7 @@ export function useProcesses(workspaceId: string | undefined, open: boolean, con
 	const invalidate = useCallback(() => { generation.current++; }, []);
 	const tasks = snapshot?.workspaceId === workspaceId ? snapshot?.tasks ?? [] : [];
 	const active = tasks.filter(isLive);
-	const selected = tasks.find(task => task.id === selectedId) ?? active[0] ?? tasks[0];
+	const selected = tasks.find(task => task.id === selection?.id) ?? active[0] ?? tasks[0];
 
 	const refresh = useCallback(async () => {
 		if (!workspaceId || !connected) return;
@@ -80,12 +82,12 @@ export function useProcesses(workspaceId: string | undefined, open: boolean, con
 			if (workspaceId !== context.current) return;
 			if ("tasks" in result) {
 				setSnapshot({ workspaceId, tasks: result.tasks });
-				if (result.selectedId) select(result.selectedId);
+				if (result.selectedId) select({ id: result.selectedId });
 			}
 			return true;
 		} finally {
 			if (workspaceId === context.current) setBusy(false);
 		}
 	};
-	return { tasks, selected, select, act, refresh, error, busy, attention, count: active.length };
+	return { tasks, selected, selection, select, act, refresh, error, busy, attention, count: active.length };
 }

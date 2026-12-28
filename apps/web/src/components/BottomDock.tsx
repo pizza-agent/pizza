@@ -1,17 +1,26 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	TerminalSquare,
+	SquareTerminal,
+	ListTree,
+	Maximize2,
+	Minimize2,
 	ChevronDown,
 	Plus,
 	X,
 	SplitSquareVertical,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isRemoteWorkspaceKey } from "@/lib/platform";
+import type { useProcesses } from "@/lib/processes";
+import { IconButton } from "./ui";
 import Terminal from "./Terminal";
+import ProcessPanel from "./ProcessPanel";
+
+export type BottomDockTab = "terminal" | "tasks";
 
 /**
- * The bottom dock hosting one or more interactive terminals, scoped to the
+ * The bottom dock hosts interactive terminals and a pinned task tab for the
  * active workspace. Mirrors the terminal panels found in modern IDEs:
  *
  *  - A tab strip across the top; each tab owns one or more stacked terminal
@@ -51,14 +60,18 @@ const newTab = (): Tab => {
 const MIN_PANE_RATIO = 0.12;
 
 export default function BottomDock({
-	workspace,
-	ptyPort,
-	visible = true,
-	onCollapse,
+	workspace, ptyPort, visible, tab, onTabChange, processWorkspaceId, model, online, large, toggleSize, onCollapse,
 }: {
 	workspace?: string | null;
 	ptyPort?: number;
-	visible?: boolean;
+	visible: boolean;
+	tab: BottomDockTab;
+	onTabChange: (tab: BottomDockTab) => void;
+	processWorkspaceId?: string;
+	model: ReturnType<typeof useProcesses>;
+	online: boolean;
+	large: boolean;
+	toggleSize: () => void;
 	onCollapse: () => void;
 }) {
 	const { t } = useTranslation();
@@ -210,93 +223,118 @@ export default function BottomDock({
 		dragRef.current = null;
 	}, []);
 
-	const tabTitle = (tb: Tab, i: number): string => `${t("terminal.title")} ${i + 1}`;
+	const tasksSelected = !!processWorkspaceId && tab === "tasks";
+	const terminalVisible = visible && !tasksSelected;
+	// Opening a log from chat must not spawn an unrelated interactive shell.
+	const [openedTerminal, setOpenedTerminal] = useState(terminalVisible);
+	const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+	const strip = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (terminalVisible) setOpenedTerminal(true);
+	}, [terminalVisible]);
+
+	// The pinned tab and toolbar can change width independently of the window.
+	useEffect(() => {
+		const container = strip.current;
+		if (!visible || !container) return;
+		const current = container.querySelector<HTMLElement>("[data-current-terminal]");
+		if (!current) return;
+		const observer = new ResizeObserver(() => {
+			current.scrollIntoView({ block: "nearest", inline: "nearest" });
+		});
+		observer.observe(container);
+		observer.observe(current);
+		return () => observer.disconnect();
+	}, [visible, activeTabId]);
+
+	const tabClass = (active: boolean) => cn(
+		"relative flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 @min-[560px]/dock:px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
+		active ? "bg-surface-2 text-accent" : "text-muted hover:bg-surface-2/60 hover:text-fg",
+	);
+	const tasksLabel = t("processes.title");
+	const tabTitle = (i: number) => tabs.length > 1 ? t("terminal.title") + " " + (i + 1) : t("terminal.title");
 
 	return (
-		<div className="flex h-full flex-col bg-bg">
-			{/* Header: tab strip + actions. */}
-			<div className="relative flex h-9 shrink-0 items-center gap-1 pl-1.5 pr-2 after:pointer-events-none after:absolute after:inset-x-3 after:bottom-0 after:h-px after:bg-border/50">
-				<TerminalSquare className="mr-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
-				<div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-					{tabs.map((tb, i) => {
-						const active = tb.id === activeTabId;
-						return (
-							<div
-								key={tb.id}
-								onClick={() => setActiveTabId(tb.id)}
-								className={cn(
-									"group flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors",
-									active
-										? "bg-surface-2 font-medium text-accent"
-										: "text-muted hover:bg-surface-2/60 hover:text-fg",
-								)}
-								title={tabTitle(tb, i)}
-							>
-								<span>{tabTitle(tb, i)}</span>
-								{tb.panes.length > 1 && (
-									<span className="rounded bg-surface-2 px-1 text-[9px] text-muted">
-										{tb.panes.length}
-									</span>
-								)}
-								{tabs.length > 1 && (
-									<button
-										onClick={(e) => {
-											e.stopPropagation();
-											closeTab(tb.id);
-										}}
-										className="ml-0.5 flex h-3.5 w-3.5 items-center justify-center rounded text-muted opacity-0 transition-opacity hover:bg-danger/20 hover:text-danger group-hover:opacity-100"
-										title={t("terminal.closeTab")}
-									>
-										<X className="h-3 w-3" />
-									</button>
-								)}
-							</div>
-						);
-					})}
-					<button
-						onClick={addTab}
-						className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg"
-						title={t("terminal.newTab")}
-					>
-						<Plus className="h-3.5 w-3.5" />
-					</button>
+		<div className="@container/dock flex h-full min-h-0 flex-col bg-bg">
+			<div data-tauri-drag-region={large ? "deep" : undefined}
+				className={cn("flex shrink-0 items-center gap-2 border-b border-border/60 px-2",
+					large ? "h-11 ml-[var(--window-controls-width,0px)]" : "h-10")}>
+				<div className="flex min-w-0 items-center gap-0.5" role="tablist" aria-label={t("terminal.title")}
+					onKeyDown={event => {
+						if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+						const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+						const current = buttons.indexOf(event.target as HTMLButtonElement);
+						if (current < 0) return;
+						event.preventDefault();
+						const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+							: (current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+						buttons[next]?.click();
+						buttons[next]?.focus();
+					}}>
+					<div ref={strip} className="scrollbar-hide flex min-w-0 items-center gap-0.5 overflow-x-auto">
+						{tabs.map((tb, i) => {
+							const selected = !tasksSelected && tb.id === activeTabId;
+							return <div key={tb.id} data-current-terminal={tb.id === activeTabId || undefined}
+								className="group relative flex shrink-0 items-center">
+								<button type="button" role="tab" aria-selected={selected} aria-label={tabTitle(i)}
+									tabIndex={selected ? 0 : -1} aria-controls={tb.id}
+									onClick={() => { setActiveTabId(tb.id); onTabChange("terminal"); }}
+									title={tabTitle(i)}
+									className={cn(tabClass(selected), tabs.length > 1 && "gap-1 pr-6 @min-[560px]/dock:gap-1.5 @min-[560px]/dock:pr-7")}>
+									{tb.panes.length > 1 ? <SplitSquareVertical size={14} /> : <SquareTerminal size={14} />}
+									<span className={cn(tabs.length > 1 && "hidden @min-[560px]/dock:inline")}>{tabTitle(i)}</span>
+									{tabs.length > 1 && <span className="tabular-nums @min-[560px]/dock:hidden">{i + 1}</span>}
+								</button>
+								{tabs.length > 1 && <button type="button" onClick={() => closeTab(tb.id)}
+									className="absolute right-1 grid size-5 place-items-center rounded text-muted opacity-0 hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+									title={t("terminal.closeTab")} aria-label={t("terminal.closeTab") + " " + tabTitle(i)}>
+									<X size={12} />
+								</button>}
+							</div>;
+						})}
+					</div>
+					{processWorkspaceId && <button type="button" role="tab" aria-label={tasksLabel} aria-selected={tasksSelected}
+						tabIndex={tasksSelected ? 0 : -1} aria-controls="workspace-tasks"
+						title={model.count ? tasksLabel + " · " + t("processes.count", { n: model.count }) : tasksLabel}
+						className={tabClass(tasksSelected)} onClick={() => onTabChange("tasks")}>
+						<ListTree size={14} />
+						<span className="hidden @min-[400px]/dock:inline">{tasksLabel}</span>
+						{model.count > 0 && <span aria-hidden className="rounded-full bg-accent/10 px-1.5 text-[10px] leading-4 tabular-nums text-accent">{model.count}</span>}
+						{model.attention && <span className="size-1.5 rounded-full bg-danger" />}
+					</button>}
 				</div>
-				<div className="flex shrink-0 items-center gap-0.5">
-					<button
-						onClick={splitPane}
-						className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg"
-						title={t("terminal.split")}
-					>
-						<SplitSquareVertical className="h-3.5 w-3.5" />
-					</button>
-					<button
-						onClick={onCollapse}
-						className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg"
-						title={t("terminal.collapse")}
-					>
-						<ChevronDown className="h-3.5 w-3.5" />
-					</button>
+				<div className="ml-auto flex shrink-0 items-center gap-0.5">
+					<div ref={setToolbar} className="flex items-center gap-0.5 empty:hidden" />
+					{!tasksSelected && <>
+						<IconButton title={t("terminal.newTab")} onClick={addTab}><Plus size={15} /></IconButton>
+						<IconButton title={t("terminal.split")} onClick={splitPane}><SplitSquareVertical size={14} /></IconButton>
+					</>}
+					{(!tasksSelected || model.tasks.length > 0) && <span className="mx-1 h-3.5 w-px bg-border" />}
+					<IconButton title={t(large ? "terminal.restore" : "terminal.expand")} onClick={toggleSize}>
+						{large ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+					</IconButton>
+					<IconButton title={t("terminal.collapse")} onClick={onCollapse}><ChevronDown size={15} /></IconButton>
 				</div>
 			</div>
-
-			{/* Body: render every tab so PTY sessions survive tab switches; only
-			    the active tab is laid out, the rest are hidden. */}
-			<div ref={bodyRef} className="relative min-h-0 flex-1">
-				{tabs.map((tb) => {
+			{processWorkspaceId && <ProcessPanel key={processWorkspaceId} workspaceId={processWorkspaceId}
+				visible={visible && tasksSelected} toolbar={toolbar} remote={isRemoteWorkspaceKey(workspace)}
+				model={model} online={online} />}
+			<div ref={bodyRef} hidden={tasksSelected} className="relative min-h-0 flex-1">
+				{tabs.map((tb, i) => {
 					const active = tb.id === activeTabId;
 					return (
 						<div
-							key={tb.id}
+							key={tb.id} id={tb.id} role="tabpanel" aria-label={tabTitle(i)}
 							className={cn("h-full w-full", active ? "flex flex-col" : "hidden")}
 						>
-							{tb.panes.map((pane, i) => (
+							{(terminalVisible || openedTerminal) && tb.panes.map((pane, i) => (
 								<div key={pane.id} className="group/pane relative flex min-h-0 flex-col" style={{ flexGrow: pane.weight, flexBasis: 0 }}>
 									<div
 										className="relative min-h-0 flex-1"
 										onFocus={() => focusPane(tb.id, pane.id)}
 										onMouseDown={() => focusPane(tb.id, pane.id)}
 									>
-										<Terminal workspace={workspace} ptyPort={ptyPort} visible={visible && active} />
+										<Terminal workspace={workspace} ptyPort={ptyPort} visible={terminalVisible && active} />
 										{tb.panes.length > 1 && (
 											<button
 												onClick={() => closePane(tb.id, pane.id)}

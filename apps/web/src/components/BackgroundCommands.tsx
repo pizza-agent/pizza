@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, SquareTerminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { isLive, message, ProcessContext } from "@/lib/processes";
@@ -10,6 +10,7 @@ export function BackgroundCommands() {
 	const context = useContext(ProcessContext);
 	const { t } = useTranslation();
 	const wrapper = useRef<HTMLDivElement>(null);
+	const menu = useRef<HTMLDivElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const panelId = useId();
 	const [expanded, setExpanded] = useState(false);
@@ -50,6 +51,24 @@ export function BackgroundCommands() {
 		};
 	}, [open]);
 
+	// An open terminal can leave only a single row of space above the composer.
+	// Keep every command reachable, even at the minimum desktop window height.
+	useLayoutEffect(() => {
+		const panel = menu.current;
+		const anchor = wrapper.current;
+		if (!open || !panel || !anchor) return;
+		const fit = () => {
+			const above = anchor.getBoundingClientRect().top - 16;
+			const below = above < Math.min(144, panel.scrollHeight);
+			panel.style.maxHeight = below ? "144px" : `min(17rem, 38vh, ${above}px)`;
+			panel.style.bottom = below ? "auto" : "100%";
+			panel.style.top = below ? "100%" : "auto";
+		};
+		fit();
+		window.addEventListener("resize", fit);
+		return () => window.removeEventListener("resize", fit);
+	}, [open, tasks.length]);
+
 	if (!visible || !context) return null;
 	const { model, online, show } = context;
 	const notice = online ? error || model.error : t("processes.disconnected");
@@ -82,8 +101,8 @@ export function BackgroundCommands() {
 				{label}
 				<Chevron size={13} className="text-muted" />
 			</button>
-			{open && <div id={panelId} role="group" aria-label={label}
-				className={cn("absolute inset-x-0 bottom-full mx-auto mb-2 max-h-[min(17rem,38vh)] max-w-[580px] overflow-y-auto overscroll-contain rounded-[14px] border border-border bg-bg p-1 shadow-[0_8px_24px_rgb(0_0_0/0.14)]", Z.menu)}>
+			{open && <div ref={menu} id={panelId} role="group" aria-label={label}
+				className={cn("absolute inset-x-0 mx-auto my-2 max-w-[580px] overflow-y-auto overscroll-contain rounded-[14px] border border-border bg-bg p-1 shadow-[0_8px_24px_rgb(0_0_0/0.14)]", Z.menu)}>
 				{notice && <p role="alert" className="px-3 py-1 text-xs text-danger">{notice}</p>}
 				{tasks.map(task => (
 					<div key={task.id} className="flex items-center gap-1 rounded-[10px] pr-1 hover:bg-surface focus-within:bg-surface">

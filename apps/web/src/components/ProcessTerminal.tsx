@@ -111,7 +111,7 @@ export default function ProcessTerminal({ workspaceId, id, interactive, control 
 		if (input.current) term.focus();
 	}, [control, interactive, ready, error]);
 
-	return <div className="flex min-h-0 flex-1 flex-col px-3 py-2">
+	return <div className="flex min-h-0 flex-1 flex-col px-3 py-1 @[560px]:py-2">
 		{trimmed && <span className="mb-1 text-[11px] text-muted">{t("trimmed")}</span>}
 		{error && <p role="alert" className="mb-1 text-xs text-danger">{error} <button className="underline" onClick={() => setReconnect(n => n + 1)}>{t("retry")}</button></p>}
 		<div ref={container} className="min-h-0 flex-1 overflow-hidden" aria-label={t("log")} />

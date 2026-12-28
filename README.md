@@ -80,7 +80,7 @@ xattr -cr /Applications/Pizza.app
 
 ### Background tasks
 
-Open **Background tasks** at the top right of a project workspace and run `npm run dev`. Hide the panel or switch chats while it runs. Click the background command count above the message box to see running commands. Click a command to inspect its output or the square at the end of its row to stop it. Output is read-only until you choose **Take control**. You can stop the process tree, rerun a finished command or clear its record. Tasks and recent output live in memory until the workspace runtime exits.
+Open the terminal at the top right of a project workspace, select the **Background tasks** tab and run `npm run dev`. Hide the panel or switch chats while it runs. Click the background command count above the message box to see running commands. Click a command to inspect its output or the square at the end of its row to stop it. Output is read-only until you choose **Take control**. You can stop the process tree, rerun a finished command or clear its record. Tasks and recent output live in memory until the workspace runtime exits.
 
 A chat `!command` can move to the background from its card and does so automatically after 10 seconds. Ordinary local agent commands without an explicit timeout move after 30 seconds. Both keep their original process and output streams. For keyboard input, start from the panel or ask the agent to use `_process start 'command'`. The agent can manage tasks with `_process list`, `read`, `wait`, `send` and `stop`.
 

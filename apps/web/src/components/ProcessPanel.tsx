@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, Bell, BellRing, CheckCircle2, ChevronDown, CircleSlash, CircleX, CornerDownRight, Keyboard, ListFilter, Loader2, Maximize2, Minimize2, Play, Plus, RotateCw, Square, TerminalSquare, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Bell, BellRing, CheckCircle2, CircleSlash, CircleX, CornerDownRight, Keyboard, ListFilter, Loader2, Play, Plus, RotateCw, Square, Trash2, X } from "lucide-react";
 import type { ProcessInfo, ProcessRequest } from "@tomsun28/pizza-protocol";
 import { cn } from "@/lib/utils";
 import { openExternal } from "@/lib/transport";
@@ -30,11 +31,16 @@ function Indicator({ task }: { task: ProcessInfo }) {
 	return <Icon className={cn("shrink-0", color)} size={14} aria-label={t(task.state)} />;
 }
 
-export default function ProcessDock({ workspaceId, remote, model, close, large, toggleSize, online }: {
-	workspaceId: string; remote: boolean; model: Model; close: () => void; large: boolean; toggleSize: () => void; online: boolean;
+export default function ProcessPanel({ workspaceId, remote, model, online, visible, toolbar }: {
+	workspaceId: string;
+	remote: boolean;
+	model: Model;
+	online: boolean;
+	visible: boolean;
+	toolbar: HTMLDivElement | null;
 }) {
 	const { t } = useTranslation(undefined, { keyPrefix: "processes" });
-	const { tasks, selected, count, error, busy, select } = model;
+	const { tasks, selected, selection, count, error, busy, select } = model;
 	const [creating, setCreating] = useState(false);
 	const [draft, setDraft] = useState("");
 	const [notify, setNotify] = useState(false);
@@ -43,6 +49,7 @@ export default function ProcessDock({ workspaceId, remote, model, close, large, 
 	const [now, setNow] = useState(Date.now);
 	const [onlyLive, setOnlyLive] = useState(false);
 	const field = useRef<HTMLInputElement>(null);
+	const activeRow = useRef<HTMLDivElement>(null);
 	const active = tasks.filter(isLive);
 	const list = onlyLive ? active : [...active, ...tasks.filter(task => !isLive(task))];
 	const task = onlyLive && selected && !isLive(selected) ? list[0] : selected;
@@ -50,16 +57,27 @@ export default function ProcessDock({ workspaceId, remote, model, close, large, 
 	const control = task && task.id === controlId && task.state === "running";
 	const launch = creating || !tasks.length;
 	useEffect(() => {
-		if (!count) return;
+		if (!visible || !count) return;
+		setNow(Date.now());
 		const timer = window.setInterval(() => setNow(Date.now()), 1000);
 		return () => window.clearInterval(timer);
-	}, [count]);
+	}, [count, visible]);
 	useEffect(() => {
-		if (launch) field.current?.focus();
-	}, [launch]);
+		if (visible && launch && creating) field.current?.focus();
+	}, [visible, launch, creating]);
+	useLayoutEffect(() => {
+		if (!selection?.fromChat) return;
+		setCreating(false);
+		setOnlyLive(false);
+		setNotice("");
+	}, [selection]);
+	useLayoutEffect(() => {
+		if (!visible || launch) return;
+		activeRow.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+	}, [visible, launch, task?.id, onlyLive]);
 	useEffect(() => {
 		setControlId(undefined);
-	}, [task?.id]);
+	}, [task?.id, visible]);
 	async function act(request: ProcessRequest) {
 		setNotice("");
 		try {
@@ -72,39 +90,41 @@ export default function ProcessDock({ workspaceId, remote, model, close, large, 
 			}
 		} catch (e) { setNotice(message(e)); }
 	}
-	return <section aria-label={t("title")} className="@container flex h-full min-h-0 flex-col bg-bg text-fg">
-		<div data-tauri-drag-region={large ? "deep" : undefined}
-			className={cn("flex shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border px-2 text-xs",
-				large ? "h-11 ml-[var(--window-controls-width,0px)]" : "h-10")}>
-			<TerminalSquare className="mx-1 text-muted" size={15} />
-			<strong>{t("title")}</strong>
-			{count > 0 && <span className="ml-1 hidden @[420px]:inline-flex items-center gap-1.5 text-accent"><span className="size-1.5 rounded-full bg-current" />{t("count", { n: count })}</span>}
-			<div className="flex-1" />
-			{!launch && <Button variant="ghost" size="sm" disabled={locked} iconLeft={<Plus size={14} />} onClick={() => { setCreating(true); setControlId(undefined); }}>{t("new")}</Button>}
+	// Keep the command draft across tabs, but stop polling the log and release
+	// keyboard control whenever the user leaves this panel.
+	if (!visible) return <section id="workspace-tasks" role="tabpanel" aria-label={t("title")} hidden />;
+	return <section id="workspace-tasks" role="tabpanel" aria-label={t("title")} className="@container flex min-h-0 flex-1 flex-col bg-bg text-fg">
+		{toolbar && createPortal(<>
+			{!launch && <button type="button" aria-label={t("new")} title={t("new")} disabled={locked}
+				onClick={() => { setCreating(true); setControlId(undefined); }}
+				className="flex h-6 items-center gap-1 rounded px-1.5 text-xs font-medium hover:bg-surface-2 disabled:opacity-40">
+				<Plus size={14} /><span className="hidden @min-[560px]/dock:inline">{t("new")}</span>
+			</button>}
 			{tasks.length > 0 && <IconButton title={t("onlyRunning")} active={onlyLive} onClick={() => setOnlyLive(!onlyLive)}><ListFilter size={15} /></IconButton>}
 			{tasks.length > count && <IconButton title={t("clear")} disabled={locked} onClick={() => act({ op: "clear" })}><Trash2 size={14} /></IconButton>}
-			<IconButton title={t(large ? "restore" : "expand")} onClick={toggleSize}>{large ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</IconButton>
-			<IconButton title={t("collapse")} onClick={close}><ChevronDown size={16} /></IconButton>
-		</div>
+		</>, toolbar)}
 		{(!online || error || notice) && <div role="alert" className="flex items-center justify-between gap-2 bg-danger/10 px-3 py-1.5 text-xs text-danger">
 			<span className="truncate">{!online ? t("disconnected") : notice || error}</span>
 			{online && <button className="underline" onClick={() => { setNotice(""); void model.refresh(); }}>{t("retry")}</button>}
 		</div>}
 		<div className="flex min-h-0 flex-1 flex-col @[560px]:flex-row">
-			{!!tasks.length && <div className="flex max-h-20 shrink-0 gap-1 overflow-auto border-b border-border p-1.5 @[560px]:max-h-none @[560px]:w-[clamp(180px,26%,320px)] @[560px]:flex-col @[560px]:border-b-0 @[560px]:border-r">
-				{list.map(row => <div key={row.id} className={cn("flex w-52 shrink-0 items-center rounded-md pr-1 hover:bg-surface @[560px]:w-full",
+			{!!list.length && <div className={cn(
+				"shrink-0 gap-1 overflow-auto border-b border-border p-1 @[560px]:p-1.5 @[560px]:w-[clamp(180px,26%,320px)] @[560px]:flex-col @[560px]:border-b-0 @[560px]:border-r",
+				launch || list.length === 1 ? "hidden @[560px]:flex" : "flex",
+			)}>
+				{list.map(row => <div key={row.id} ref={row.id === task?.id ? activeRow : null} className={cn("flex w-52 shrink-0 items-center rounded-md pr-1 hover:bg-surface @[560px]:w-full",
 					row.id === task?.id && !launch && "bg-surface-2")}>
-					<button type="button" className="min-w-0 flex-1 space-y-1 rounded-md py-2 pl-2 pr-1 text-left text-xs"
-						aria-pressed={row.id === task?.id && !launch} title={row.command} onClick={() => { select(row.id); setCreating(false); setNotice(""); }}>
+					<button type="button" className="min-w-0 flex-1 rounded-md py-1.5 pl-2 pr-1 text-left text-xs @[560px]:space-y-1 @[560px]:py-2"
+						aria-pressed={row.id === task?.id && !launch} title={row.command} onClick={() => { select({ id: row.id }); setCreating(false); setNotice(""); }}>
 						<span className="flex items-center gap-1.5"><Indicator task={row} /><span className="flex-1 truncate font-mono font-medium">{row.command}</span>
 							<span className="text-[10px] tabular-nums text-muted">{elapsed(row, now)}</span></span>
-						<span className="block truncate pl-5 text-[11px] text-fg/65">{row.foreground ? t("foreground") : row.url || row.preview || t(row.state)}</span>
+						<span className="hidden truncate pl-5 text-[11px] text-fg/65 @[560px]:block">{row.foreground ? t("foreground") : row.url || row.preview || t(row.state)}</span>
 					</button>
 					{isLive(row) && <StopProcessButton task={row} disabled={locked} onStop={() => act({ op: "stop", id: row.id })} />}
 				</div>)}
-				{!list.length && <span className="p-2 text-xs text-muted">{t("noActive")}</span>}
 			</div>}
-			{launch ? <form className="m-auto w-full max-w-xl space-y-3 overflow-auto p-4" onSubmit={e => {
+			{!launch && !list.length && <div className="m-auto text-xs text-muted">{t("noActive")}</div>}
+			{launch ? <form className="m-auto w-full max-w-xl space-y-2 overflow-auto p-3 @[560px]:space-y-3 @[560px]:p-4" onSubmit={e => {
 				e.preventDefault();
 				if (!locked && draft.trim()) void act({ op: "start", command: draft.trim(), notify });
 			}}>
@@ -123,7 +143,7 @@ export default function ProcessDock({ workspaceId, remote, model, close, large, 
 				<p className="text-xs leading-relaxed text-fg/65">{t("hint")}</p>
 				<label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} />{t("followUp")}</label>
 			</form> : task && <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-				<div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-1.5">
+				<div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-1 @[560px]:py-1.5">
 					<div className="mr-auto flex min-w-24 flex-1 items-center gap-1.5 text-xs">
 						<Indicator task={task} /><span title={task.command} className="truncate font-mono">{task.command}</span>
 					</div>
