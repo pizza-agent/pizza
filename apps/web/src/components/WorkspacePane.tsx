@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isRemoteWorkspaceKey } from "@/lib/platform";
-import { useProcesses, SHOW_PROCESS } from "@/lib/processes";
+import { useProcesses, ProcessContext } from "@/lib/processes";
 import { ListTree, PanelRight, PanelBottom } from "lucide-react";
 import { usePersistedState } from "@/lib/usePersistedState";
 import { cn } from "@/lib/utils";
@@ -62,15 +62,10 @@ export default function WorkspacePane({
 	const tasksVisible = !!processWorkspaceId && tasksOpen && !isMain;
 	const terminalVisible = bottomOpen && !tasksVisible;
 	const model = useProcesses(processWorkspaceId, tasksVisible, connected);
-	const selectTask = model.select;
-	useEffect(() => {
-		const show = (event: Event) => {
-			selectTask((event as CustomEvent<string>).detail);
-			setTasksOpen(true);
-		};
-		window.addEventListener(SHOW_PROCESS, show);
-		return () => window.removeEventListener(SHOW_PROCESS, show);
-	}, [selectTask]);
+	const showTask = (id: string) => {
+		model.select(id);
+		setTasksOpen(true);
+	};
 	useEffect(() => {
 		setRetained(prev => {
 			if (terminalVisible && !isMain) return { workspace };
@@ -101,7 +96,7 @@ export default function WorkspacePane({
 		setBottomHeight(Math.min(BOTTOM_MAX, Math.max(BOTTOM_MIN, next)));
 	}, [setBottomHeight]);
 
-	// Both controls travel together into the panel header when it is open.
+	// The controls travel together into the panel header when it is open.
 	const dockControls = <>
 		{!isMain && processWorkspaceId && <button
 			type="button" aria-label={t("processes.title")} title={t("processes.title")} aria-expanded={tasksVisible}
@@ -109,7 +104,6 @@ export default function WorkspacePane({
 			className={cn("relative flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 hover:bg-surface-2",
 				tasksVisible || model.count ? "text-accent" : "text-muted")}>
 			<ListTree size={16} />
-			{model.count > 0 && <span className="text-xs tabular-nums">{model.count}</span>}
 			{model.attention && <span className="absolute right-0.5 top-1 size-1.5 rounded-full bg-danger" />}
 		</button>}
 		{!isMain && <button
@@ -152,10 +146,12 @@ export default function WorkspacePane({
 		<div className="relative flex h-full flex-col">
 			{/* Main row: routed view + right dock. */}
 			<div className="relative flex min-h-0 flex-1">
-				{/* An open right dock owns both controls; otherwise they stay over chat. */}
-				<div className="relative min-w-0 flex-1 overflow-hidden">
+				{/* Leave room for the third control beside chat search when the right dock is closed. */}
+				<div className={cn("relative min-w-0 flex-1 overflow-hidden", !rightOpen && !isMain && processWorkspaceId && "[--task-control-width:36px]")}>
 					{!rightOpen && <div className={cn("absolute right-2 top-2 flex items-center gap-1", Z.chrome)}>{dockControls}</div>}
-					{children}
+					<ProcessContext.Provider value={processWorkspaceId && !isMain && !tasksVisible ? { model, online: connected, show: showTask } : null}>
+						{children}
+					</ProcessContext.Provider>
 					{isMain && <MainAgentPet profile={mainAgent.profile} pet={mainAgent.pet} running={running} onOpen={openAgent} onShowProfile={showAgent} />}
 				</div>
 				{rightOpen && (

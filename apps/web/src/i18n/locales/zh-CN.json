@@ -1,6 +1,8 @@
 {
 	"processes": {
 		"title": "后台任务",
+		"commands_other": "{{count}} 个后台命令",
+		"stopCommand": "停止 {{command}}",
 		"count": "{{n}} 个运行中",
 		"new": "新建任务",
 		"onlyRunning": "只看运行中",

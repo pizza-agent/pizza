@@ -1742,7 +1742,7 @@ export default function AgentView({
 					"relative flex h-11 shrink-0 items-center transition-[padding] duration-150",
 					isMainAgent
 						? "pr-20"
-						: "pr-[120px] bg-surface/80 backdrop-blur after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-border/50",
+						: "pr-[calc(120px+var(--task-control-width,0px))] bg-surface/80 backdrop-blur after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-border/50",
 					sidebarCollapsed ? "pl-[120px]" : "pl-6",
 				)}
 			>
@@ -1771,7 +1771,7 @@ export default function AgentView({
 						aria-label={t("search.toggleHint")}
 						aria-pressed={searchOpen}
 						className={cn(
-							"absolute right-[84px] top-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-surface-2",
+							"absolute right-[calc(84px+var(--task-control-width,0px))] top-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-surface-2",
 							searchOpen ? "text-accent" : "text-muted/60 hover:text-muted",
 						)}
 					>

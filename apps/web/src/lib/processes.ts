@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import type { ProcessInfo, ProcessReply, ProcessRequest } from "@tomsun28/pizza-protocol";
 import { sendCommandAwait, subscribeEvents } from "./transport";
 
-export const SHOW_PROCESS = "pizza:show-process";
+// The composer and the full dock share one workspace snapshot and one event subscription.
+export const ProcessContext = createContext<{
+	model: ReturnType<typeof useProcesses>;
+	online: boolean;
+	show: (id: string) => void;
+} | null>(null);
+
 export const isLive = (task: ProcessInfo) => task.state === "running" || task.state === "stopping";
 export const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 

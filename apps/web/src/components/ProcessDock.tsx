@@ -4,8 +4,9 @@ import { ArrowUpRight, Bell, BellRing, CheckCircle2, ChevronDown, CircleSlash, C
 import type { ProcessInfo, ProcessRequest } from "@tomsun28/pizza-protocol";
 import { cn } from "@/lib/utils";
 import { openExternal } from "@/lib/transport";
-import { isLive, message, SHOW_PROCESS, type useProcesses } from "@/lib/processes";
+import { isLive, message, type useProcesses } from "@/lib/processes";
 import { Button, IconButton } from "./ui";
+import { StopProcessButton } from "./StopProcessButton";
 import ProcessTerminal from "./ProcessTerminal";
 
 type Model = ReturnType<typeof useProcesses>;
@@ -59,16 +60,6 @@ export default function ProcessDock({ workspaceId, remote, model, close, large, 
 	useEffect(() => {
 		setControlId(undefined);
 	}, [task?.id]);
-	useEffect(() => {
-		const reveal = () => {
-			setCreating(false);
-			setOnlyLive(false);
-			setControlId(undefined);
-			setNotice("");
-		};
-		window.addEventListener(SHOW_PROCESS, reveal);
-		return () => window.removeEventListener(SHOW_PROCESS, reveal);
-	}, []);
 	async function act(request: ProcessRequest) {
 		setNotice("");
 		try {
@@ -99,12 +90,16 @@ export default function ProcessDock({ workspaceId, remote, model, close, large, 
 		</div>}
 		<div className="flex min-h-0 flex-1 flex-col @[560px]:flex-row">
 			{!!tasks.length && <div className="flex max-h-20 shrink-0 gap-1 overflow-auto border-b border-border p-1.5 @[560px]:max-h-none @[560px]:w-[clamp(180px,26%,320px)] @[560px]:flex-col @[560px]:border-b-0 @[560px]:border-r">
-				{list.map(row => <button key={row.id} className="w-48 shrink-0 space-y-1 rounded-md px-2 py-2 text-left text-xs hover:bg-surface aria-pressed:bg-surface-2 @[560px]:w-full"
-					aria-pressed={row.id === task?.id && !launch} title={row.command} onClick={() => { select(row.id); setCreating(false); setNotice(""); }}>
-					<span className="flex items-center gap-1.5"><Indicator task={row} /><span className="flex-1 truncate font-mono font-medium">{row.command}</span>
-						<span className="text-[10px] tabular-nums text-muted">{elapsed(row, now)}</span></span>
-					<span className="block truncate pl-5 text-[11px] text-fg/65">{row.foreground ? t("foreground") : row.url || row.preview || t(row.state)}</span>
-				</button>)}
+				{list.map(row => <div key={row.id} className={cn("flex w-52 shrink-0 items-center rounded-md pr-1 hover:bg-surface @[560px]:w-full",
+					row.id === task?.id && !launch && "bg-surface-2")}>
+					<button type="button" className="min-w-0 flex-1 space-y-1 rounded-md py-2 pl-2 pr-1 text-left text-xs"
+						aria-pressed={row.id === task?.id && !launch} title={row.command} onClick={() => { select(row.id); setCreating(false); setNotice(""); }}>
+						<span className="flex items-center gap-1.5"><Indicator task={row} /><span className="flex-1 truncate font-mono font-medium">{row.command}</span>
+							<span className="text-[10px] tabular-nums text-muted">{elapsed(row, now)}</span></span>
+						<span className="block truncate pl-5 text-[11px] text-fg/65">{row.foreground ? t("foreground") : row.url || row.preview || t(row.state)}</span>
+					</button>
+					{isLive(row) && <StopProcessButton task={row} disabled={locked} onStop={() => act({ op: "stop", id: row.id })} />}
+				</div>)}
 				{!list.length && <span className="p-2 text-xs text-muted">{t("noActive")}</span>}
 			</div>}
 			{launch ? <form className="m-auto w-full max-w-xl space-y-3 overflow-auto p-4" onSubmit={e => {

@@ -1,6 +1,9 @@
 {
 	"processes": {
 		"title": "Background tasks",
+		"commands_one": "{{count}} background command",
+		"commands_other": "{{count}} background commands",
+		"stopCommand": "Stop {{command}}",
 		"count": "{{n}} running",
 		"new": "New task",
 		"onlyRunning": "Show running only",

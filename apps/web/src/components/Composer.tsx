@@ -6,7 +6,8 @@ import { useNavigate } from "react-router-dom";
 import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, Terminal, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, isTauri, samePath, pathBasename } from "@/lib/utils";
-import { processRequest, SHOW_PROCESS } from "@/lib/processes";
+import { processRequest } from "@/lib/processes";
+import { BackgroundCommands } from "./BackgroundCommands";
 import { isRemoteWorkspaceKey } from "@/lib/platform";
 import {
 	loadFileAttachment,
@@ -364,7 +365,6 @@ export function Composer({
 	const [bashRunning, setBashRunning] = useState(false);
 	const [bashResult, setBashResult] = useState<{
 		runId?: string;
-		backgroundId?: string;
 		command: string;
 		output: string;
 		exitCode?: number;
@@ -989,7 +989,8 @@ ${insert}`;
 		try {
 			const r = await runBash(command, runId);
 			if (bashGeneration.current !== current) return;
-			setBashResult({ command, ...r });
+			// Detached commands now live in the compact list above the input.
+			setBashResult(r.backgroundId ? null : { command, ...r });
 		} catch (e) {
 			if (bashGeneration.current !== current) return;
 			setBashResult({
@@ -1594,6 +1595,7 @@ ${insert}`;
 	return (
 		<div className="bg-bg py-4">
 			<div className="chat-column">
+				<BackgroundCommands key={state?.processWorkspaceId} />
 				<div
 					className={cn(
 						"relative rounded-2xl border border-border bg-bg px-4 pt-3 pb-2 shadow-[0_1px_6px_rgb(0_0_0/0.04)] transition-colors focus-within:border-muted/70",
@@ -1690,11 +1692,6 @@ ${insert}`;
 											)}
 											<button type="button" className="ml-1 text-danger" onClick={() => void abortBash(bashResult.runId)}>{t("processes.stop")}</button>
 										</span>
-									) : bashResult.backgroundId ? (
-										<button type="button" className="text-accent hover:underline"
-											onClick={() => window.dispatchEvent(new CustomEvent(SHOW_PROCESS, { detail: bashResult.backgroundId }))}>
-											{t("processes.view")}
-										</button>
 									) : (
 										<>
 											{bashResult.cancelled ? (
@@ -1973,7 +1970,7 @@ ${insert}`;
 							/>
 						)}
 					</div>
-					<div className="mt-1 flex items-center justify-between gap-2">
+					<div className="@container mt-1 flex items-center justify-between gap-2">
 						{/* Left cluster */}
 						<div className="flex items-center gap-1">
 							{/* + button: multi-action menu (new session, attach, skills) */}
@@ -2080,7 +2077,7 @@ ${insert}`;
 									disabled={!sidecarReady}
 									onClick={() => setApprovalMenuOpen((o) => !o)}
 									className={cn(
-										"flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors disabled:opacity-40",
+										"flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-1 text-xs transition-colors disabled:opacity-40 @[390px]:px-2.5",
 										gated
 											? "text-muted hover:bg-surface hover:text-fg"
 											: "text-warning hover:bg-surface",
@@ -2092,7 +2089,7 @@ ${insert}`;
 									) : (
 										<Shield className="h-3.5 w-3.5" />
 									)}
-									<span>{gated ? t("composer.approvalGated") : t("composer.approvalOff")}</span>
+									<span className="sr-only @[360px]:not-sr-only">{gated ? t("composer.approvalGated") : t("composer.approvalOff")}</span>
 									<ChevronDown className="h-3 w-3" />
 								</button>
 								{approvalMenuOpen && (
@@ -2141,7 +2138,7 @@ ${insert}`;
 									className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
 									title={visibleModels.length === 0 ? t("composer.noModelsAvailable") : t("composer.selectModel")}
 								>
-									<span className="max-w-[10rem] truncate">{currentModelLabel}</span>
+									<span className="max-w-[4.25rem] truncate @[390px]:max-w-24 @[460px]:max-w-[10rem]">{currentModelLabel}</span>
 									<ChevronDown className="h-3.5 w-3.5" />
 								</button>
 								{modelMenuOpen && visibleModels.length > 0 && (
