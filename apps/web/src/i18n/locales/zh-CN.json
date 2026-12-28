@@ -424,13 +424,14 @@
 		"placeholder": "随心输入",
 		"waitingForSidecar": "等待 sidecar...",
 		"model": "模型",
+		"setupModel": "配置模型",
+		"setupHint": "配置模型后即可发送消息，现在可以用 ! 运行命令",
 		"attachImage": "添加图片",
 		"noModelsAvailable": "无可用模型",
 		"selectModel": "选择模型",
 		"searchModels": "搜索模型…",
 		"noModelMatches": "无匹配模型",
 		"thinkingLevel": "思考",
-		"configureApiKey": "在设置中配置 API 密钥 →",
 		"stopDictation": "停止听写",
 		"voiceInput": "语音输入",
 		"transcribing": "正在转录...",
@@ -1537,8 +1538,8 @@
 		},
 		"setup": {
 			"title": "首次设置",
-			"bannerTitle": "需要配置 API key 才能使用 Pizza",
-			"bannerBody": "在下方选择一个服务商并填入 API key,即可开始使用。当前没有配置任何服务商,所以助理暂时不可用。",
+			"bannerTitle": "配置模型以使用 AI 对话",
+			"bannerBody": "登录账号或添加 API Key 即可发送消息。也可以先返回应用，查看历史对话或运行命令。",
 			"restarting": "正在重启 sidecar 以应用新 key..."
 		},
 		"about": {

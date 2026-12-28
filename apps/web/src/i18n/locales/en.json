@@ -424,13 +424,14 @@
 		"placeholder": "Type anything",
 		"waitingForSidecar": "Waiting for sidecar...",
 		"model": "Model",
+		"setupModel": "Set up AI",
+		"setupHint": "Set up AI to chat. Type ! before a command to run it.",
 		"attachImage": "Attach image",
 		"noModelsAvailable": "No models available",
 		"selectModel": "Select model",
 		"searchModels": "Search models…",
 		"noModelMatches": "No matching models",
 		"thinkingLevel": "Thinking",
-		"configureApiKey": "Configure API key in Settings →",
 		"stopDictation": "Stop dictation",
 		"voiceInput": "Voice input",
 		"transcribing": "Transcribing...",
@@ -1538,8 +1539,8 @@
 		},
 		"setup": {
 			"title": "First-time setup",
-			"bannerTitle": "An API key is required to use Pizza",
-			"bannerBody": "Pick a provider below and enter your API key to start. No providers are configured yet, so the agent is currently unavailable.",
+			"bannerTitle": "Set up a model for AI chat",
+			"bannerBody": "Sign in or add an API key to send messages. You can also go back to view conversations and run commands.",
 			"restarting": "Restarting the sidecar to pick up the new key..."
 		},
 		"about": {
