@@ -744,19 +744,21 @@ export async function rewindToEvent(targetEventId: string): Promise<void> {
 }
 
 export interface BashRunResult {
+	backgroundId?: string;
 	output: string;
 	exitCode?: number;
 	cancelled: boolean;
 	truncated: boolean;
 }
 
-export async function runBash(command: string): Promise<BashRunResult> {
-	const r = await sendCommandAwait<BashRunResult>({ type: "bash", command }, 120000);
+export async function runBash(command: string, runId?: string): Promise<BashRunResult> {
+	const r = await sendCommandAwait<BashRunResult>({ type: "bash", command, runId }, 120000);
+	if (!r.success) throw new Error(r.error ?? "Command failed");
 	return r.data ?? { output: "", cancelled: false, truncated: false };
 }
 
-export async function abortBash(): Promise<void> {
-	try { await sendCommandAwait({ type: "abort_bash" }, 5000); } catch { /* ignore */ }
+export async function abortBash(runId?: string): Promise<void> {
+	try { await sendCommandAwait({ type: "abort_bash", runId }, 5000); } catch { /* ignore */ }
 }
 
 // --- Tool approval (safe mode) ---

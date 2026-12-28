@@ -173,6 +173,8 @@ interface PoolEntry {
 	client: AgentConnection;
 	cwd: string;
 	lastActivity: number;
+	/** Owned commands pin this runtime even with no desktop subscribers. */
+	activeProcesses?: number;
 	/**
 	 * Set while a tell-driven turn is in flight, so concurrent tells queue.
 	 * Async tells hold it too (they release it in the background when the turn
@@ -373,6 +375,11 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 	function ensureForwarder(cwd: string, entry: PoolEntry): void {
 		if (eventForwarders.has(cwd)) return;
 		const unsubscribe = entry.client.onEvent((event) => {
+			const frame = event as { type?: string; payload?: { active?: number } };
+			if (frame?.type === "PROCESS_CHANGED") {
+				const count = frame.payload?.active;
+				if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) entry.activeProcesses = count;
+			}
 			// Any event the agent emits (streaming tokens, tool calls, turn
 			// lifecycle) is proof of life: refresh lastActivity so the idle
 			// timer never evicts an agent mid-turn. This covers the channel
@@ -682,6 +689,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 	function isEntryInUse(entry: PoolEntry): boolean {
 		const now = Date.now();
 		return (
+			(entry.activeProcesses ?? 0) > 0 ||
 			entry.busy ||
 			entry.queue.length > 0 ||
 			now - entry.lastActivity < agentIdleTimeout ||

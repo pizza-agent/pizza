@@ -53,10 +53,12 @@ const MIN_PANE_RATIO = 0.12;
 export default function BottomDock({
 	workspace,
 	ptyPort,
+	visible = true,
 	onCollapse,
 }: {
 	workspace?: string | null;
 	ptyPort?: number;
+	visible?: boolean;
 	onCollapse: () => void;
 }) {
 	const { t } = useTranslation();
@@ -294,7 +296,7 @@ export default function BottomDock({
 										onFocus={() => focusPane(tb.id, pane.id)}
 										onMouseDown={() => focusPane(tb.id, pane.id)}
 									>
-										<Terminal workspace={workspace} ptyPort={ptyPort} visible={active} />
+										<Terminal workspace={workspace} ptyPort={ptyPort} visible={visible && active} />
 										{tb.panes.length > 1 && (
 											<button
 												onClick={() => closePane(tb.id, pane.id)}

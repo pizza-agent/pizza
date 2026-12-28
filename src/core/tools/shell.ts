@@ -53,7 +53,7 @@ export interface BashOperations {
 			timeout?: number;
 			env?: NodeJS.ProcessEnv;
 		},
-	) => Promise<{ exitCode: number | null }>;
+	) => Promise<{ exitCode: number | null; backgroundId?: string }>;
 }
 
 export interface BashSpawnContext {
@@ -74,6 +74,8 @@ export interface ShellPolicy {
 
 /** Configuration of the shell fallback (`createSessionFacade({ shell })`). */
 export interface ShellOptions {
+	/** Present only on interactive local workspace RPC sessions. */
+	processes?: import("../processes/manager.js").ProcessManager;
 	/** Remote/sandbox execution backend. Default: local shell. */
 	operations?: BashOperations;
 	/** Prepended to every shell command (default: settings shellCommandPrefix). */
@@ -102,7 +104,7 @@ export interface ShellDetails {
  * This is useful for extensions that intercept user_bash and still want Pizza's
  * standard local shell behavior while wrapping or rewriting commands.
  */
-export function createLocalBashOperations(options?: { shellPath?: string }): BashOperations {
+export function createLocalBashOperations(options?: { shellPath?: string; onSpawn?: (pid: number) => void }): BashOperations {
 	return {
 		exec: (command, cwd, { onData, signal, timeout, env }) => {
 			return new Promise((resolve, reject) => {
@@ -123,6 +125,7 @@ export function createLocalBashOperations(options?: { shellPath?: string }): Bas
 					windowsHide: true,
 				});
 				if (child.pid) trackDetachedChildPid(child.pid);
+				if (child.pid) options?.onSpawn?.(child.pid);
 				let timedOut = false;
 				let timeoutHandle: NodeJS.Timeout | undefined;
 				// Set timeout if provided.
@@ -326,7 +329,16 @@ export function runShellCommand(command: string, options: RunShellCommandOptions
 				timeout,
 				env: spawnContext.env,
 			})
-			.then(({ exitCode }) => {
+			.then(({ exitCode, backgroundId }) => {
+				if (backgroundId) {
+					tempFileStream?.end();
+					resolve({
+						content: [{ type: "text", text: "Still running in the background as " + backgroundId +
+							". Do not start it again. Check _process read " + backgroundId + " or _process list." }],
+						details: undefined,
+					});
+					return;
+				}
 				if (maxOutputBytes !== undefined && totalBytes > maxOutputBytes) {
 					throw new Error("Shell output exceeds the caller's byte limit. Narrow the command.");
 				}

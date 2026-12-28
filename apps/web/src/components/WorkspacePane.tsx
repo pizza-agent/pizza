@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
-import { lazy, Suspense, useCallback, useEffect, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { PanelRight, PanelBottom } from "lucide-react";
+import { isRemoteWorkspaceKey } from "@/lib/platform";
+import { useProcesses, SHOW_PROCESS } from "@/lib/processes";
+import { ListTree, PanelRight, PanelBottom } from "lucide-react";
 import { usePersistedState } from "@/lib/usePersistedState";
 import { cn } from "@/lib/utils";
 import { Z } from "@/lib/z-index";
@@ -12,6 +14,7 @@ import { useMainAgentProfile } from "@/lib/main-agent-profile";
 
 const RightDock = lazy(() => import("./RightDock"));
 const BottomDock = lazy(() => import("./BottomDock"));
+const ProcessDock = lazy(() => import("./ProcessDock"));
 
 const RIGHT_MIN = 320;
 const RIGHT_MAX_RATIO = 0.6;
@@ -26,6 +29,7 @@ const BOTTOM_MAX = 640;
 export default function WorkspacePane({
 	workspace,
 	ptyPort,
+	processWorkspaceId,
 	children,
 	isMain = false,
 	running = false,
@@ -33,6 +37,7 @@ export default function WorkspacePane({
 }: {
 	workspace?: string | null;
 	ptyPort?: number;
+	processWorkspaceId?: string;
 	children: ReactNode;
 	isMain?: boolean;
 	running?: boolean;
@@ -49,6 +54,29 @@ export default function WorkspacePane({
 	const [rightWidth, setRightWidth] = usePersistedState<number>("right-dock-width", 420);
 	const [bottomOpen, setBottomOpen] = usePersistedState<boolean>("bottom-dock-open", false);
 	const [bottomHeight, setBottomHeight] = usePersistedState<number>("bottom-dock-height", 240);
+
+	const [tasksOpen, setTasksOpen] = useState(false);
+	const [large, setLarge] = useState(false);
+	const [taskHeight, setTaskHeight] = usePersistedState<number>("process-dock-height", 320);
+	const [retained, setRetained] = useState<{ workspace?: string | null }>();
+	const tasksVisible = !!processWorkspaceId && tasksOpen && !isMain;
+	const terminalVisible = bottomOpen && !tasksVisible;
+	const model = useProcesses(processWorkspaceId, tasksVisible, connected);
+	const selectTask = model.select;
+	useEffect(() => {
+		const show = (event: Event) => {
+			selectTask((event as CustomEvent<string>).detail);
+			setTasksOpen(true);
+		};
+		window.addEventListener(SHOW_PROCESS, show);
+		return () => window.removeEventListener(SHOW_PROCESS, show);
+	}, [selectTask]);
+	useEffect(() => {
+		setRetained(prev => {
+			if (terminalVisible && !isMain) return { workspace };
+			return prev?.workspace === workspace && !isMain ? prev : undefined;
+		});
+	}, [workspace, isMain, terminalVisible]);
 
 	const closeDock = useCallback(() => {
 		setRightOpen(false);
@@ -75,14 +103,26 @@ export default function WorkspacePane({
 
 	// Both controls travel together into the panel header when it is open.
 	const dockControls = <>
+		{!isMain && processWorkspaceId && <button
+			type="button" aria-label={t("processes.title")} title={t("processes.title")} aria-expanded={tasksVisible}
+			onClick={() => setTasksOpen(value => !value)}
+			className={cn("relative flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 hover:bg-surface-2",
+				tasksVisible || model.count ? "text-accent" : "text-muted")}>
+			<ListTree size={16} />
+			{model.count > 0 && <span className="text-xs tabular-nums">{model.count}</span>}
+			{model.attention && <span className="absolute right-0.5 top-1 size-1.5 rounded-full bg-danger" />}
+		</button>}
 		{!isMain && <button
 			type="button"
 			aria-label={t("terminal.toggle")}
-			aria-expanded={bottomOpen}
-			onClick={() => setBottomOpen((value) => !value)}
+			aria-expanded={terminalVisible}
+			onClick={() => {
+				setTasksOpen(false);
+				setBottomOpen(!terminalVisible);
+			}}
 			className={cn(
 				"flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent",
-				bottomOpen ? "text-accent" : "text-muted/60 hover:text-muted",
+				terminalVisible ? "text-accent" : "text-muted/60 hover:text-muted",
 			)}
 			title={t("terminal.toggle")}
 		>
@@ -136,19 +176,29 @@ export default function WorkspacePane({
 				)}
 			</div>
 
-			{/* Bottom row: terminal dock (hidden when closed). */}
-			{!isMain && bottomOpen && (
+			{tasksVisible && processWorkspaceId && <>
+				{!large && <ResizeHandle orientation="horizontal" subtle invert getSize={() => taskHeight}
+					onResize={height => setTaskHeight(Math.max(240, Math.min(BOTTOM_MAX, height)))} />}
+				<div className="shrink-0 border-t border-border" style={{ height: large ? "85%" : taskHeight, maxHeight: large ? "85%" : "72%" }}>
+					<Suspense fallback={<div className="h-full bg-bg" />}>
+						<ProcessDock key={processWorkspaceId} workspaceId={processWorkspaceId} remote={isRemoteWorkspaceKey(workspace)} model={model} online={connected}
+							close={() => setTasksOpen(false)} large={large} toggleSize={() => setLarge(value => !value)} />
+					</Suspense>
+				</div>
+			</>}
+			{/* Hiding a dock must not tear down its terminal connections. */}
+			{!isMain && (terminalVisible || (retained && retained.workspace === workspace)) && (
 				<>
-					<ResizeHandle
+					{terminalVisible && <ResizeHandle
 						orientation="horizontal"
 						subtle
 						invert
 						getSize={() => bottomHeight}
 						onResize={clampBottom}
-					/>
-					<div className="shrink-0" style={{ height: bottomHeight }}>
+					/>}
+					<div className="shrink-0" hidden={!terminalVisible} style={{ height: bottomHeight }}>
 						<Suspense fallback={<div className="h-full bg-surface" />}>
-							<BottomDock workspace={workspace} ptyPort={ptyPort} onCollapse={() => setBottomOpen(false)} />
+							<BottomDock key={workspace} visible={terminalVisible} workspace={workspace} ptyPort={ptyPort} onCollapse={() => setBottomOpen(false)} />
 						</Suspense>
 					</div>
 				</>

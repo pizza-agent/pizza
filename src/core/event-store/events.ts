@@ -796,6 +796,7 @@ export type TypedEvent =
 	| CheckpointCreatedEvent
 	| ModelChangedEvent
 	| ThinkingLevelChangedEvent
+	| (EventBase & { type: "PROCESS_CHANGED"; payload: import("../../../packages/protocol/process.js").ProcessChange })
 	| DreamRunEvent
 	| RuntimeErrorEvent
 	| BrowserTabOpenedEvent

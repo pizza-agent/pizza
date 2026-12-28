@@ -25,6 +25,7 @@ export interface BashExecutorOptions {
 }
 
 export interface BashResult {
+	backgroundId?: string;
 	/** Combined stdout + stderr output (sanitized, possibly truncated) */
 	output: string;
 	/** Process exit code (undefined if killed/cancelled) */
@@ -119,6 +120,7 @@ export async function executeBashWithOperations(
 		const cancelled = options?.signal?.aborted ?? false;
 
 		return {
+			...(result.backgroundId && { backgroundId: result.backgroundId }),
 			output: truncationResult.truncated ? truncationResult.content : fullOutput,
 			exitCode: cancelled ? undefined : (result.exitCode ?? undefined),
 			cancelled,

@@ -27,8 +27,10 @@ class FakeAgent implements AgentConnection {
 	async stop(): Promise<void> {
 		this.stopCalls++;
 	}
-	onEvent(): () => void {
-		return () => {};
+	emit: (event: unknown) => void = () => {};
+	onEvent(listener: (event: unknown) => void): () => void {
+		this.emit = listener;
+		return () => { this.emit = () => {}; };
 	}
 	onExit(): () => void {
 		return () => {};
@@ -229,6 +231,26 @@ describe("gateway scheduler guard", () => {
 		writeTasks("workspace", "ws_unpin", []);
 		await tick(300);
 		expect(agents.get(spawned!)!.stopCalls).toBeGreaterThan(0);
+	});
+
+	it("keeps a workspace with a background process alive after the last schedule is removed", async () => {
+		writeWorkspaceMeta("ws_process", projectDir);
+		writeTasks("workspace", "ws_process", [makeTask({ workspaceId: "ws_process" })]);
+		const agent = new FakeAgent(projectDir);
+		const server = createGatewayServer({
+			socketPath: uniqueSocketPath(), agentDir, agentIdleTimeout: 60,
+			agentHealthCheckInterval: 0, schedulerGuardInterval: 40, createAgent: () => agent,
+		});
+		servers.push(server);
+		await server.start();
+		await tick(60);
+		agent.emit({ type: "PROCESS_CHANGED", payload: { active: 1 } });
+		writeTasks("workspace", "ws_process", []);
+		await tick(300);
+		expect(agent.stopCalls).toBe(0);
+		agent.emit({ type: "PROCESS_CHANGED", payload: { active: 0 } });
+		await tick(300);
+		expect(agent.stopCalls).toBeGreaterThan(0);
 	});
 
 	it("does not spawn for cwds without runnable tasks", async () => {

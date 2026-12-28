@@ -180,7 +180,7 @@ export function spawnMinimalPty(file: string, args: string[], opt: SpawnOptions)
 				log(`spawnMinimalPty: native onexit code=${code} signal=${signal} pid=${term.pid}`);
 				if (emittedExit) return;
 				emittedExit = true;
-				emitter.emit("exit", code);
+				emitter.emit("exit", Number(signal) ? 128 + Number(signal) : code);
 			},
 		);
 		log(`spawnMinimalPty: fork OK pid=${term.pid} fd=${term.fd} pty=${term.pty}`);

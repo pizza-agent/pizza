@@ -50,6 +50,7 @@ import { createOpenTasksCommand } from "../tools/open-tasks.js";
 import { CommandRegistry } from "../tools/command-registry.js";
 import type { ResolvedCliCommand } from "../tools/command-resolve.js";
 import type { ShellOptions } from "../tools/shell.js";
+import { ProcessManager } from "../processes/manager.js";
 import type { SchedulerEngine } from "../scheduler/engine.js";
 import { bindExtensionCore } from "../facade/extension-binding.js";
 import type { ForkSource } from "../facade/fork.js";
@@ -165,6 +166,8 @@ export interface CreateSessionFacadeOptions {
 	isMainAgent?: boolean;
 	/** Opt in only for long-lived app sessions holding the Main lock. */
 	enableDreaming?: boolean;
+	/** Enable workspace-owned commands in interactive desktop RPC. */
+	enableProcesses?: boolean;
 	/** Main agent working directory (defaults to cwd when isMainAgent). */
 	mainDir?: string;
 	/** Main agent memory directory (defaults to <mainDir>/memory). */
@@ -172,6 +175,7 @@ export interface CreateSessionFacadeOptions {
 }
 
 export interface CreateSessionFacadeResult {
+	processes?: ProcessManager;
 	/** The created facade. */
 	facade: SessionFacade;
 	/** The underlying runtime (escape hatch for advanced wiring). */
@@ -326,6 +330,19 @@ export async function createSessionFacade(
 					: {}),
 			}
 		: undefined;
+	// Do not delegate local process execution to shell-disabled, headless,
+	// customized backend or isolated SDK sessions.
+	const processes = options.enableProcesses && !isMainAgent && !options.threadId &&
+		shell && !shell.operations && !shell.policy && toolsOption.builtins.has("_process")
+		? new ProcessManager({
+			cwd, shell,
+			currentSession: () => sessionManager.getActiveSessionId(),
+			changed: payload => store.append({
+				type: "PROCESS_CHANGED", actor_id: "runtime", correlation_id: payload.id, payload,
+			}),
+		}) : undefined;
+	if (shell && processes) shell.processes = processes;
+
 	// The `_cron` command (scheduled prompts) gets a LAZY engine getter. The
 	// SchedulerEngine is created later (in rpc mode, after this facade exists —
 	// it needs facade.prompt() to dispatch turns), so we hand out a mutable
@@ -334,6 +351,7 @@ export async function createSessionFacade(
 	// gracefully.
 	let schedulerEngineSlot: SchedulerEngine | undefined;
 	const builtinCommands = createBuiltinCliCommands(cwd, {
+		processes,
 		read: { autoResizeImages: settingsManager.getImageAutoResize() },
 		// `_skill` is available while any skill is enabled; read live so skills
 		// toggled mid-session are picked up without a restart.
@@ -559,10 +577,12 @@ export async function createSessionFacade(
 		disposers: workspaceLock ? [extensionEventUnsubscribe, detachPet, workspaceLock.release] : [extensionEventUnsubscribe, detachPet],
 	});
 
+	if (processes) facade.addDisposer(() => processes.dispose());
 	if (store.flush) await store.flush();
 	return {
 		facade,
 		runtime,
+		processes,
 		model,
 		thinkingLevel,
 		extensionsResult,

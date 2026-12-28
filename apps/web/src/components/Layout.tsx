@@ -961,7 +961,7 @@ export default function Layout({
 					   traffic lights itself (sidebarCollapsed=true in the context). */
 					<Outlet context={{ sidebarCollapsed: true } satisfies LayoutOutletContext} />
 				) : (
-					<WorkspacePane workspace={workspace} ptyPort={state?.ptyPort} isMain={state?.isMainAgent === true && isMainChat} running={state?.isStreaming ?? false} connected={online}>
+					<WorkspacePane workspace={workspace} processWorkspaceId={state?.processWorkspaceId} ptyPort={state?.ptyPort} isMain={state?.isMainAgent === true && isMainChat} running={state?.isStreaming ?? false} connected={online}>
 						<Outlet context={{ sidebarCollapsed: collapsed, isMainAgent: state?.isMainAgent === true && isMainChat } satisfies LayoutOutletContext} />
 					</WorkspacePane>
 				)}

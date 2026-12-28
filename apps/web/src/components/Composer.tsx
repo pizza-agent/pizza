@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, Terminal, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, isTauri, samePath, pathBasename } from "@/lib/utils";
+import { processRequest, SHOW_PROCESS } from "@/lib/processes";
 import { isRemoteWorkspaceKey } from "@/lib/platform";
 import {
 	loadFileAttachment,
@@ -30,7 +31,7 @@ import {
 import { formatFileSize } from "@/lib/file-format";
 
 export type { LoadedFileAttachment } from "@/lib/file-attachment";
-import { sendCommandAwait, setApprovalPolicy, newSession, getSkills, getCommands, runBash, invoke, searchFiles, gitBranches, listScheduledTasks, type SkillInfo, type SlashCommandInfo, type GitBranchEntry } from "@/lib/transport";
+import { sendCommandAwait, setApprovalPolicy, newSession, getSkills, getCommands, runBash, abortBash, invoke, searchFiles, gitBranches, listScheduledTasks, type SkillInfo, type SlashCommandInfo, type GitBranchEntry } from "@/lib/transport";
 import type { RpcSessionState, RpcContextUsage, RpcTokenUsage, ModelInfo } from "@/lib/types";
 import type { WorkspaceMeta, ScheduledTaskSummary } from "@/lib/types";
 import { resolveScheduleScope } from "@/lib/schedule-scope";
@@ -362,6 +363,8 @@ export function Composer({
 	// a card above the input instead of sending a message (TUI parity).
 	const [bashRunning, setBashRunning] = useState(false);
 	const [bashResult, setBashResult] = useState<{
+		runId?: string;
+		backgroundId?: string;
 		command: string;
 		output: string;
 		exitCode?: number;
@@ -971,13 +974,24 @@ ${insert}`;
 
 	// --- ! bash execution ---------------------------------------------------
 
+	const bashGeneration = useRef(0);
+	useEffect(() => {
+		bashGeneration.current++;
+		setBashRunning(false);
+		setBashResult(null);
+	}, [workspace]);
+
 	const runBashCommand = useCallback(async (command: string) => {
+		const current = ++bashGeneration.current;
 		setBashRunning(true);
-		setBashResult({ command, output: "", cancelled: false, truncated: false });
+		const runId = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+		setBashResult({ command, runId, output: "", cancelled: false, truncated: false });
 		try {
-			const r = await runBash(command);
+			const r = await runBash(command, runId);
+			if (bashGeneration.current !== current) return;
 			setBashResult({ command, ...r });
 		} catch (e) {
+			if (bashGeneration.current !== current) return;
 			setBashResult({
 				command,
 				output: e instanceof Error ? e.message : String(e),
@@ -986,7 +1000,7 @@ ${insert}`;
 				truncated: false,
 			});
 		} finally {
-			setBashRunning(false);
+			if (bashGeneration.current === current) setBashRunning(false);
 		}
 	}, []);
 
@@ -1668,7 +1682,19 @@ ${insert}`;
 										<span className="flex items-center gap-1 text-muted">
 											<Loader2 className="h-3 w-3 animate-spin" />
 											{t("slash.bashRunning")}
+											{state?.processWorkspaceId && bashResult.runId && (
+												<button type="button" className="ml-1 text-accent hover:underline" onClick={() => {
+													void processRequest(state.processWorkspaceId!, { op: "background", id: bashResult.runId! })
+														.catch(() => { /* The command may already have exited. Its result replaces this card. */ });
+												}}>{t("processes.detach")}</button>
+											)}
+											<button type="button" className="ml-1 text-danger" onClick={() => void abortBash(bashResult.runId)}>{t("processes.stop")}</button>
 										</span>
+									) : bashResult.backgroundId ? (
+										<button type="button" className="text-accent hover:underline"
+											onClick={() => window.dispatchEvent(new CustomEvent(SHOW_PROCESS, { detail: bashResult.backgroundId }))}>
+											{t("processes.view")}
+										</button>
 									) : (
 										<>
 											{bashResult.cancelled ? (
