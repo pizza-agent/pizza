@@ -1,9 +1,31 @@
 import { execFileSync } from "node:child_process";
 import { createConnection } from "node:net";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { parseProcessFollowUp, processFollowUpPrompt } from "../packages/protocol/process.js";
 import { ProcessManager } from "../src/core/processes/manager.js";
 import { localService, OutputTail } from "../src/core/processes/output.js";
 import { createCliTestTool, createCliTestToolDefinition } from "./helpers/cli-tool.js";
+
+describe("background task follow-up", () => {
+	const id = "e2bc23fed490";
+
+	it("round-trips the status for chat without exposing commands or output", () => {
+		for (const [state, exitCode] of [["failed", 7], ["failed", undefined], ["succeeded", 0]] as const) {
+			const task = { id, state, exitCode, command: "sensitive", preview: "terminal secret" };
+			const message = processFollowUpPrompt(task);
+			expect(message).not.toMatch(/sensitive|terminal secret/);
+			expect(parseProcessFollowUp(message)).toEqual({ id, state, exitCode });
+		}
+	});
+
+	it("leaves quoted, partial and mismatched prompts as user text", () => {
+		const prompt = processFollowUpPrompt({ id, state: "failed", exitCode: 7 });
+		expect(parseProcessFollowUp("Explain " + prompt)).toBeUndefined();
+		expect(parseProcessFollowUp(prompt + " Why?")).toBeUndefined();
+		expect(parseProcessFollowUp(prompt.split(" Inspect")[0])).toBeUndefined();
+		expect(parseProcessFollowUp(prompt.replace(id, "0f0c15b7f1d3"))).toBeUndefined();
+	});
+});
 
 describe("terminal output", () => {
 	it("resumes at an absolute cursor and bounds both replay and agent responses", () => {

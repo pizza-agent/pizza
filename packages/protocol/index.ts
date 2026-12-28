@@ -1119,4 +1119,4 @@ export const COMPACTION_RPC_TIMEOUT_MS = COMPACTION_TIMEOUT_MS + 10_000;
 export const MCP_LOGIN_RPC_TIMEOUT_MS = 17 * 60_000;
 export const COMPACTION_UI_TIMEOUT_MS = COMPACTION_TIMEOUT_MS + 40_000;
 
-export type * from "./process.js";
+export * from "./process.js";
