@@ -6,6 +6,8 @@ import { useNavigate } from "react-router-dom";
 import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, Terminal, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, isTauri, samePath, pathBasename } from "@/lib/utils";
+import { processRequest } from "@/lib/processes";
+import { BackgroundCommands } from "./BackgroundCommands";
 import { isRemoteWorkspaceKey } from "@/lib/platform";
 import {
 	loadFileAttachment,
@@ -22,6 +24,7 @@ import { alertDialog } from "@/lib/confirm";
 import {
 	DESKTOP_BUILTIN_COMMANDS,
 	filterSlashItems,
+	parseLocalCommand,
 	parseSlashInput,
 	slashQueryAt,
 	type BuiltinCommandName,
@@ -30,7 +33,7 @@ import {
 import { formatFileSize } from "@/lib/file-format";
 
 export type { LoadedFileAttachment } from "@/lib/file-attachment";
-import { sendCommandAwait, setApprovalPolicy, newSession, getSkills, getCommands, runBash, invoke, searchFiles, gitBranches, listScheduledTasks, type SkillInfo, type SlashCommandInfo, type GitBranchEntry } from "@/lib/transport";
+import { sendCommandAwait, setApprovalPolicy, newSession, getSkills, getCommands, runBash, abortBash, invoke, searchFiles, gitBranches, listScheduledTasks, type SkillInfo, type SlashCommandInfo, type GitBranchEntry } from "@/lib/transport";
 import type { RpcSessionState, RpcContextUsage, RpcTokenUsage, ModelInfo } from "@/lib/types";
 import type { WorkspaceMeta, ScheduledTaskSummary } from "@/lib/types";
 import { resolveScheduleScope } from "@/lib/schedule-scope";
@@ -270,10 +273,11 @@ export function Composer({
 	draftStateRef.current = { input, images, files };
 	useEffect(() => {
 		const prevWs = prevWsRef.current;
+		// The web bridge uses "" for its default workspace. Only null means uninitialized.
 		const newWs = workspace ?? "";
 		if (prevWs === newWs) return;
 		// Save the current draft under the workspace we're leaving.
-		if (prevWs) {
+		if (prevWs !== null) {
 			saveDraft(prevWs, draftStateRef.current);
 		}
 		// Restore (or clear) the draft for the workspace we're entering.
@@ -288,12 +292,10 @@ export function Composer({
 	useEffect(() => {
 		return () => {
 			const ws = prevWsRef.current;
-			if (ws) saveDraft(ws, draftStateRef.current);
+			if (ws !== null) saveDraft(ws, draftStateRef.current);
 		};
 	}, []);
 	const [models, setModels] = useState<ModelInfo[]>([]);
-	// Registry size, including unconfigured models (not sent with authOnly).
-	const [modelTotal, setModelTotal] = useState(0);
 	const [recording, setRecording] = useState(false);
 	const [transcribing, setTranscribing] = useState(false);
 	// Voice-input UX state: elapsed timer + input level + interim speech text
@@ -315,8 +317,9 @@ export function Composer({
 		workspace, sessionId, threadId, providerId, modelId,
 		native: audioInput && providerId && modelId && sessionId ? { provider: providerId, modelId, sessionId, threadId } : undefined,
 	}), [workspace, sessionId, threadId, providerId, modelId, audioInput]);
+	const missingLocalModel = state !== null && !state.model && !isRemoteWorkspaceKey(workspace);
 	const voiceDestination = useRef({ target: voiceTarget, onSend, enabled: false });
-	voiceDestination.current = { target: voiceTarget, onSend, enabled: sidecarReady && !sendDisabled && !isRunning };
+	voiceDestination.current = { target: voiceTarget, onSend, enabled: sidecarReady && !sendDisabled && !isRunning && !missingLocalModel };
 	const [voiceError, setVoiceError] = useState<string | null>(null);
 	const [modelMenuOpen, setModelMenuOpen] = useState(false);
 	const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
@@ -362,6 +365,7 @@ export function Composer({
 	// a card above the input instead of sending a message (TUI parity).
 	const [bashRunning, setBashRunning] = useState(false);
 	const [bashResult, setBashResult] = useState<{
+		runId?: string;
 		command: string;
 		output: string;
 		exitCode?: number;
@@ -404,6 +408,8 @@ export function Composer({
 	// (hasAuth === false) are hidden from the selector entirely — they can't
 	// be used until the user configures an API key in Settings.
 	const visibleModels = models.filter((m) => m.hasAuth !== false);
+	const offerSetup = missingLocalModel && visibleModels.length === 0;
+	const openSetup = useCallback(() => navigate("/settings?setup=true"), [navigate]);
 
 	// Model-selector search — the popup filters by name / provider:id as you
 	// type; `/model <query>` prefills this when no exact match exists.
@@ -450,15 +456,12 @@ export function Composer({
 		let cancelled = false;
 		(async () => {
 			try {
-				const r = await sendCommandAwait<{ models: ModelInfo[]; total?: number }>(
+				const r = await sendCommandAwait<{ models: ModelInfo[] }>(
 					{ type: "get_available_models", authOnly: true },
 					30000,
 				);
 				if (cancelled) return;
-				const list = r.data?.models ?? [];
-				setModels(list);
-				// Older agents ignore authOnly and omit total — they send everything.
-				setModelTotal(r.data?.total ?? list.length);
+				setModels(r.data?.models ?? []);
 			} catch {
 				// Silently ignore — models list will be empty until sidecar recovers.
 			}
@@ -887,6 +890,7 @@ ${insert}`;
 					await handleNewSession();
 					return;
 				case "model": {
+					if (offerSetup) return openSetup();
 					if (!args) {
 						setModelMenuOpen(true);
 						return;
@@ -940,7 +944,7 @@ ${insert}`;
 				}
 			}
 		},
-		[navigate, handleNewSession, visibleModels, handleModelSelect, t],
+		[navigate, handleNewSession, visibleModels, handleModelSelect, offerSetup, openSetup, t],
 	);
 
 	const handleSlashSelect = useCallback(
@@ -971,13 +975,25 @@ ${insert}`;
 
 	// --- ! bash execution ---------------------------------------------------
 
+	const bashGeneration = useRef(0);
+	useEffect(() => {
+		bashGeneration.current++;
+		setBashRunning(false);
+		setBashResult(null);
+	}, [workspace]);
+
 	const runBashCommand = useCallback(async (command: string) => {
+		const current = ++bashGeneration.current;
 		setBashRunning(true);
-		setBashResult({ command, output: "", cancelled: false, truncated: false });
+		const runId = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+		setBashResult({ command, runId, output: "", cancelled: false, truncated: false });
 		try {
-			const r = await runBash(command);
-			setBashResult({ command, ...r });
+			const r = await runBash(command, runId);
+			if (bashGeneration.current !== current) return;
+			// Detached commands now live in the compact list above the input.
+			setBashResult(r.backgroundId ? null : { command, ...r });
 		} catch (e) {
+			if (bashGeneration.current !== current) return;
 			setBashResult({
 				command,
 				output: e instanceof Error ? e.message : String(e),
@@ -986,7 +1002,7 @@ ${insert}`;
 				truncated: false,
 			});
 		} finally {
-			setBashRunning(false);
+			if (bashGeneration.current === current) setBashRunning(false);
 		}
 	}, []);
 
@@ -1525,36 +1541,26 @@ ${insert}`;
 		});
 	}, []);
 
+	const message = input.trim();
+	const localCommand = parseLocalCommand(message);
 	const handleSend = () => {
-		const message = input.trim();
 		if (!sidecarReady || sendDisabled) return;
-
-		// `/` builtin — intercepted locally like the TUI's builtin dispatch.
-		// Non-builtin `/name args` falls through to onSend so the agent can
-		// run extension commands and expand skills/prompt templates.
-		const slash = message ? parseSlashInput(message) : null;
-		if (slash) {
-			const def = DESKTOP_BUILTIN_COMMANDS.find((d) => d.name === slash.name);
-			if (def) {
+		if (localCommand?.kind === "builtin") {
+			setInput("");
+			void dispatchBuiltin(localCommand.name, localCommand.args);
+			return;
+		}
+		if (localCommand?.kind === "shell") {
+			if (!bashRunning) {
 				setInput("");
-				void dispatchBuiltin(def.name, slash.args);
-				return;
+				setImages([]);
+				setFiles([]);
+				void runBashCommand(localCommand.command);
 			}
+			return;
 		}
-
-		// `!cmd` — run the shell command locally and show its output card.
-		if (message.startsWith("!")) {
-			const command = message.slice(message.startsWith("!!") ? 2 : 1).trim();
-			if (command) {
-				if (!bashRunning) {
-					setInput("");
-					setImages([]);
-					setFiles([]);
-					void runBashCommand(command);
-				}
-				return;
-			}
-		}
+		// Enter can reach this handler even when the send button is disabled.
+		if (missingLocalModel) return;
 
 		// Pass images and files through as separate RPC fields — the user
 		// message text is sent verbatim. Image attachments go through the
@@ -1573,13 +1579,15 @@ ${insert}`;
 	};
 
 	const voiceProgress = t(sendRecording.current && voiceTarget.native ? "voice.sending" : "composer.transcribing");
-	const canSendVoice = recording && isTauri() && !isRunning;
+	const canSendVoice = recording && isTauri() && !isRunning && !missingLocalModel;
+	const canSendMessage = !missingLocalModel && (!!message || images.length > 0 || files.length > 0);
 	const canSend = sidecarReady && !sendDisabled && !transcribing &&
-		(canSendVoice || (!recording && (!!input.trim() || images.length > 0 || files.length > 0)));
+		(canSendVoice || (!recording && (!!localCommand || canSendMessage)));
 
 	return (
 		<div className="bg-bg py-4">
 			<div className="chat-column">
+				<BackgroundCommands key={state?.processWorkspaceId} />
 				<div
 					className={cn(
 						"relative rounded-2xl border border-border bg-bg px-4 pt-3 pb-2 shadow-[0_1px_6px_rgb(0_0_0/0.04)] transition-colors focus-within:border-muted/70",
@@ -1668,6 +1676,13 @@ ${insert}`;
 										<span className="flex items-center gap-1 text-muted">
 											<Loader2 className="h-3 w-3 animate-spin" />
 											{t("slash.bashRunning")}
+											{state?.processWorkspaceId && bashResult.runId && (
+												<button type="button" className="ml-1 text-accent hover:underline" onClick={() => {
+													void processRequest(state.processWorkspaceId!, { op: "background", id: bashResult.runId! })
+														.catch(() => { /* The command may already have exited. Its result replaces this card. */ });
+												}}>{t("processes.detach")}</button>
+											)}
+											<button type="button" className="ml-1 text-danger" onClick={() => void abortBash(bashResult.runId)}>{t("processes.stop")}</button>
 										</span>
 									) : (
 										<>
@@ -1947,7 +1962,7 @@ ${insert}`;
 							/>
 						)}
 					</div>
-					<div className="mt-1 flex items-center justify-between gap-2">
+					<div className="@container mt-1 flex items-center justify-between gap-2">
 						{/* Left cluster */}
 						<div className="flex items-center gap-1">
 							{/* + button: multi-action menu (new session, attach, skills) */}
@@ -2054,7 +2069,7 @@ ${insert}`;
 									disabled={!sidecarReady}
 									onClick={() => setApprovalMenuOpen((o) => !o)}
 									className={cn(
-										"flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors disabled:opacity-40",
+										"flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-1 text-xs transition-colors disabled:opacity-40 @[390px]:px-2.5",
 										gated
 											? "text-muted hover:bg-surface hover:text-fg"
 											: "text-warning hover:bg-surface",
@@ -2066,7 +2081,7 @@ ${insert}`;
 									) : (
 										<Shield className="h-3.5 w-3.5" />
 									)}
-									<span>{gated ? t("composer.approvalGated") : t("composer.approvalOff")}</span>
+									<span className="sr-only @[360px]:not-sr-only">{gated ? t("composer.approvalGated") : t("composer.approvalOff")}</span>
 									<ChevronDown className="h-3 w-3" />
 								</button>
 								{approvalMenuOpen && (
@@ -2110,13 +2125,15 @@ ${insert}`;
 							<div className="relative" ref={modelMenuRef}>
 								<button
 									type="button"
-									disabled={!sidecarReady || visibleModels.length === 0}
-									onClick={() => setModelMenuOpen((o) => !o)}
+									disabled={!sidecarReady || (!offerSetup && visibleModels.length === 0)}
+									onClick={offerSetup ? openSetup : () => setModelMenuOpen((o) => !o)}
 									className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
-									title={visibleModels.length === 0 ? t("composer.noModelsAvailable") : t("composer.selectModel")}
+									title={offerSetup ? t("composer.setupModel") : visibleModels.length === 0 ? t("composer.noModelsAvailable") : t("composer.selectModel")}
 								>
-									<span className="max-w-[10rem] truncate">{currentModelLabel}</span>
-									<ChevronDown className="h-3.5 w-3.5" />
+									{offerSetup ? <span className="text-accent">{t("composer.setupModel")}</span> : <>
+										<span className="max-w-[4.25rem] truncate @[390px]:max-w-24 @[460px]:max-w-[10rem]">{currentModelLabel}</span>
+										<ChevronDown className="h-3.5 w-3.5" />
+									</>}
 								</button>
 								{modelMenuOpen && visibleModels.length > 0 && (
 									<div className={cn("absolute bottom-full right-0 mb-2 w-64 rounded-xl border border-border bg-surface p-1 shadow-lg", Z.menu)}>
@@ -2215,16 +2232,6 @@ ${insert}`;
 									</div>
 								</div>
 							)}
-							{modelMenuOpen && visibleModels.length === 0 && modelTotal > 0 && (
-									<div className={cn("absolute bottom-full right-0 mb-2 w-64 rounded-xl border border-border bg-surface p-1 shadow-lg", Z.menu)}>
-										<a
-											href="/#/settings"
-											className="block rounded-lg bg-surface-2 px-2.5 py-1.5 text-center text-[11px] text-accent hover:opacity-80"
-										>
-											{t("composer.configureApiKey")}
-										</a>
-									</div>
-								)}
 							</div>
 
 							{/* Mic */}
@@ -2290,7 +2297,10 @@ ${insert}`;
 					</div>
 				</div>
 				<div className="mt-2 text-center text-[11px] text-muted">
-					{canSendVoice && voiceTarget.native ? t("voice.nativeHint", { model: voiceTarget.native.modelId }) : t(canSendVoice ? "voice.hint" : "composer.sendHint")}
+					{canSendVoice && voiceTarget.native ? t("voice.nativeHint", { model: voiceTarget.native.modelId })
+						: canSendVoice ? t("voice.hint")
+						: offerSetup && !localCommand ? t("composer.setupHint")
+						: t("composer.sendHint")}
 				</div>
 			</div>
 			<Modal

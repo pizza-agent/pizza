@@ -11,6 +11,7 @@ interface SessionEvent {
 }
 
 export function chatEventMatchesSession(event: SessionEvent, current: ChatSessionIdentity): boolean {
+	if (event.type === "PROCESS_CHANGED") return false;
 	const p = event.payload as Record<string, unknown> | undefined;
 	const payloadSessionId = typeof p?.sessionId === "string" ? p.sessionId : undefined;
 	return Boolean(

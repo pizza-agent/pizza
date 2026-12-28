@@ -58,7 +58,7 @@ import { chromeFor, startPairing, stopChrome } from "../../src/core/browser/chro
 import { type Theme, theme, resolveThemeIcon, resolveThemeVideo, getBuiltinWebThemes } from "../../packages/tui/theme/theme.js";
 import { SchedulerEngine, type Dispatcher as SchedulerDispatcher } from "../../src/core/scheduler/index.js";
 import { PersonalMemoryStore } from "../../src/core/context/personal-memory.js";
-import { SCHEDULED_TASK_FIRED, SCHEDULED_TASK_COMPLETED, type MainGreetResult, type ScheduledTaskPatch, type SessionTarget } from "../protocol/index.js";
+import { SCHEDULED_TASK_FIRED, SCHEDULED_TASK_COMPLETED, processFollowUpPrompt, type MainGreetResult, type ScheduledTaskPatch, type SessionTarget } from "../protocol/index.js";
 import { installCrashHandlers } from "../../src/core/ops/crash-handlers.js";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.js";
 import type {
@@ -644,6 +644,7 @@ function getFacadeSessionState(facade: SessionFacade, projection: SessionProject
  * Events are emitted as raw EventStore TypedEvent JSON lines.
  */
 export interface RunRpcModeOptions {
+	processes?: import("../../src/core/processes/manager.js").ProcessManager;
 	/**
 	 * Inject the SchedulerEngine into the facade's cli tool so the agent's
 	 * `_cron` built-in command can manage schedules. Created in this mode
@@ -761,6 +762,32 @@ export async function runRpcModeWithFacade(
 		sessionQueue = result.then(() => {}, () => {});
 		return result;
 	};
+	const processes = options?.processes;
+	let bash: { controller: AbortController; runId?: string } | undefined;
+	if (processes) {
+		processes.userSession = () => displayedSession().getDescriptor().session_id;
+		processes.onCompletion = task => enqueueSessionWork(async () => {
+			const manager = facade.runtime.sessionManager;
+			if (!manager || !task.sessionId || !manager.getSession(task.sessionId)) return;
+			const previous = manager.getActiveSessionId();
+			const target = manager.resolveSwitchTargetSession(task.sessionId);
+			const background = { closePrevious: "never", background: true } as const;
+			try {
+				manager.switchToExistingSession(target.session_id, "process completion", background);
+				const writable = manager.ensureActiveSessionWritable("process completion");
+				if (!writable) return;
+				facade.runtime.refreshSystemPromptForCurrentSession();
+				const message = processFollowUpPrompt(task);
+				await facade.prompt(message, undefined, undefined, { source: "agent", threadId: writable.thread_id });
+			} finally {
+				if (previous && previous !== target.session_id && manager.getActiveSessionId() !== previous) {
+					manager.switchToExistingSession(previous, "process notification delivered", background);
+					facade.runtime.refreshSystemPromptForCurrentSession();
+				}
+			}
+		});
+	}
+
 	const schedulerDispatcher: SchedulerDispatcher = {
 		dispatch: async (task): Promise<{ eventId?: string; sessionId?: string; error?: string }> => {
 			try {
@@ -1121,6 +1148,7 @@ export async function runRpcModeWithFacade(
 			cleanup();
 		}
 		unsubscribe?.();
+		bash?.controller.abort();
 		interactionDelivery?.dispose();
 		scheduler.dispose();
 		await facade.disposeAsync();
@@ -1249,7 +1277,11 @@ export async function runRpcModeWithFacade(
 
 			case "get_state":
 				recoverUnresolvedFacadeModel(facade, options);
-				return success(id, "get_state", getFacadeSessionState(facade, displayedSession(), ptyServer?.port));
+				return success(id, "get_state", {
+					...getFacadeSessionState(facade, displayedSession(), ptyServer?.port),
+					processWorkspaceId: processes ? schedulerWorkspaceId : undefined,
+					activeProcessCount: processes?.activeCount,
+				});
 
 			case "main_profile":
 				ensureMainFiles();
@@ -1719,13 +1751,30 @@ export async function runRpcModeWithFacade(
 				facade.abort();
 				return success(id, "abort_retry");
 
+			case "process": {
+				if (!processes || !schedulerWorkspaceId) return error(id, "process", "Background tasks unavailable");
+				if (!workspaceIdMatches(command.workspaceId, schedulerWorkspaceId)) return error(id, "process", "Workspace mismatch");
+				if (command.request.op === "stop" && bash?.runId && command.request.id === bash.runId) {
+					bash.controller.abort();
+					return success(id, "process", { tasks: processes.list() });
+				}
+				return success(id, "process", await processes.handle(command.request));
+			}
+
 			case "bash": {
-				const operations = createLocalBashOperations();
-				const result = await executeBashWithOperations(command.command, process.cwd(), operations);
-				return success(id, "bash", result);
+				if (bash) return error(id, "bash", "A shell command is already running");
+				bash = { controller: new AbortController(), runId: command.runId };
+				try {
+					const operations = processes?.foreground(command.command, "user", 10000, command.runId) ?? createLocalBashOperations();
+					const result = await executeBashWithOperations(command.command, facade.runtime.cwd, operations, { signal: bash.controller.signal });
+					return success(id, "bash", result);
+				} finally {
+					bash = undefined;
+				}
 			}
 
 			case "abort_bash":
+				if (bash && (!command.runId || command.runId === bash.runId)) bash.controller.abort();
 				return success(id, "abort_bash");
 
 			// Desktop dictation: the webview records audio with MediaRecorder and

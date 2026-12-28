@@ -13,6 +13,8 @@ import { BUILTIN_COMMANDS, type BuiltinCommand, getBuiltinCommandHelp, parseBuil
 import { createCronToolDefinition, type CronToolOptions } from "./cron.js";
 import { createEditToolDefinition, type EditToolOptions } from "./edit.js";
 import { createHistoryTreeToolDefinition } from "./history-tree.js";
+import { createProcessTool } from "./process.js";
+import type { ProcessManager } from "../processes/manager.js";
 import { createReadToolDefinition, type ReadToolOptions } from "./read.js";
 import { createSessionSplitToolDefinition } from "./session-split.js";
 import { createSkillToolDefinition, type SkillToolOptions } from "./skill.js";
@@ -24,6 +26,7 @@ import { validateToolArguments } from "./argument-validation.js";
 export { BUILTIN_COMMANDS, type BuiltinCommand };
 
 export interface BuiltinCliCommandOptions {
+	processes?: ProcessManager;
 	read?: ReadToolOptions;
 	write?: WriteToolOptions;
 	edit?: EditToolOptions;
@@ -79,6 +82,14 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 		description: "Discover and load Agent Skills: list, load, read",
 		usage: "_skill <action> [--name <name>] [--file <f>]",
 		classify: (p) => ({ category: "file_read", description: `Skill ${p.action ?? ""} ${p.name ?? ""}`.trim() }),
+	},
+	_process: {
+		description: "Start an interactive command or manage background tasks in this workspace",
+		usage: "_process start [--notify] 'command' | list | read | wait | send | stop",
+		classify: ({ args }) => ({
+			category: ["list", "read", "wait"].includes(args[0]) ? "shell_safe" : "shell_dangerous",
+			description: "Background task " + args.join(" ").slice(0, 180),
+		}),
 	},
 	_cron: {
 		description: "Manage scheduled prompts: list, show, create, update, pause, resume, delete, run",
@@ -158,6 +169,7 @@ export function createBuiltinCliCommands(cwd: string, options: BuiltinCliCommand
 			options.skill ? createSkillToolDefinition(options.skill) : undefined,
 			() => (options.skill?.getSkills().length ?? 0) > 0,
 		),
+		toCliCommand("_process", options.processes ? createProcessTool(options.processes) : undefined, always),
 		toCliCommand("_cron", options.cron ? createCronToolDefinition(options.cron) : undefined, always),
 		toCliCommand("_tell", options.tell ? createTellToolDefinition(options.tell) : undefined, always),
 		toCliCommand(

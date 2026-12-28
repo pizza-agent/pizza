@@ -953,7 +953,7 @@ export default function Layout({
 				</div>
 			</aside>
 
-			<main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+			<main className={cn("flex min-w-0 flex-1 flex-col overflow-hidden", collapsed && "[--window-controls-width:120px]")}>
 				<UpdateBanner />
 				<div className="min-h-0 flex-1">
 				{isSettingsRoute ? (
@@ -961,7 +961,7 @@ export default function Layout({
 					   traffic lights itself (sidebarCollapsed=true in the context). */
 					<Outlet context={{ sidebarCollapsed: true } satisfies LayoutOutletContext} />
 				) : (
-					<WorkspacePane workspace={workspace} ptyPort={state?.ptyPort} isMain={state?.isMainAgent === true && isMainChat} running={state?.isStreaming ?? false} connected={online}>
+					<WorkspacePane workspace={workspace} processWorkspaceId={state?.processWorkspaceId} ptyPort={state?.ptyPort} isMain={state?.isMainAgent === true && isMainChat} running={state?.isStreaming ?? false} connected={online}>
 						<Outlet context={{ sidebarCollapsed: collapsed, isMainAgent: state?.isMainAgent === true && isMainChat } satisfies LayoutOutletContext} />
 					</WorkspacePane>
 				)}

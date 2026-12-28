@@ -1719,7 +1719,11 @@ export default function SettingsView({
 	useEffect(() => {
 		if (histIdx > maxIdxRef.current) maxIdxRef.current = histIdx;
 	}, [histIdx, location.key]);
-	const canBack = histIdx > 0;
+	// Startup replaces the chat entry with setup. It may have no previous
+	// entry, or an older copy of setup. Keep normal history inside settings.
+	const backToApp = () => navigate("/", { replace: isSetupMode });
+	const backFromSetup = isSetupMode && (!pageParam || histIdx === 0);
+	const canBack = backFromSetup || histIdx > 0;
 	const canForward = histIdx < maxIdxRef.current;
 
 	// Extension-contributed menus surface as settings pages (`ext:<menuId>`) —
@@ -1799,7 +1803,7 @@ export default function SettingsView({
 					data-no-drag
 					data-tauri-drag-region="false"
 					type="button"
-					onClick={() => navigate(-1)}
+					onClick={backFromSetup ? backToApp : () => navigate(-1)}
 					disabled={!canBack}
 					className={cn(
 						"flex h-8 w-8 items-center justify-center rounded-lg transition-colors",
@@ -1830,7 +1834,7 @@ export default function SettingsView({
 				<aside className="w-60 shrink-0 overflow-y-auto border-r border-border/60 bg-surface px-2 py-3">
 					<button
 						type="button"
-						onClick={() => navigate("/")}
+						onClick={backToApp}
 						className="mb-2 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-fg transition-colors hover:bg-surface-2"
 					>
 						<ArrowLeft className="h-4 w-4 shrink-0 text-muted" />

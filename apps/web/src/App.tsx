@@ -657,35 +657,18 @@ function AppInner() {
 		return () => clearTimeout(timer);
 	}, [sidecarReady, workspace, fetchState]);
 
-	// First-run / unconfigured-key detection: when the sidecar comes up but
-	// `state.model` is undefined, no provider has an API key configured yet.
-	// Redirect the user into a setup-mode Settings page instead of dumping
-	// them into an empty agent they can't actually use.
+	// Local workspaces share provider settings. Offer setup once on startup,
+	// then respect Back even after navigation, state refreshes and reconnects.
+	const checkedProviderSetup = useRef(false);
 	useEffect(() => {
-		if (!sidecarReady) return;
-		if (!state) return;
-		if (state.model !== undefined) return;
-		// Remote model/provider settings belong to the remote environment. The
-		// local setup page would edit this machine's credentials, so show the
-		// remote guidance banner instead of redirecting there.
-		if (isRemoteWorkspaceKey(workspace)) return;
-		// Only redirect once per workspace, and only if the user isn't
-		// already on the setup settings page (avoid stealing the back button).
-		// Read the path off `window` rather than `useLocation` on purpose: we
-		// deliberately do NOT want this effect re-running on every navigation,
-		// otherwise an unconfigured user gets yanked back here the moment they
-		// try to visit the plugins page or anywhere else.
-		if (!window.location.pathname.startsWith("/settings")) {
+		if (checkedProviderSetup.current || !sidecarReady || !state || isRemoteWorkspaceKey(workspace)) return;
+		checkedProviderSetup.current = true;
+		if (state.model === undefined && location.pathname === "/") {
 			navigate("/settings?setup=true", { replace: true });
 		}
-	}, [sidecarReady, state, workspace, navigate]);
+	}, [sidecarReady, state, workspace, location.pathname, navigate]);
 
-	// After the user configures a key, the sidecar is restarted and a new
-	// state arrives with `state.model !== undefined`. Pull them back out of
-	// the setup-mode Settings page automatically. Doing it here (rather
-	// than inside SettingsView.handleConfigured) avoids a race where the
-	// local `setState` hasn't propagated before navigate fires, which
-	// would let the redirect-above re-trigger and bounce them back.
+	// A new model may also arrive asynchronously after the sidecar restarts.
 	useEffect(() => {
 		if (!state || state.model === undefined) return;
 		if (!location.pathname.startsWith("/settings")) return;
