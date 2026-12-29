@@ -937,6 +937,11 @@ export async function runRpcModeWithFacade(
 				if (!scheduler.canDispatch) scheduler.reload();
 			});
 			options?.setRadarEngine?.(radar);
+			if (processes) {
+				const engine = radar;
+				processes.onCommand = (sessionId, command, output) =>
+					engine.observeCommand(facade.runtime.cwd, sessionId, command, output);
+			}
 		} catch (e) {
 			console.error("Radar initialization failed", e);
 		}
@@ -2169,7 +2174,7 @@ export async function runRpcModeWithFacade(
 				if (!radar || !schedulerWorkspaceId) return error(id, "radar", "Radar requires a local SQLite workspace");
 				if (!workspaceIdMatches(command.workspaceId, schedulerWorkspaceId)) return error(id, "radar", "Workspace mismatch");
 				if (command.request.op === "suggest") return success(id, "radar", await radarSuggestions(facade.runtime.cwd));
-				return success(id, "radar", await radar.handle(command.request));
+				return success(id, "radar", await radar.handle(command.request, displayedSession().getDescriptor().session_id));
 			}
 			case "schedule_list": {
 				return success(id, "schedule_list", { tasks: scheduler.list() });

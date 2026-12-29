@@ -225,6 +225,7 @@ interface SpeechRecognition extends EventTarget {
 import { saveDraft, loadDraft } from "@/lib/composer-drafts";
 
 export function Composer({
+	onRadarFeed,
 	sidecarReady,
 	sendDisabled = false,
 	isRunning,
@@ -236,6 +237,7 @@ export function Composer({
 	onRefreshState,
 	onContextClick,
 }: {
+	onRadarFeed?: (feed: import("@/lib/radar-pulls").RadarFeed) => void;
 	sidecarReady: boolean;
 	/** Keep the draft editable while the selected conversation is loading. */
 	sendDisabled?: boolean;
@@ -2057,8 +2059,14 @@ ${insert}`;
 							)}
 							</div>
 							{/* Scheduled tasks — popover with this workspace's tasks + inline editor */}
-							<RadarMenu key={workspace} workspace={workspace} disabled={!sidecarReady}
-								analyze={text => setInput(previous => previous ? previous + "\n" + text : text)} />
+							<RadarMenu key={workspace} workspace={workspace} disabled={!sidecarReady} streaming={isRunning} onFeed={onRadarFeed}
+								analyze={text => {
+									const draft = draftStateRef.current;
+									if (prevWsRef.current !== workspace || draft.images.length || draft.files.length ||
+										(draft.input.trim() && draft.input !== text)) return false;
+									setInput(text);
+									return true;
+								}} />
 							<ScheduleMenu
 								workspace={workspace}
 								disabled={!sidecarReady}

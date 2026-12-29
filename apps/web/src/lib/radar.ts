@@ -25,6 +25,7 @@ export function searchHistory(items: RadarIncident[], query: string, state: stri
 }
 
 export function radarErrorKey(error: string) {
+	if (/Invalid PR link/.test(error)) return "invalidPull";
 	if (/HTTP 404/.test(error)) return "missing";
 	if (/HTTP 403|HTTP 429/.test(error)) return "access";
 	if (/HTTP 401/.test(error)) return "auth";

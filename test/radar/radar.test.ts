@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventSourcedRuntime } from "../../src/core/runtime/runtime.js";
+import type { githubPull } from "../../src/core/radar/pulls.js";
+import { pullDraft, pullTimeline } from "../../apps/web/src/lib/radar-pulls.js";
 import { RadarEngine } from "../../src/core/radar/engine.js";
 import { DAY, evaluate, reconcile, simulate, validateSpec } from "../../src/core/radar/rules.js";
 import { github } from "../../src/core/radar/github.js";
@@ -37,12 +39,12 @@ function fixture() {
 	const log = runtime.getRadarLog()!;
 	const clock = { now: 1000, owner: true, offline: false };
 	const source = vi.fn(async () => ({ head: sha, runs: [failure], truncated: false }));
-	function start() {
-		const engine = new RadarEngine(log, marker, () => clock.owner, source, () => clock.now, () => clock.offline, async () => ({ key: "step", job: 123, step: 4 }));
+	function start(pullSource?: typeof githubPull) {
+		const engine = new RadarEngine(log, marker, () => clock.owner, source, () => clock.now, () => clock.offline, async () => ({ key: "step", job: 123, step: 4 }), pullSource);
 		cleanup.push(() => engine.dispose());
 		return engine;
 	}
-	return { marker, log, clock, source, start };
+	return { cwd, marker, log, clock, source, start };
 }
 
 async function enable(engine: RadarEngine) {
@@ -54,6 +56,61 @@ async function enable(engine: RadarEngine) {
 }
 
 describe("Radar", () => {
+	it("links real workspace commands to the original chat and restores the watch from SQLite", async () => {
+		const { cwd, marker, start, clock, log } = fixture();
+		execFileSync("git", ["init", "-q"], { cwd });
+		execFileSync("git", ["remote", "add", "origin", "git@github.com:pizza-agent/pizza.git"], { cwd });
+		const id = spec.repo + "#195";
+		const url = "https://github.com/pizza-agent/pizza/pull/195";
+		const source = vi.fn(async () => ({
+			id, repo: spec.repo, number: 195, sha, baseSha: "b".repeat(40), branch: "work", base: "main",
+			state: "open" as const, merge: "conflict" as const, ci: "passed" as const,
+			attempt: "test", total: 1, pending: 0, failed: 0, failures: [],
+		}));
+		const engine = start(source);
+		const create = () => engine.observeCommand(cwd, "first", "gh pr create --title 'private title'", "sensitive output\n" + url);
+		clock.offline = true;
+		await create();
+		clock.offline = false;
+		await engine.observeCommand(cwd, "first", "gh pr create", url.replace("pizza-agent/", "another/"));
+		await engine.handle({ op: "autoTrack", enabled: false });
+		await create();
+		expect(source).not.toHaveBeenCalled();
+		await engine.handle({ op: "autoTrack", enabled: true });
+		await create();
+		expect(existsSync(marker)).toBe(true);
+		clock.now += 100;
+		await engine.observeCommand(cwd, "second", "git push", "To github.com:pizza-agent/pizza.git\n   bbbbbbb..aaaaaaa HEAD -> work");
+		expect(source).toHaveBeenLastCalledWith({ repo: spec.repo, branch: "work", prefix: "aaaaaaa" }, expect.anything());
+		await engine.handle({ op: "autoTrack", enabled: false });
+		engine.dispose();
+		const restored = start(source);
+		const before = log.read(0);
+		await restored.poll();
+		expect(log.read(0)).toHaveLength(before.length);
+		expect(JSON.stringify(before)).not.toMatch(/private title|sensitive output/);
+		const { pulls, autoTrack } = restored.snapshot();
+		expect(autoTrack).toBe(false);
+		expect(pulls).toHaveLength(1);
+		expect(pulls[0].links.map(l => l.source)).toEqual(["create", "push"]);
+		const feed = { workspace: cwd, pulls, open: vi.fn() };
+		const user = { id: "user", role: "user" as const, text: "", title: "", status: "", timestamp: 800 };
+		const items = [user, { ...user, id: "tool", role: "tool" as const, timestamp: 1050 }, { ...user, id: "next", timestamp: 1080 }];
+		expect(pullTimeline(items, feed, "third")).toBe(items);
+		expect(pullTimeline(items, feed, "first").map(i => i.id)).toEqual(["user", "tool", "radar:" + id, "next"]);
+		expect(pullTimeline(items, feed, "second").at(-1)?.radar?.pull.id).toBe(id);
+		const draft = pullDraft(pulls[0], true, true);
+		expect(draft).toContain("合并冲突");
+		expect(draft).not.toContain("失败的检查");
+		expect(draft).toContain(pulls[0].baseSha);
+		await restored.handle({ op: "stopPull", id });
+		expect(existsSync(marker)).toBe(false);
+		await restored.handle({ op: "autoTrack", enabled: true });
+		await restored.observeCommand(cwd, "another", "gh pr create", url);
+		expect(restored.snapshot().pulls[0].stopped).toBe(true);
+		expect(existsSync(marker)).toBe(false);
+	});
+
 	it("only stages CLI proposals and validates the source before network access", () => {
 		expect(parseBuiltinToolInput("_radar", ["list"])).toEqual({ command: "radar", input: { args: ["list"] } });
 		const { start, source, marker } = fixture();

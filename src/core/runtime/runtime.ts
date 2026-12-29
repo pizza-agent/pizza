@@ -139,7 +139,7 @@ export class EventSourcedRuntime {
 			read: after_sequence => store.query({ types: ["RADAR_CHANGED"], after_sequence }),
 			append: (payload, sequence) => store.appendBatch([{
 				type: "RADAR_CHANGED", actor_id: "runtime", payload,
-				correlation_id: payload.items[0]?.id ?? payload.rule?.id ?? payload.deleted,
+				correlation_id: payload.items[0]?.id ?? payload.rule?.id ?? payload.pull?.id ?? payload.deleted ?? "radar",
 			}], { type: "RADAR_CHANGED", sequence })[0],
 		};
 	}

@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, CheckCircle2, FileText, History, Inbox, Plus, Radar, Radio, ShieldCheck, X } from "lucide-react";
-import type { RadarIncident, RadarPreview, RadarRequest, RadarResponse, RadarRule, RadarSnapshot, RadarSpec, RadarSuggestions } from "@tomsun28/pizza-protocol";
+import { AlertTriangle, GitPullRequest, CheckCircle2, FileText, History, Inbox, Plus, Radar, Radio, ShieldCheck, X } from "lucide-react";
+import type { RadarIncident, RadarPull, RadarPreview, RadarRequest, RadarResponse, RadarRule, RadarSnapshot, RadarSpec, RadarSuggestions } from "@tomsun28/pizza-protocol";
 import { OpenWorkspaceContext } from "@/lib/open-workspace-context";
 import { suggestedSpec } from "@/lib/radar";
+import { pullDraft, type RadarFeed } from "@/lib/radar-pulls";
 import { repairPlan } from "@/lib/radar-repair";
 import { saveDraft } from "@/lib/composer-drafts";
 import { isTauri } from "@/lib/platform";
@@ -14,23 +15,52 @@ import { Button, Modal } from "./ui";
 import type { RadarPage } from "./radar/Records";
 import { ErrorText } from "./radar/shared";
 
+const PullList = lazy(() => import("./radar/PullList"));
 const Records = lazy(() => import("./radar/Records"));
 const WatchForm = lazy(() => import("./radar/WatchForm"));
 
-const pages = { inbox: Inbox, rules: Radio, history: History };
+const pages = { inbox: Inbox, pulls: GitPullRequest, rules: Radio, history: History };
 type Action = Exclude<RadarRequest, { op: "suggest" | "list" }>;
 type Notice = { key: "enabled" | "updated" | "checkedNow" } | { key: "mutedHint"; id: string };
 
-export function RadarMenu({ workspace, disabled, analyze }: {
+function DraftPreview({ text, close }: { text: string; close: () => void }) {
+	const { t } = useTranslation();
+	const [copied, setCopied] = useState(false);
+	const field = useRef<HTMLTextAreaElement>(null);
+	return <div className="mt-2 space-y-2 rounded-lg bg-surface p-3 text-xs">
+		<div className="flex items-center gap-3">
+			<span className="flex-1">{t("radar.keptDraft")}</span>
+			<Button size="sm" variant="outline" onClick={async () => {
+				try {
+					await navigator.clipboard.writeText(text);
+					setCopied(true);
+				} catch {
+					field.current?.select();
+				}
+			}}>{t(copied ? "common.copied" : "mainAgent.copyDraft")}</Button>
+			<button type="button" aria-label={t("radar.closeNotice")} onClick={close}><X size={14} /></button>
+		</div>
+		<textarea ref={field} className="w-full resize-none rounded-md bg-transparent leading-5" readOnly rows={3}
+			aria-label={t("mainAgent.copyDraft")} value={text} onFocus={e => e.currentTarget.select()} />
+	</div>;
+}
+
+export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
+	onFeed?: (feed: RadarFeed) => void;
+	streaming?: boolean;
 	workspace?: string | null;
 	disabled: boolean;
-	analyze: (text: string) => void;
+	analyze: (text: string) => boolean;
 }) {
 	const workspaceId = resolveScheduleScope(workspace).scope === "workspace" ? workspace : undefined;
 	const supported = Boolean(workspaceId && !workspaceId.startsWith("remote://"));
 	const { t, i18n } = useTranslation(undefined, { keyPrefix: "radar" });
 	const [open, setOpen] = useState(false);
 	const [data, setData] = useState<RadarSnapshot>();
+	const [draftText, setDraftText] = useState("");
+	const preparing = useRef<AbortController>();
+	useEffect(() => () => preparing.current?.abort(), []);
+	const [focus, setFocus] = useState<string>();
 	const [page, setPage] = useState<RadarPage>("inbox");
 	const [spec, setSpec] = useState<RadarSpec>();
 	const [local, setLocal] = useState<RadarSuggestions>();
@@ -48,6 +78,10 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 	const request = useCallback(async (payload: RadarRequest) => {
 		const res = await sendCommandAwait<RadarResponse>({ type: "radar", workspaceId, request: payload }, 50000);
 		if (!res.success || !res.data) throw new Error(res.error ?? "Radar unavailable");
+		// A gateway may still be serving the previous version during a desktop update.
+		if ("rules" in res.data && !Array.isArray(res.data.pulls)) {
+			return { ...res.data, pulls: [], pullHealth: {}, autoTrack: false };
+		}
 		return res.data;
 	}, [workspaceId]);
 
@@ -103,7 +137,7 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 	const lastUnread = useRef(new Set<string>());
 	useEffect(() => {
 		if (!data) return;
-		const unread = data.items.filter(i => i.state === "open" && !i.read);
+		const unread = [...data.items.filter(i => i.state === "open" && !i.read), ...data.pulls.filter(p => !p.read && p.until > Date.now())];
 		if (unread.some(i => !lastUnread.current.has(i.id)) && typeof BroadcastChannel !== "undefined") {
 			const channel = new BroadcastChannel("pizza-radar");
 			channel.postMessage({ unread: unread.length });
@@ -112,13 +146,32 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 		lastUnread.current = new Set(unread.map(i => i.id));
 	}, [data]);
 
+	const showPull = useCallback((id: string) => {
+		setSpec(undefined);
+		setPreview(undefined);
+		setEditing(undefined);
+		setError("");
+		setNotice(undefined);
+		setPage("pulls");
+		setFocus(id);
+		setOpen(true);
+	}, []);
+	useEffect(() => {
+		if (workspaceId && data && !streaming && !disabled) {
+			onFeed?.({ workspace: workspaceId, pulls: data.pulls, open: showPull });
+		}
+	}, [onFeed, workspaceId, data, streaming, disabled, showPull]);
+
 	if (!supported) return null;
-	const unread = data?.items.filter(i => i.state === "open" && !i.read).length ?? 0;
+	const pullUnread = data?.pulls.filter(p => !p.read && p.until > Date.now()).length ?? 0;
+	const inboxUnread = data?.items.filter(i => i.state === "open" && !i.read).length ?? 0;
+	const unread = inboxUnread + pullUnread;
 	const degraded = Object.values(data?.health ?? {}).some(h => h.error);
 	const locked = disabled || busy || !data?.owner || !!loadError;
-	const initial = data && !data.rules.length && !data.items.length && !data.draft;
 
 	function goTo(target: RadarPage | "new", draft?: RadarSpec) {
+		setDraftText("");
+		setFocus(undefined);
 		setError("");
 		setNotice(undefined);
 		setPreview(undefined);
@@ -129,7 +182,7 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 	}
 
 	async function act(action: Action) {
-		if (locked) return;
+		if (locked) return false;
 		setPending(action);
 		setError("");
 		setNotice(undefined);
@@ -151,9 +204,41 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 				}
 				if (action.op === "mute") setNotice({ key: "mutedHint", id: action.incidentId });
 			}
+			return true;
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 			if (action.op === "enable" || action.op === "updateDelay") setPreview(undefined);
+			return false;
+		} finally {
+			setPending(undefined);
+		}
+	}
+
+	function fillDraft(text: string) {
+		if (analyze(text)) setOpen(false);
+		else setDraftText(text);
+	}
+
+	async function preparePull(pull: RadarPull, fix: boolean) {
+		if (locked) return;
+		const controller = new AbortController();
+		preparing.current = controller;
+		setDraftText("");
+		const action = { op: "refreshPull", id: pull.id } as const;
+		setPending(action);
+		setError("");
+		try {
+			const current = await request(action);
+			if (controller.signal.aborted) return;
+			if (!("rules" in current)) throw new Error(t("changed"));
+			setData(current);
+			const latest = current.pulls.find(p => p.id === pull.id);
+			if (!latest || latest.updated !== pull.updated || latest.sha !== pull.sha || latest.baseSha !== pull.baseSha ||
+				latest.stopped || latest.state === "merged" || latest.state === "closed" ||
+				(latest.merge !== "conflict" && latest.ci !== "failed")) throw new Error(t("pullChanged"));
+			fillDraft(pullDraft(latest, fix, i18n.language.startsWith("zh")));
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setPending(undefined);
 		}
@@ -191,14 +276,21 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 	return <>
 		<button type="button" title="Pizza Radar" aria-label="Pizza Radar" aria-haspopup="dialog" aria-expanded={open}
 			disabled={disabled} className="relative rounded-full p-1.5 text-muted hover:bg-surface hover:text-fg"
-			onClick={() => { if (!spec && unread) goTo("inbox"); setOpen(true); }}>
+			onClick={() => {
+				if (!spec && (unread || data?.pulls.length)) goTo(pullUnread || !inboxUnread ? "pulls" : "inbox");
+				setOpen(true);
+			}}>
 			<Radar className="size-4" />
 			{unread > 0 ? <span className="absolute -right-1 -top-1 min-w-3.5 rounded-full bg-danger px-0.5 text-center text-[10px] leading-[14px] text-white">{unread > 9 ? "9+" : unread}</span>
 				: (degraded || data?.draft) && <span className={cn("absolute right-0 top-0 size-2 rounded-full", degraded ? "bg-warning" : "bg-accent")} />}
 		</button>
-		<Modal open={open} onClose={() => setOpen(false)} title="Pizza Radar" size="lg">
+		<Modal open={open} onClose={() => {
+			preparing.current?.abort();
+			setDraftText("");
+			setOpen(false);
+		}} title="Pizza Radar" size="lg">
 			<div className="flex max-h-[calc(100dvh-8rem)] min-w-0 flex-col text-sm text-fg" aria-busy={busy}>
-				{!spec && !initial && data && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+				{!spec && data && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
 					<nav className="flex flex-wrap gap-1" aria-label="Radar">
 						{(Object.keys(pages) as RadarPage[]).map(key => {
 							const Icon = pages[key];
@@ -206,13 +298,15 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 								className="flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-fg/65 transition-colors hover:bg-surface aria-pressed:bg-surface-2 aria-pressed:text-fg"
 								onClick={() => goTo(key)}>
 								<Icon size={15} />{t(key)}
-								{key === "inbox" && unread > 0 && <span className="text-xs text-danger">{unread}</span>}
+								{key === "inbox" && inboxUnread > 0 && <span className="text-xs text-danger">{inboxUnread}</span>}
+								{key === "pulls" && pullUnread > 0 && <span className="text-xs text-danger">{pullUnread}</span>}
 								{key === "rules" && <span className="text-xs text-fg/60">{data.rules.length}</span>}
 							</button>;
 						})}
 					</nav>
 					<Button size="sm" tone="accent" disabled={locked} iconLeft={<Plus size={14} />} onClick={() => goTo("new")}>{t("new")}</Button>
 				</div>}
+				{draftText && <DraftPreview key={draftText} text={draftText} close={() => setDraftText("")} />}
 				{(error || loadError) && <div role="alert" className="my-2 flex items-center gap-2 rounded-lg bg-danger/10 p-3 text-xs">
 					<AlertTriangle size={16} className="shrink-0 text-danger" />
 					<div className="min-w-0 flex-1 break-words"><ErrorText error={error || loadError} /></div>
@@ -244,12 +338,13 @@ export function RadarMenu({ workspace, disabled, analyze }: {
 						onBack={() => goTo(page)} onPreview={value => act({ op: "preview", spec: value })} onEnable={ticket => act(editing
 							? { op: "updateDelay", ticket, ruleId: editing.id, revision: editing.revision }
 							: { op: "enable", ticket })} />
+						: page === "pulls" ? <PullList key={focus} data={data} focus={focus} locked={locked} act={act} prepare={preparePull} />
 						: <Records data={data} page={page} locked={locked} checking={pending && pending !== "repair" && pending.op === "check" ? pending.ruleId : undefined}
 							act={act} goTo={goTo} editDelay={rule => {
 								const { repo, workflow, branch, waitMinutes } = rule;
 								goTo("new", { repo, workflow, branch, waitMinutes });
 								setEditing(rule);
-							}} repair={isTauri() && openWorkspace ? repair : undefined} analyze={text => { analyze(text); setOpen(false); }} />)}
+							}} repair={isTauri() && openWorkspace ? repair : undefined} analyze={fillDraft} />)}
 					</Suspense>
 				</div>
 				{!spec && <p className="flex items-center gap-1.5 border-t border-border pt-3 text-[11px] text-fg/65">

@@ -39,7 +39,34 @@ export interface RadarIncident {
 	closedAt?: number;
 }
 
+export interface RadarPull {
+	id: string;
+	repo: string;
+	number: number;
+	sha: string;
+	baseSha: string;
+	base: string;
+	branch: string;
+	state: "open" | "draft" | "closed" | "merged";
+	merge: "conflict" | "blocked" | "clear" | "unknown";
+	ci: "waiting" | "pending" | "failed" | "passed" | "incomplete" | "neutral";
+	total: number;
+	pending: number;
+	failed: number;
+	failures: { name: string; job?: number }[];
+	/** Identifies reruns without storing job output or commit messages. */
+	attempt: string;
+	links: { sessionId: string; at: number; source: "create" | "push" | "manual" }[];
+	updated: number;
+	until: number;
+	stopped: boolean;
+	read: boolean;
+}
+
 export interface RadarSnapshot {
+	pulls: RadarPull[];
+	autoTrack: boolean;
+	pullHealth: Record<string, { checked?: number; error?: string }>;
 	rules: RadarRule[];
 	items: RadarIncident[];
 	draft?: RadarSpec;
@@ -52,6 +79,9 @@ export type RadarRequest =
 	| { op: "list" }
 	| { op: "suggest" }
 	| { op: "readAll" }
+	| { op: "autoTrack"; enabled: boolean }
+	| { op: "trackPull"; url: string }
+	| { op: "refreshPull" | "stopPull" | "readPull"; id: string }
 	| { op: "check"; ruleId: string; revision: number }
 	| { op: "preview"; spec: RadarSpec }
 	| { op: "enable"; ticket: string }

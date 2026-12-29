@@ -1,5 +1,40 @@
 {
 	"radar": {
+		"keptDraft": "Your existing draft is unchanged. Copy this request to use it separately.",
+		"pulls": "Pull requests",
+		"prLink": "Paste a GitHub pull request URL",
+		"track": "Track PR",
+		"automatic": "Automatically follow PRs created or pushed to from chat for 14 days.",
+		"emptyPulls": "Keep an eye on a pull request",
+		"pullHint": "Follow checks and merge conflicts here and in the original chat. You choose when to involve AI.",
+		"prState": {
+			"draft": "Draft",
+			"merged": "Merged",
+			"closed": "Closed"
+		},
+		"ci": {
+			"waiting": "No checks yet",
+			"pending": "CI {{n}}/{{total}}",
+			"failed": "CI failed · {{failed}}",
+			"passed": "CI passed",
+			"neutral": "No CI verdict",
+			"incomplete": "Partial checks"
+		},
+		"merge": {
+			"conflict": "Merge conflict",
+			"blocked": "Merge blocked",
+			"unknown": "Checking mergeability"
+		},
+		"trackingOff": "Tracking stopped",
+		"stopTracking": "Stop tracking",
+		"viewPull": "Open PR",
+		"viewJob": "View job",
+		"allChecks": "All checks",
+		"fixDraft": "Draft a fix",
+		"lastChange": "Updated",
+		"conflictHint": "Resolve conflicts with {{base}} before merging.",
+		"pullChanged": "This PR changed. Review its current state before continuing.",
+		"invalidPull": "Enter a GitHub PR link such as https://github.com/owner/repo/pull/123.",
 		"inbox": "Inbox",
 		"rules": "Watches",
 		"history": "History",

@@ -5,7 +5,7 @@ import type { RadarRun, RadarSpec } from "../../../packages/protocol/radar.js";
 import { validateSpec } from "./rules.js";
 
 const execute = promisify(execFile);
-async function api(path: string, signal: AbortSignal): Promise<unknown> {
+export async function api(path: string, signal: AbortSignal): Promise<unknown> {
 	if (process.env.PIZZA_OFFLINE === "1") throw new Error("offline");
 	try {
 		const { stdout } = await execute("gh", ["api", "--hostname", "github.com", path], {

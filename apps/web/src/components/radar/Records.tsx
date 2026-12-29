@@ -11,7 +11,7 @@ import { runLink, searchHistory } from "@/lib/radar";
 import { Button } from "../ui";
 import { ErrorText, External, SourceLine, Timestamp } from "./shared";
 
-export type RadarPage = "inbox" | "rules" | "history";
+export type RadarPage = "pulls" | "inbox" | "rules" | "history";
 type Action = Exclude<RadarRequest, { op: "suggest" | "list" | "preview" | "enable" }>;
 interface Props {
 	data: RadarSnapshot;

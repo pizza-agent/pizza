@@ -7,8 +7,10 @@ import type { EventBase } from "../event-store/types.js";
 import { getSchedulerDir } from "../scheduler/store.js";
 import { failureKey, github } from "./github.js";
 import { active, DAY, reconcile, simulate, validateSpec } from "./rules.js";
+import { PullWatches, type PullChange } from "./pull-watches.js";
+import type { githubPull } from "./pulls.js";
 
-export interface RadarChange {
+export interface RadarChange extends PullChange {
 	rule?: RadarRule;
 	deleted?: string;
 	items: RadarIncident[];
@@ -24,6 +26,7 @@ export function radarMarker(workspaceId: string) {
 }
 
 export class RadarEngine {
+	private pulls: PullWatches;
 	private rules = new Map<string, RadarRule>();
 	private items = new Map<string, RadarIncident>();
 	private health: RadarSnapshot["health"] = {};
@@ -50,17 +53,26 @@ export class RadarEngine {
 		private now = Date.now,
 		private offline = () => process.env.PIZZA_OFFLINE === "1",
 		private fingerprint = failureKey,
+		pullSource?: typeof githubPull,
 	) {
+		this.pulls = new PullWatches({
+			now: this.now,
+			live: () => this.owner && !this.offline(),
+			signal: this.abort.signal,
+			save: change => this.commit({ ...change, items: [] }),
+		}, pullSource);
 		this.refresh();
 		if (this.owner) this.mark(this.enabled());
 		this.schedule();
 	}
 
 	private get owner() { return !this.abort.signal.aborted && this.ownsScope(); }
-	private enabled() { return [...this.rules.values()].some(r => r.enabled); }
+	private enabled() { return this.pulls.due !== Infinity || [...this.rules.values()].some(r => r.enabled); }
 
 	private project(event: EventBase) {
-		const { rule, deleted, items } = event.payload as RadarChange;
+		const change = event.payload as RadarChange;
+		this.pulls.project(change);
+		const { rule, deleted, items } = change;
 		if (rule) this.rules.set(rule.id, rule);
 		if (deleted) this.rules.delete(deleted);
 		for (const item of items) this.items.set(item.id, item);
@@ -80,7 +92,7 @@ export class RadarEngine {
 
 	private commit(change: RadarChange) {
 		if (!this.owner) throw new Error("Radar owner unavailable");
-		if (change.rule?.enabled) this.mark(true);
+		if (change.rule?.enabled || (change.pull && !this.enabled())) this.mark(true);
 		for (const item of change.items) {
 			if (!active(item)) item.closedAt = this.now();
 		}
@@ -96,7 +108,7 @@ export class RadarEngine {
 		this.refresh();
 		return {
 			rules: [...this.rules.values()], items: [...this.items.values()].sort((a,b) => b.first - a.first),
-			health: this.health, draft: this.draft, owner: this.owner, offline: this.offline(),
+			...this.pulls.snapshot(), health: this.health, draft: this.draft, owner: this.owner, offline: this.offline(),
 		};
 	}
 
@@ -106,11 +118,32 @@ export class RadarEngine {
 		return this.draft;
 	}
 
-	async handle(request: Exclude<RadarRequest, { op: "suggest" }>): Promise<RadarResponse> {
+	async observeCommand(cwd: string, sessionId: string, command: string, output: string) {
+		await this.pulls.observe(cwd, sessionId, command, output);
+		this.schedule();
+	}
+
+	async handle(request: Exclude<RadarRequest, { op: "suggest" }>, sessionId = ""): Promise<RadarResponse> {
 		if (request.op === "list") return this.snapshot();
 		this.refresh();
 		if (!this.owner) throw new Error("Radar owner unavailable");
 		switch (request.op) {
+			case "autoTrack":
+				if (typeof request.enabled !== "boolean") throw new Error("Invalid tracking preference");
+				this.commit({ items: [], autoTrack: request.enabled });
+				break;
+			case "trackPull":
+				if (this.offline()) throw new Error("Offline");
+				await this.pulls.track(request.url, sessionId);
+				break;
+			case "refreshPull":
+				if (this.offline()) throw new Error("Offline");
+				await this.pulls.check(request.id);
+				break;
+			case "stopPull":
+			case "readPull":
+				this.pulls.edit(request.id, request.op === "stopPull");
+				break;
 			case "preview": {
 				if (this.offline()) throw new Error("Offline");
 				const spec = validateSpec(request.spec);
@@ -221,7 +254,7 @@ export class RadarEngine {
 			}
 			return;
 		}
-		const at = Math.min(...[...this.rules.values()].filter(r => r.enabled).map(r => this.next.get(r.id) ?? 0));
+		const at = Math.min(this.pulls.due, ...[...this.rules.values()].filter(r => r.enabled).map(r => this.next.get(r.id) ?? 0));
 		this.timer = setTimeout(() => void this.poll().catch(() => console.error("Radar scan failed")), Math.max(100, at - this.now()));
 		this.timer.unref();
 	}
@@ -236,6 +269,8 @@ export class RadarEngine {
 				if (!this.owner || !rule.enabled || (this.next.get(rule.id) ?? 0) > this.now()) continue;
 				await this.check(rule);
 			}
+			await this.pulls.poll();
+			if (this.owner && !this.enabled()) this.mark(false);
 		} finally {
 			this.polling = false;
 			this.schedule();

@@ -33,6 +33,7 @@ import { EmptyState, Spinner } from "@/components/ui";
 import { approveToolCall, rejectToolCall } from "@/lib/transport";
 import { cn, isRemoteWorkspaceKey, samePath } from "@/lib/utils";
 import { StreamDeltaBuffer } from "@/lib/stream-deltas";
+import { pullTimeline, type RadarFeed } from "@/lib/radar-pulls";
 import { chatEventMatchesSession, chatSessionTransition, type ChatSessionIdentity } from "@/lib/session-events";
 import { parseAgentMessage } from "@/lib/agent-messages";
 import { mergeWindowBoundary } from "@/lib/timeline-windows";
@@ -487,6 +488,9 @@ export default function AgentView({
 	const { sidebarCollapsed, isMainAgent = false } = useOutletContext<LayoutOutletContext>() ?? { sidebarCollapsed: false };
 	const { t, i18n } = useTranslation();
 	const [items, setItems] = useState<TimelineItem[]>([]);
+	const [radarFeed, setRadarFeed] = useState<RadarFeed>();
+	const timeline = useMemo(() => pullTimeline(items, radarFeed?.workspace === workspace ? radarFeed : undefined, state?.sessionId),
+		[items, radarFeed, workspace, state?.sessionId]);
 	const [error, setError] = useState("");
 	const [contextInspectorOpen, setContextInspectorOpen] = useState(false);
 	const [fileDropActive, setFileDropActive] = useState(false);
@@ -1842,7 +1846,7 @@ export default function AgentView({
 				</div>
 			)}
 			<div ref={scrollRef} data-chat-scroll className="chat-scroll-fade scrollbar-hide min-h-0 flex-1 overflow-y-auto">
-				{items.length === 0 ? (
+				{timeline.length === 0 ? (
 					<div className="flex min-h-[calc(100vh-200px)] items-center justify-center">
 						{loadingHistory || waitingForWorkspace || greetingInFlight ? (
 							<div className="flex flex-col items-center gap-3">
@@ -1879,7 +1883,7 @@ export default function AgentView({
 					</div>
 				)}
 				<Conversation
-					items={items}
+					items={timeline}
 					interactions={interactions.records}
 					onInteractionResponse={interactions.respond}
 					sidecarReady={sidecarReady}
@@ -1954,6 +1958,7 @@ export default function AgentView({
 			)}
 			{workspace && <ExtensionUiHost key={workspace} workspace={workspace} />}
 			<Composer
+				onRadarFeed={setRadarFeed}
 				state={state}
 				sendDisabled={loadingHistory || waitingForWorkspace}
 				workspace={workspace}

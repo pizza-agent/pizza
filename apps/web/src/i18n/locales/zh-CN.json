@@ -1,5 +1,40 @@
 {
 	"radar": {
+		"keptDraft": "已保留输入框里的草稿。你可以单独复制这条请求。",
+		"pulls": "PR 跟踪",
+		"prLink": "粘贴 GitHub PR 链接",
+		"track": "跟踪 PR",
+		"automatic": "自动跟踪在对话中创建或推送过的 PR，有效期 14 天。",
+		"emptyPulls": "在这里跟踪 PR 进度",
+		"pullHint": "检查结果和合并冲突也会显示在原对话中。由你决定何时让 AI 参与。",
+		"prState": {
+			"draft": "草稿",
+			"merged": "已合并",
+			"closed": "已关闭"
+		},
+		"ci": {
+			"waiting": "暂无检查",
+			"pending": "CI {{n}}/{{total}}",
+			"failed": "CI 失败 · {{failed}} 项",
+			"passed": "CI 通过",
+			"neutral": "CI 无结论",
+			"incomplete": "检查结果不完整"
+		},
+		"merge": {
+			"conflict": "合并冲突",
+			"blocked": "合并受阻",
+			"unknown": "正在确认能否合并"
+		},
+		"trackingOff": "已停止跟踪",
+		"stopTracking": "停止跟踪",
+		"viewPull": "打开 PR",
+		"viewJob": "查看任务",
+		"allChecks": "全部检查",
+		"fixDraft": "起草修复请求",
+		"lastChange": "更新于",
+		"conflictHint": "合并前，需要先解决与 {{base}} 的冲突。",
+		"pullChanged": "PR 状态已变化，请查看最新结果后再继续。",
+		"invalidPull": "请输入 GitHub PR 链接，例如 https://github.com/owner/repo/pull/123。",
 		"inbox": "待处理",
 		"rules": "监听规则",
 		"history": "历史记录",

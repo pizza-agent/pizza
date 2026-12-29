@@ -17,7 +17,10 @@ export function createRadarTool(getEngine: () => RadarEngine | undefined) {
 			if (op === "propose" && args.length >= 3 && args.length <= 5) {
 				result = { draft: engine.propose({ repo, workflow, branch, waitMinutes: Number(minutes) }), enabled: false };
 			} else if (op === "list" && args.length === 1) {
-				result = engine.snapshot();
+				const { pulls, ...snapshot } = engine.snapshot();
+				// Session links and GitHub-provided display strings belong only in the UI.
+				result = { ...snapshot, pulls: pulls.map(({ id, state, sha, merge, ci, failed, stopped, until }) =>
+					({ id, state, sha, merge, ci, failed, stopped, until })) };
 			} else if (op === "explain" && args.length === 2) {
 				result = engine.snapshot().items.find(item => item.id === repo);
 				if (!result) throw new Error("Unknown incident");
