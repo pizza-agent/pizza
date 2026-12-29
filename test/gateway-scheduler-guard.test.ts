@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGatewayServer, gatewaySocketPath, type GatewayServer, type AgentConnection } from "../packages/gateway/gateway-server.js";
 import { scheduledCwdsOnDisk, normalizeCwd } from "../packages/gateway/scheduler-guard.js";
+import { radarMarker } from "../src/core/radar/engine.js";
+import { dirname } from "node:path";
 import { writeTasks } from "../src/core/scheduler/index.js";
 import type { ScheduledTask } from "../src/core/scheduler/index.js";
 import type { RpcCommand, RpcResponse } from "../packages/protocol/index.js";
@@ -130,6 +132,17 @@ describe("scheduledCwdsOnDisk", () => {
 			makeTask({ sessionTarget: { kind: "pinned" } }), // no sessionId
 			makeTask({ maxRuns: 3, runCount: 3 }),
 		]);
+		expect(scheduledCwdsOnDisk(agentDir).size).toBe(0);
+	});
+
+	it("keeps a Radar-only workspace alive without a scheduled prompt", () => {
+		const id = "ws_123456abcdef";
+		writeWorkspaceMeta(id, home);
+		const marker = radarMarker(id);
+		mkdirSync(dirname(marker), { recursive: true });
+		writeFileSync(marker, "1");
+		expect(scheduledCwdsOnDisk(agentDir)).toContain(normalizeCwd(home));
+		rmSync(marker);
 		expect(scheduledCwdsOnDisk(agentDir).size).toBe(0);
 	});
 

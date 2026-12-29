@@ -441,7 +441,7 @@ pub fn list_git_worktrees(
 			if let Some(p) = line.strip_prefix("worktree ") {
 				wt_path = p.trim().to_string();
 			} else if let Some(h) = line.strip_prefix("HEAD ") {
-				head = h.trim().chars().take(7).collect();
+				head = h.trim().to_string();
 			} else if let Some(b) = line.strip_prefix("branch ") {
 				branch = Some(b.trim().trim_start_matches("refs/heads/").to_string());
 			} else if line == "detached" {

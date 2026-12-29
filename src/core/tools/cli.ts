@@ -270,12 +270,12 @@ export function createCliToolDefinition(
 					return { content: [{ type: "text", text: resolved.text }], details: undefined };
 				case "unavailable":
 					throw new Error(resolved.reason);
-				case "shell":
-					return runShellCommand(resolved.raw, {
+				case "shell": {
+					const managed = timeout === undefined && ctx?.maxOutputBytes === undefined ? shell?.processes : undefined;
+					const observer = !managed ? shell?.processes?.agentCommandObserver(resolved.raw) : undefined;
+					const result = await runShellCommand(resolved.raw, {
 						cwd,
-						operations: shell?.processes && timeout === undefined && ctx?.maxOutputBytes === undefined
-							? shell.processes.foreground(resolved.raw, "agent", 30000)
-							: operations!,
+						operations: managed ? managed.foreground(resolved.raw, "agent", 30000) : operations!,
 						maxOutputBytes: ctx?.maxOutputBytes,
 						commandPrefix: shell?.commandPrefix,
 						spawnHook: shell?.spawnHook,
@@ -284,6 +284,10 @@ export function createCliToolDefinition(
 						onUpdate,
 						commandNames: registry.names(),
 					});
+					observer?.(() =>
+						result.content.map(block => block.type === "text" ? block.text : "").join("\n"));
+					return result;
+				}
 				case "command": {
 					// The command was approved against this exact definition; never run a
 					// different one registered while the approval was pending.

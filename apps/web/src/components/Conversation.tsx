@@ -1,3 +1,4 @@
+import { PullNotice } from "./radar/PullNotice";
 import { InteractionCard } from "./InteractionCard";
 import { interactionResponseDisplay, type InteractionRecord, type InteractionAnswer } from "@/lib/interactions";
 import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
@@ -65,6 +66,7 @@ import {
 } from "lucide-react";
 
 export interface TimelineItem {
+	radar?: { pull: import("@tomsun28/pizza-protocol").RadarPull; open: (id: string) => void };
 	id: string;
 	role: "user" | "assistant" | "tool" | "system";
 	title: string;
@@ -2273,7 +2275,7 @@ export function Conversation({
 							<UserBubble item={item} highlight={searchQuery} highlightActive={isActive} />
 						);
 					} else if (item.role === "system") {
-						content = <SystemNotice item={item} />;
+						content = item.radar ? <PullNotice {...item.radar} /> : <SystemNotice item={item} />;
 					} else if (item.role === "tool" && item.pendingApproval?.status === "pending") {
 						content = (
 							<ApprovalCard

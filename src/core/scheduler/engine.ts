@@ -280,6 +280,10 @@ export class SchedulerEngine {
 
 	// --- lifecycle ---
 
+	get ownsDispatchScope(): boolean {
+		return this.canDispatch && this.scopeLock.ownsFile();
+	}
+
 	get canDispatch(): boolean {
 		return !this.disposed && !this.stopped && !this.passive;
 	}

@@ -134,7 +134,7 @@ export class SqliteEventStore implements EventStore, SessionStore {
 		return stored;
 	}
 
-	appendBatch(partials: EventAppendInput[]): EventBase[] {
+	appendBatch(partials: EventAppendInput[], expected?: { type: EventType; sequence: number }): EventBase[] {
 		// Same shutdown leniency as append(): after close there is nothing to
 		// persist into — drop the batch instead of crashing the process.
 		if (this._closed) {
@@ -150,6 +150,10 @@ export class SqliteEventStore implements EventStore, SessionStore {
 
 			try {
 				this.db.exec("begin immediate");
+				if (expected) {
+					const last = this.query({ types: [expected.type], reverse: true, limit: 1 })[0];
+					if ((last?.sequence ?? 0) !== expected.sequence) throw new Error("Event stream changed. Refresh and retry");
+				}
 				// Compute the starting sequence from the DB max inside the write
 				// transaction to eliminate cross-process sequence races.
 				let nextSequence = this._dbMaxSequence() + 1;

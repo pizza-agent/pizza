@@ -66,6 +66,9 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 - **Hackable by default**
   App connections via MCP, skills, hooks, extensions, themes — plus JSON-RPC / FS-RPC modes and an SDK for embedding.
 
+- **Event watches**
+  Zero-model-cost background watches for shell commands, HTTP endpoints, GitHub PRs, and GitHub Actions — notify you or auto-dispatch to an agent only when triggered.
+
 ## Quick Start
 
 ### Desktop

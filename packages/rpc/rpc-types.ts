@@ -174,6 +174,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "get_themes"; success: true; data: { themes: RpcThemeInfo[] } }
 
 	// Scheduled tasks
+	| { id?: string; type: "response"; command: "radar"; success: true; data: import("../protocol/radar.js").RadarResponse }
 	| { id?: string; type: "response"; command: "schedule_list"; success: true; data: { tasks: ScheduledTaskSummary[] } }
 	| { id?: string; type: "response"; command: "schedule_create"; success: true; data: { task: ScheduledTaskSummary } }
 	| { id?: string; type: "response"; command: "schedule_update"; success: true; data: { task: ScheduledTaskSummary } }

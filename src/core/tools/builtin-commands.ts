@@ -73,6 +73,7 @@ export type ParsedBuiltinToolInput =
 				file?: string;
 			};
 	  }
+	| { command: "radar"; input: { args: string[] } }
 	  |
 		{
 			command: "cron";
@@ -206,6 +207,7 @@ export function parseBuiltinToolInput(
 			return { command: "history_tree", input: parseHistoryTreeInput(args) };
 		case "skill":
 			return { command: "skill", input: parseSkillInput(args) };
+		case "radar": return { command: "radar", input: { args } };
 		case "process":
 			return { command: "process", input: { args: heredoc === undefined ? args : [...args, heredoc] } };
 		case "cron":
@@ -1075,6 +1077,15 @@ export function getBuiltinCommandHelp(command: string): string | undefined {
 				"  What files changed in the last commit?",
 				"  EOF",
 			].join("\n");
+		case "radar":
+			return [
+				"_radar list",
+				"_radar explain <incidentId>",
+				"_radar propose-command <name> <command> [intervalSeconds] [waitMinutes]",
+				"_radar propose-http <name> <url> [expectStatus|2xx] [intervalSeconds] [waitMinutes]",
+				"_radar propose <owner/repo> <workflow.yml or ID> [branch] [waitMinutes]",
+				"Proposals are drafts only. Test/preview and confirm them in Event watches.",
+			].join("\n");
 		case "process":
 			return [
 				"_process start [--notify] 'shell command'   Start an interactive background task",
@@ -1175,5 +1186,5 @@ export function getBuiltinCommandHelpForArgs(command: string, args: string[]): s
 	return getBuiltinCommandHelp(command);
 }
 
-export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_process", "_cron", "_tell", "_worktree"] as const;
+export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_radar", "_process", "_cron", "_tell", "_worktree"] as const;
 export type BuiltinCommand = (typeof BUILTIN_COMMANDS)[number];

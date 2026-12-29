@@ -34,6 +34,19 @@ export class ProcessManager {
 	/** Agent tools run in the active projection, the UI can be viewing a different thread. */
 	userSession?: () => string | undefined;
 	onCompletion?: (info: ProcessInfo) => Promise<void>;
+	onCommand?: (sessionId: string, command: string, output: string) => Promise<void>;
+
+	/** Observers run independently of shell completion and optional model follow-ups. */
+	agentCommandObserver(command: string) {
+		const sessionId = this.options.currentSession();
+		return (output: () => string) => this.observeCommand(command, output, sessionId);
+	}
+
+	private observeCommand(command: string, output: () => string, sessionId?: string) {
+		if (!this.closed && this.onCommand && sessionId && /\b(?:git|gh)\s/.test(command)) {
+			void this.onCommand(sessionId, command, output()).catch(() => console.error("Radar PR lookup failed"));
+		}
+	}
 
 	constructor(private readonly options: Options) {}
 
@@ -92,6 +105,9 @@ export class ProcessManager {
 		const history = [...this.jobs.values()].filter(j => !live(j));
 		for (const old of history.slice(0, -KEEP_FINISHED)) this.jobs.delete(old.info.id);
 		this.publish(job);
+		if (info.state === "succeeded" && info.sessionId) {
+			this.observeCommand(info.command, () => job.output.read().text, info.sessionId);
+		}
 		if (!this.closed && info.notify && !stopped && info.sessionId) {
 			void this.onCompletion?.({ ...info }).catch(() => console.error("Background completion delivery failed"));
 		}

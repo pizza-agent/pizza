@@ -1,3 +1,4 @@
+import { OpenWorkspaceContext } from "@/lib/open-workspace-context";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -800,7 +801,7 @@ function AppInner() {
 		<PxlKitSurfaceProvider surface="linear">
 			<ConfirmHost />
 			<BootSplash active={booting} message={bootingMessage} />
-			{!booting && <Routes>
+			{!booting && <OpenWorkspaceContext.Provider value={handleOpenLocalWorkspace}><Routes>
 					<Route
 						element={
 							<Layout
@@ -874,7 +875,7 @@ function AppInner() {
 						} />
 					<Route path="*" element={<Navigate to="/" replace />} />
 					</Route>
-			</Routes>}
+			</Routes></OpenWorkspaceContext.Provider>}
 			<CreateWorkspaceDialog
 				open={createWorkspaceDialogOpen}
 				initialMode={createWorkspaceMode}

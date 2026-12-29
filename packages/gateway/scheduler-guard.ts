@@ -19,6 +19,7 @@
  * single dispatcher per scope even if some other process lingers.
  */
 
+import { radarMarker } from "../../src/core/radar/engine.js";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pendingDream } from "../../src/core/scheduler/dream-state.js";
@@ -63,7 +64,7 @@ export function scheduledCwdsOnDisk(agentDir: string, mainDir?: string): Set<str
 	for (const ws of listKnownWorkspaces(agentDir)) {
 		if (!ws.cwd || !existsSync(ws.cwd)) continue;
 		try {
-			if (readTasks("workspace", ws.workspace_id).some(isRunnable)) {
+			if (existsSync(radarMarker(ws.workspace_id)) || readTasks("workspace", ws.workspace_id).some(isRunnable)) {
 				out.add(normalizeCwd(ws.cwd));
 			}
 		} catch {

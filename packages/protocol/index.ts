@@ -445,6 +445,7 @@ export type RpcCommand =
 	| { id?: string; type: "set_network"; network: NetworkSettings }
 
 	// Scheduled tasks
+	| { id?: string; type: "radar"; workspaceId: string; request: import("./radar.js").RadarRequest }
 	| { id?: string; type: "schedule_list"; scope: "main" | "workspace"; workspaceId?: string }
 	| { id?: string; type: "schedule_create"; task: ScheduledTaskCreateInput }
 	| { id?: string; type: "schedule_update"; taskId: string; patch: ScheduledTaskPatch; scope: "main" | "workspace"; workspaceId?: string }
@@ -939,6 +940,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "set_network"; success: true; data: { network: NetworkSettings } }
 
 	// Scheduled tasks
+	| { id?: string; type: "response"; command: "radar"; success: true; data: import("./radar.js").RadarResponse }
 	| { id?: string; type: "response"; command: "schedule_list"; success: true; data: { tasks: ScheduledTaskSummary[] } }
 	| { id?: string; type: "response"; command: "schedule_create"; success: true; data: { task: ScheduledTaskSummary } }
 	| { id?: string; type: "response"; command: "schedule_update"; success: true; data: { task: ScheduledTaskSummary } }
@@ -1119,4 +1121,13 @@ export const COMPACTION_RPC_TIMEOUT_MS = COMPACTION_TIMEOUT_MS + 10_000;
 export const MCP_LOGIN_RPC_TIMEOUT_MS = 17 * 60_000;
 export const COMPACTION_UI_TIMEOUT_MS = COMPACTION_TIMEOUT_MS + 40_000;
 
+export type * from "./radar.js";
+export {
+	radarFieldError,
+	watchFieldError,
+	watchActionError,
+	RADAR_WAIT_PRESETS,
+	WATCH_INTERVAL_PRESETS,
+	WATCH_WAIT_PRESETS,
+} from "./radar.js";
 export * from "./process.js";

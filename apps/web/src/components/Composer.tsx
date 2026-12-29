@@ -3,7 +3,7 @@ import { VoiceSettings } from "./VoiceSettings";
 import { COMPACTION_UI_TIMEOUT_MS } from "@tomsun28/pizza-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, Terminal, ChevronRight, Search } from "lucide-react";
+import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, Radio, Terminal, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, isTauri, samePath, pathBasename } from "@/lib/utils";
 import { processRequest } from "@/lib/processes";
@@ -16,6 +16,7 @@ import {
 	type RejectedAttachment,
 } from "@/lib/file-attachment";
 import { FileAttachmentIcon } from "@/components/FileAttachmentIcon";
+import { RadarMenu } from "@/components/RadarMenu";
 import { ScheduleMenu } from "@/components/ScheduleMenu";
 import { MentionMenu, type MentionCategory, type MentionItem } from "@/components/MentionMenu";
 import { SlashMenu } from "@/components/SlashMenu";
@@ -224,6 +225,7 @@ interface SpeechRecognition extends EventTarget {
 import { saveDraft, loadDraft } from "@/lib/composer-drafts";
 
 export function Composer({
+	onRadarFeed,
 	sidecarReady,
 	sendDisabled = false,
 	isRunning,
@@ -235,6 +237,7 @@ export function Composer({
 	onRefreshState,
 	onContextClick,
 }: {
+	onRadarFeed?: (feed: import("@/lib/radar-pulls").RadarFeed) => void;
 	sidecarReady: boolean;
 	/** Keep the draft editable while the selected conversation is loading. */
 	sendDisabled?: boolean;
@@ -338,10 +341,18 @@ export function Composer({
 	const modelMenuRef = useRef<HTMLDivElement>(null);
 	const approvalMenuRef = useRef<HTMLDivElement>(null);
 	const plusMenuRef = useRef<HTMLDivElement>(null);
-	const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-	// Scheduled-task popover. Owned here so the + menu entry and the clock
-	// button open the exact same surface instead of diverging.
-	const [scheduleMenuOpen, setScheduleMenuOpen] = useState(false);
+	// Programmatic and keyboard activation can skip outside pointer events.
+	// Keep the composer popovers mutually exclusive regardless of how they open.
+	const [toolMenu, setToolMenu] = useState<"add" | "tracking" | "schedule">();
+	const plusMenuOpen = toolMenu === "add";
+	const setRadarMenuOpen = useCallback((open: boolean) => {
+		setToolMenu(current => open ? "tracking" : current === "tracking" ? undefined : current);
+	}, []);
+	const setScheduleMenuOpen = useCallback((open: boolean) => {
+		setToolMenu(current => open ? "schedule" : current === "schedule" ? undefined : current);
+	}, []);
+	const supportsTracking = !!workspace && !isRemoteWorkspaceKey(workspace) && resolveScheduleScope(workspace).scope === "workspace";
+	useEffect(() => { setToolMenu(undefined); }, [workspace]);
 	const [skills, setSkills] = useState<SkillInfo[]>([]);
 	const navigate = useNavigate();
 
@@ -737,7 +748,7 @@ export function Composer({
 		if (!plusMenuOpen) return;
 		const onClick = (e: MouseEvent) => {
 			if (plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
-				setPlusMenuOpen(false);
+				setToolMenu(undefined);
 			}
 		};
 		document.addEventListener("mousedown", onClick);
@@ -800,7 +811,7 @@ export function Composer({
 
 	// Start a fresh conversation session (new context scope).
 	const handleNewSession = useCallback(async () => {
-		setPlusMenuOpen(false);
+		setToolMenu(undefined);
 		const sessionId = await newSession();
 		if (sessionId) {
 			onRefreshState?.();
@@ -809,7 +820,7 @@ export function Composer({
 
 	// Insert a skill invocation (slash command) into the input and focus it.
 	const handleInsertSkill = useCallback((command: string) => {
-		setPlusMenuOpen(false);
+		setToolMenu(undefined);
 		setInput((prev) => {
 			const insert = `/${command} `;
 			// Put the slash command on its own line so it parses correctly,
@@ -1977,7 +1988,7 @@ ${insert}`;
 								<button
 									type="button"
 									disabled={!sidecarReady}
-									onClick={() => setPlusMenuOpen((o) => !o)}
+									onClick={() => setToolMenu(plusMenuOpen ? undefined : "add")}
 									className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
 									title={t("composer.add")}
 								>
@@ -1999,7 +2010,7 @@ ${insert}`;
 										<button
 											type="button"
 											onClick={() => {
-												setPlusMenuOpen(false);
+												setToolMenu(undefined);
 												fileInputRef.current?.click();
 											}}
 											className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-2"
@@ -2010,12 +2021,24 @@ ${insert}`;
 												<span className="block text-[10px] text-muted">{t("composer.attachFilesHint")}</span>
 											</span>
 										</button>
+										{supportsTracking && <button
+											type="button"
+											onClick={() => {
+												setToolMenu("tracking");
+											}}
+											className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-2"
+										>
+											<Radio className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+											<span className="min-w-0 flex-1">
+												<span className="block text-fg">{t("radar.title")}</span>
+												<span className="block text-[10px] text-muted">{t("radar.menuHint")}</span>
+											</span>
+										</button>}
 										{/* Scheduled tasks — opens the schedule popover next door */}
 										<button
 											type="button"
 											onClick={() => {
-												setPlusMenuOpen(false);
-												setScheduleMenuOpen(true);
+												setToolMenu("schedule");
 											}}
 											className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-2"
 										>
@@ -2055,11 +2078,20 @@ ${insert}`;
 									</div>
 							)}
 							</div>
-							{/* Scheduled tasks — popover with this workspace's tasks + inline editor */}
+							{supportsTracking && <RadarMenu key={workspace} workspace={workspace} sessionId={state?.sessionId} open={toolMenu === "tracking"} onOpenChange={setRadarMenuOpen}
+								disabled={!sidecarReady} streaming={isRunning} onFeed={onRadarFeed}
+								analyze={text => {
+									const draft = draftStateRef.current;
+									if (prevWsRef.current !== workspace || draft.images.length || draft.files.length ||
+										(draft.input.trim() && draft.input !== text)) return false;
+									setInput(text);
+									textareaRef.current?.focus();
+									return true;
+								}} />}
 							<ScheduleMenu
 								workspace={workspace}
 								disabled={!sidecarReady}
-								open={scheduleMenuOpen}
+								open={toolMenu === "schedule"}
 								onOpenChange={setScheduleMenuOpen}
 							/>
 							{/* Approval policy selector — chooses safe mode for the current session */}

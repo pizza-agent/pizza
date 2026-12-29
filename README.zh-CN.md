@@ -67,6 +67,9 @@ Pizza 是一个事件驱动的 agent，没有 `while true`。你的每一次对�
 - **天生可折腾**
   应用连接（MCP 协议）、skills、hooks、extensions、主题，外加 JSON-RPC / FS-RPC 模式和 SDK 可以嵌入。
 
+- **事件监听**
+  后台零模型成本持续监听命令探针、HTTP 接口、GitHub PR 与 Actions，仅在命中条件时提醒或自动交给 Agent 处理。
+
 ## 快速开始
 
 ### 桌面应用

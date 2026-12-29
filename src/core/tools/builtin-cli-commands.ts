@@ -10,6 +10,7 @@
 import type { CliCommandDefinition, ToolDefinition } from "../extensions/types.js";
 import type { ToolCallIntent } from "../intent/types.js";
 import { BUILTIN_COMMANDS, type BuiltinCommand, getBuiltinCommandHelp, parseBuiltinToolInput } from "./builtin-commands.js";
+import { createRadarTool } from "./radar.js";
 import { createCronToolDefinition, type CronToolOptions } from "./cron.js";
 import { createEditToolDefinition, type EditToolOptions } from "./edit.js";
 import { createHistoryTreeToolDefinition } from "./history-tree.js";
@@ -33,6 +34,7 @@ export interface BuiltinCliCommandOptions {
 	/** Enables `_skill` while getSkills() returns at least one skill. */
 	skill?: SkillToolOptions;
 	/** Enables `_cron` (the scheduler engine itself may be injected later). */
+	radar?: () => import("../radar/engine.js").RadarEngine | undefined;
 	cron?: CronToolOptions;
 	/** Enables `_tell` (needs the agent dir to reach the gateway). */
 	tell?: TellToolOptions;
@@ -82,6 +84,11 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 		description: "Discover and load Agent Skills: list, load, read",
 		usage: "_skill <action> [--name <name>] [--file <f>]",
 		classify: (p) => ({ category: "file_read", description: `Skill ${p.action ?? ""} ${p.name ?? ""}`.trim() }),
+	},
+	_radar: {
+		description: "Inspect event watches or propose a command, HTTP, or GitHub watch draft",
+		usage: "_radar list | explain <id> | propose-command <name> <cmd> [sec] [min] | propose-http <name> <url> [status] [sec] [min] | propose <owner/repo> <workflow.yml> [branch] [min]",
+		classify: () => ({ category: "shell_safe", description: "Inspect event watches or draft a watch" }),
 	},
 	_process: {
 		description: "Start an interactive command or manage background tasks in this workspace",
@@ -169,6 +176,7 @@ export function createBuiltinCliCommands(cwd: string, options: BuiltinCliCommand
 			options.skill ? createSkillToolDefinition(options.skill) : undefined,
 			() => (options.skill?.getSkills().length ?? 0) > 0,
 		),
+		toCliCommand("_radar", options.radar ? createRadarTool(options.radar) : undefined, always),
 		toCliCommand("_process", options.processes ? createProcessTool(options.processes) : undefined, always),
 		toCliCommand("_cron", options.cron ? createCronToolDefinition(options.cron) : undefined, always),
 		toCliCommand("_tell", options.tell ? createTellToolDefinition(options.tell) : undefined, always),
