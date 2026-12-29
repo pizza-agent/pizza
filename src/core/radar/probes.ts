@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import stripAnsi from "strip-ansi";
 import {
 	watchActionError,
@@ -9,6 +10,14 @@ import {
 	type WatchSource,
 	type WatchSpec,
 } from "../../../packages/protocol/radar.js";
+import { waitForChildProcess } from "../../utils/child-process.js";
+import {
+	getShellConfig,
+	getShellEnv,
+	killProcessTree,
+	trackDetachedChildPid,
+	untrackDetachedChildPid,
+} from "../../utils/shell.js";
 
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const MAX_SNIPPET_CHARS = 400;
@@ -119,37 +128,72 @@ function runShellCommand(command: string, cwd: string | undefined, timeoutMs: nu
 	spawnError?: string;
 }> {
 	return new Promise(resolve => {
-		const isWin = process.platform === "win32";
-		const bin = isWin ? (process.env.COMSPEC || "cmd.exe") : "/bin/sh";
-		const args = isWin ? ["/d", "/s", "/c", command] : ["-c", command];
-		execFile(bin, args, {
+		if (cwd && !existsSync(cwd)) {
+			resolve({ exitCode: 1, stdout: "", stderr: "", timedOut: false, spawnError: `Working directory does not exist: ${cwd}` });
+			return;
+		}
+		let shell: string;
+		let args: string[];
+		try {
+			({ shell, args } = getShellConfig());
+		} catch (e) {
+			resolve({ exitCode: 1, stdout: "", stderr: "", timedOut: false, spawnError: e instanceof Error ? e.message : "No shell available" });
+			return;
+		}
+		const baseEnv = getShellEnv();
+		const child = spawn(shell, [...args, command], {
 			cwd: cwd || undefined,
-			timeout: timeoutMs,
-			maxBuffer: MAX_OUTPUT_BYTES,
-			signal,
+			detached: true,
+			env: { ...baseEnv, CI: baseEnv.CI ?? "1" },
+			stdio: ["ignore", "pipe", "pipe"],
 			windowsHide: true,
-			env: { ...process.env, CI: process.env.CI ?? "1" },
-		}, (error, stdout, stderr) => {
-			const out = typeof stdout === "string" ? stdout : String(stdout ?? "");
-			const err = typeof stderr === "string" ? stderr : String(stderr ?? "");
-			if (!error) {
-				resolve({ exitCode: 0, stdout: out, stderr: err, timedOut: false });
-				return;
-			}
-			const e = error as NodeJS.ErrnoException & { killed?: boolean; code?: number | string; signal?: NodeJS.Signals | null };
-			const timedOut = Boolean(e.killed && e.signal);
-			if (typeof e.code === "number") {
-				resolve({ exitCode: e.code, stdout: out, stderr: err, timedOut });
-				return;
-			}
-			resolve({
-				exitCode: 1,
-				stdout: out,
-				stderr: err,
-				timedOut,
-				spawnError: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : e.message,
-			});
 		});
+		if (child.pid) trackDetachedChildPid(child.pid);
+
+		const outChunks: Buffer[] = [];
+		const errChunks: Buffer[] = [];
+		let outBytes = 0;
+		let errBytes = 0;
+		const collect = (chunks: Buffer[], getBytes: () => number, setBytes: (n: number) => void) => (chunk: Buffer) => {
+			const used = getBytes();
+			if (used >= MAX_OUTPUT_BYTES) return;
+			const remain = MAX_OUTPUT_BYTES - used;
+			const slice = chunk.byteLength <= remain ? chunk : chunk.subarray(0, remain);
+			chunks.push(slice);
+			setBytes(used + slice.byteLength);
+		};
+		child.stdout?.on("data", collect(outChunks, () => outBytes, n => { outBytes = n; }));
+		child.stderr?.on("data", collect(errChunks, () => errBytes, n => { errBytes = n; }));
+
+		let timedOut = false;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			if (child.pid) killProcessTree(child.pid);
+		}, timeoutMs);
+		const onAbort = () => {
+			if (child.pid) killProcessTree(child.pid);
+		};
+		if (signal.aborted) onAbort();
+		else signal.addEventListener("abort", onAbort, { once: true });
+
+		const finish = (exitCode: number, spawnError?: string) => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", onAbort);
+			if (child.pid) untrackDetachedChildPid(child.pid);
+			const stdout = Buffer.concat(outChunks).toString("utf8");
+			const stderr = Buffer.concat(errChunks).toString("utf8");
+			resolve({
+				exitCode,
+				stdout,
+				stderr,
+				timedOut,
+				spawnError: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : spawnError,
+			});
+		};
+
+		waitForChildProcess(child)
+			.then(code => finish(code ?? (timedOut ? 1 : 0)))
+			.catch(err => finish(1, err instanceof Error ? err.message : "Command failed"));
 	});
 }
 

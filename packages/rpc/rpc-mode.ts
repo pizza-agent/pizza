@@ -941,6 +941,7 @@ export async function runRpcModeWithFacade(
 				{
 					cwd: facade.runtime.cwd,
 					onDispatch: async (req) => enqueueSessionWork(async () => {
+						if (shuttingDown) return { error: "shutting down" };
 						const result = await dispatchBackgroundPrompt(
 							req.sessionTarget,
 							req.prompt,

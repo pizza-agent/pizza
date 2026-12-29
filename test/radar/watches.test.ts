@@ -359,4 +359,47 @@ describe("Universal Event Watches", () => {
 		await engine.handle({ op: "updateWatch", ticket: test2.ticket, watchId: watch.id, revision: watch.revision });
 		expect(engine.snapshot().watchEvents[0].state).toBe("cancelled");
 	});
+
+	it("enforces command timeout, sets SQLite correlation_id, and handles dispatch failures safely", async () => {
+		const timedOut = await runWatchProbe(
+			{ kind: "command", command: "node -e \"setTimeout(() => {}, 10000)\"", condition: "exit_nonzero", timeoutSeconds: 1 },
+			{ signal: new AbortController().signal, offline: true, now: Date.now },
+		);
+		expect(timedOut.triggered).toBe(true);
+		expect(timedOut.summary).toContain("Timed out");
+
+		const probe: WatchProbeRunner = vi.fn(async (_source, ctx) => ({
+			at: ctx.now(),
+			triggered: true,
+			durationMs: 4,
+			summary: "Exit 1",
+			fingerprint: "fp-err",
+			exitCode: 1,
+		}));
+		const onDispatch = vi.fn(async () => { throw new Error("session locked"); });
+		const { log, clock, start } = fixture({ probe, onDispatch });
+		const engine = start();
+
+		const spec: WatchSpec = {
+			name: "Kernel check",
+			source: { kind: "command", command: "exit 1", condition: "exit_nonzero" },
+			intervalSeconds: 30,
+			waitMinutes: 0,
+			action: { kind: "agent", prompt: "Inspect", sessionTarget: { kind: "new", purpose: "Check" } },
+		};
+		const preview = await engine.handle({ op: "testWatch", spec });
+		if (!("probe" in preview)) throw new Error("Expected WatchPreview");
+		await engine.handle({ op: "createWatch", ticket: preview.ticket });
+		const created = engine.snapshot().watches[0];
+
+		clock.now += 30_000;
+		await engine.poll();
+		await new Promise(r => setTimeout(r, 10));
+
+		const incident = engine.snapshot().watchEvents[0];
+		expect(incident.dispatch?.error).toBe("session locked");
+		const events = log.read(0);
+		expect(events[0].correlation_id).toBe(created.id);
+		expect(events.some(e => e.correlation_id === incident.id)).toBe(true);
+	});
 });

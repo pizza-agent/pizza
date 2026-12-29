@@ -193,6 +193,35 @@ export class RadarEngine {
 		return [...this.items.values()].find(i => i.ruleId === id && active(i));
 	}
 
+	private recordWatchDispatchSafely(incidentId: string, record: { at: number; sessionId?: string; error?: string }) {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			if (!this.owner) return;
+			try {
+				this.refresh();
+				this.watches.recordDispatch(incidentId, record);
+				return;
+			} catch (e) {
+				if (attempt === 0 && e instanceof Error && /Event stream changed/.test(e.message)) continue;
+				return;
+			}
+		}
+	}
+
+	private recordRuleDispatchSafely(incidentId: string, record: { at: number; sessionId?: string; error?: string }) {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			if (!this.owner) return;
+			try {
+				this.refresh();
+				const latest = this.items.get(incidentId);
+				if (latest) this.commit({ items: [{ ...latest, dispatch: record }] });
+				return;
+			} catch (e) {
+				if (attempt === 0 && e instanceof Error && /Event stream changed/.test(e.message)) continue;
+				return;
+			}
+		}
+	}
+
 	private dispatchWatchIncident(rule: WatchRule, incident: WatchIncident) {
 		if (!this.onDispatch || rule.action.kind !== "agent") return;
 		if (incident.dispatch || this.dispatching.has(incident.id)) return;
@@ -206,13 +235,9 @@ export class RadarEngine {
 			prompt,
 			sessionTarget,
 		}).then(result => {
-			if (!this.owner) return;
-			this.refresh();
-			this.watches.recordDispatch(incident.id, { at: this.now(), ...result });
+			this.recordWatchDispatchSafely(incident.id, { at: this.now(), ...result });
 		}).catch(err => {
-			if (!this.owner) return;
-			this.refresh();
-			this.watches.recordDispatch(incident.id, {
+			this.recordWatchDispatchSafely(incident.id, {
 				at: this.now(),
 				error: err instanceof Error ? err.message : "Dispatch failed",
 			});
@@ -234,19 +259,12 @@ export class RadarEngine {
 			prompt,
 			sessionTarget,
 		}).then(result => {
-			if (!this.owner) return;
-			this.refresh();
-			const latest = this.items.get(incident.id);
-			if (latest) this.commit({ items: [{ ...latest, dispatch: { at: this.now(), ...result } }] });
+			this.recordRuleDispatchSafely(incident.id, { at: this.now(), ...result });
 		}).catch(err => {
-			if (!this.owner) return;
-			this.refresh();
-			const latest = this.items.get(incident.id);
-			if (latest) {
-				this.commit({
-					items: [{ ...latest, dispatch: { at: this.now(), error: err instanceof Error ? err.message : "Dispatch failed" } }],
-				});
-			}
+			this.recordRuleDispatchSafely(incident.id, {
+				at: this.now(),
+				error: err instanceof Error ? err.message : "Dispatch failed",
+			});
 		}).finally(() => {
 			this.dispatching.delete(incident.id);
 		});
