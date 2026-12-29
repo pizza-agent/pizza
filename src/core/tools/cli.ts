@@ -210,6 +210,7 @@ function describeCli(registry: CommandRegistry, shell: ShellOptions | undefined)
 		: " Shell commands are disabled in this session.";
 	const description =
 		`Execute a CLI command in the working directory. Internal underscore commands (single pure command, no shell operators; "<name> --help" for usage): ${list}.${shellPart}` +
+		(names.includes("_process") ? " Use _process start 'command' for services. Ordinary shells without an explicit timeout return a task ID after 30s and keep running. Use _process read or wait to check completion." : "") +
 		(hasCode ? " Use _code with a JS heredoc to combine await tools.name({...}) or await tools.cli({command: ...}) calls and return a JSON summary." : "") +
 		(hasVerbatimCommands
 			? " For _edit/_write values containing quotes, spaces, or newlines, use --edits JSON, --content, or <<EOF heredoc (bare tokens strip quotes)."
@@ -272,7 +273,9 @@ export function createCliToolDefinition(
 				case "shell":
 					return runShellCommand(resolved.raw, {
 						cwd,
-						operations: operations!,
+						operations: shell?.processes && timeout === undefined && ctx?.maxOutputBytes === undefined
+							? shell.processes.foreground(resolved.raw, "agent", 30000)
+							: operations!,
 						maxOutputBytes: ctx?.maxOutputBytes,
 						commandPrefix: shell?.commandPrefix,
 						spawnHook: shell?.spawnHook,

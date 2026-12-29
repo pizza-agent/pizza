@@ -797,6 +797,7 @@ export type TypedEvent =
 	| ModelChangedEvent
 	| ThinkingLevelChangedEvent
 	| (EventBase & { type: "RADAR_CHANGED"; payload: import("../radar/engine.js").RadarChange })
+	| (EventBase & { type: "PROCESS_CHANGED"; payload: import("../../../packages/protocol/process.js").ProcessChange })
 	| DreamRunEvent
 	| RuntimeErrorEvent
 	| BrowserTabOpenedEvent

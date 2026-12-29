@@ -14,6 +14,8 @@ import { createRadarTool } from "./radar.js";
 import { createCronToolDefinition, type CronToolOptions } from "./cron.js";
 import { createEditToolDefinition, type EditToolOptions } from "./edit.js";
 import { createHistoryTreeToolDefinition } from "./history-tree.js";
+import { createProcessTool } from "./process.js";
+import type { ProcessManager } from "../processes/manager.js";
 import { createReadToolDefinition, type ReadToolOptions } from "./read.js";
 import { createSessionSplitToolDefinition } from "./session-split.js";
 import { createSkillToolDefinition, type SkillToolOptions } from "./skill.js";
@@ -25,6 +27,7 @@ import { validateToolArguments } from "./argument-validation.js";
 export { BUILTIN_COMMANDS, type BuiltinCommand };
 
 export interface BuiltinCliCommandOptions {
+	processes?: ProcessManager;
 	read?: ReadToolOptions;
 	write?: WriteToolOptions;
 	edit?: EditToolOptions;
@@ -86,6 +89,14 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 		description: "Inspect GitHub Actions alerts or propose a watch for user confirmation",
 		usage: "_radar list | explain <id> | propose <owner/repo> <workflow.yml> [branch] [minutes]",
 		classify: () => ({ category: "shell_safe", description: "Inspect or draft Radar watch" }),
+	},
+	_process: {
+		description: "Start an interactive command or manage background tasks in this workspace",
+		usage: "_process start [--notify] 'command' | list | read | wait | send | stop",
+		classify: ({ args }) => ({
+			category: ["list", "read", "wait"].includes(args[0]) ? "shell_safe" : "shell_dangerous",
+			description: "Background task " + args.join(" ").slice(0, 180),
+		}),
 	},
 	_cron: {
 		description: "Manage scheduled prompts: list, show, create, update, pause, resume, delete, run",
@@ -166,6 +177,7 @@ export function createBuiltinCliCommands(cwd: string, options: BuiltinCliCommand
 			() => (options.skill?.getSkills().length ?? 0) > 0,
 		),
 		toCliCommand("_radar", options.radar ? createRadarTool(options.radar) : undefined, always),
+		toCliCommand("_process", options.processes ? createProcessTool(options.processes) : undefined, always),
 		toCliCommand("_cron", options.cron ? createCronToolDefinition(options.cron) : undefined, always),
 		toCliCommand("_tell", options.tell ? createTellToolDefinition(options.tell) : undefined, always),
 		toCliCommand(

@@ -51,7 +51,7 @@ async function reloadWhenIdle() {
 		for (const agent of status.agents) {
 			const id = `dev-reload-${currentRevision}-${agent.cwd}`;
 			const response = await request({ type: "rpc", workspace: agent.cwd, frame: { id, type: "get_state" } }, r => r.frame?.id === id);
-			if (!response.frame.success || response.frame.data?.isStreaming || response.frame.data?.isCompacting || response.frame.data?.pendingMessageCount) return;
+			if (!response.frame.success || response.frame.data?.isStreaming || response.frame.data?.isCompacting || response.frame.data?.pendingMessageCount || response.frame.data?.activeProcessCount) return;
 		}
 		if (currentRevision !== revision) return;
 		await request({ type: "shutdown" }, r => r.type === "shutdown_ok");

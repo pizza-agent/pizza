@@ -37,6 +37,7 @@ export interface ParsedBuiltinCommand {
 }
 
 export type ParsedBuiltinToolInput =
+	| { command: "process"; input: { args: string[] } }
 	| {
 			command: "read";
 			input: { path: string; offset?: number; limit?: number; anchors?: "line" | "none" };
@@ -207,6 +208,8 @@ export function parseBuiltinToolInput(
 		case "skill":
 			return { command: "skill", input: parseSkillInput(args) };
 		case "radar": return { command: "radar", input: { args } };
+		case "process":
+			return { command: "process", input: { args: heredoc === undefined ? args : [...args, heredoc] } };
 		case "cron":
 			return { command: "cron", input: parseCronInput(args, heredoc) };
 		case "tell":
@@ -1076,6 +1079,16 @@ export function getBuiltinCommandHelp(command: string): string | undefined {
 			].join("\n");
 		case "radar":
 			return "_radar list | explain <incidentId> | propose <owner/repo> <workflow.yml or ID> [branch] [minutes]. Draft only. Review in Radar.";
+		case "process":
+			return [
+				"_process start [--notify] 'shell command'   Start an interactive background task",
+				"_process list                             List tasks in this workspace",
+				"_process read <id>                        Read the latest output",
+				"_process wait <id>                        Wait up to 15 seconds and read",
+				"_process send <id> 'line'                 Send a line to an interactive task",
+				"_process stop <id>                        Stop the process tree",
+				"Use --notify only for a requested model follow-up in the originating chat. No automatic follow-up by default.",
+			].join("\n");
 		case "cron":
 			return [
 				"_cron - Manage scheduled/cron jobs",
@@ -1166,5 +1179,5 @@ export function getBuiltinCommandHelpForArgs(command: string, args: string[]): s
 	return getBuiltinCommandHelp(command);
 }
 
-export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_radar", "_cron", "_tell", "_worktree"] as const;
+export const BUILTIN_COMMANDS = ["_read", "_write", "_edit", "_session_split", "_history_tree", "_skill", "_radar", "_process", "_cron", "_tell", "_worktree"] as const;
 export type BuiltinCommand = (typeof BUILTIN_COMMANDS)[number];

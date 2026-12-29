@@ -116,6 +116,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "abort_retry"; success: true }
 
 	// Bash
+	| { id?: string; type: "response"; command: "process"; success: true; data: import("../protocol/process.js").ProcessReply }
 	| { id?: string; type: "response"; command: "bash"; success: true; data: BashResult }
 	| { id?: string; type: "response"; command: "transcribe_audio"; success: true; data: { text: string; provider: string } }
 	| { id?: string; type: "response"; command: "abort_bash"; success: true }

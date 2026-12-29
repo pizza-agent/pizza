@@ -13,6 +13,7 @@ import type { Model } from "@earendil-works/pi-ai/compat";
 import { fauxAssistantMessage, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { AuthStorage } from "../src/core/auth/auth-storage.js";
 import { ModelRegistry as RealModelRegistry } from "../src/core/models/model-registry.js";
+import { ProcessManager } from "../src/core/processes/manager.js";
 import { SessionManager } from "../src/core/projection/session-manager.js";
 import type { LLMClient, LLMResponse } from "../src/core/runtime/llm-types.js";
 import { EventSourcedRuntime } from "../src/core/runtime/runtime.js";
@@ -740,6 +741,41 @@ describe("runRpcModeWithFacade", () => {
 		expect(contextB.messages).toHaveLength(0);
 
 		facade.dispose();
+	});
+
+	it("scopes process commands to the workspace and restores the visible chat after a follow-up", async () => {
+		const facade = createFacade();
+		const sessions = facade.runtime.sessionManager!;
+		const original = facade.getProjection().getDescriptor();
+		const processes = new ProcessManager({
+			cwd: facade.runtime.cwd, shell: {}, currentSession: () => sessions.getActiveSessionId(), changed: vi.fn(),
+		});
+		facade.addDisposer(() => processes.dispose());
+		void runRpcModeWithFacade(facade, { processes });
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		rpcIo.lineHandler!(JSON.stringify({ type: "get_state", id: "state" }));
+		rpcIo.lineHandler!(JSON.stringify({ type: "process", id: "wrong", request: { op: "list" }, workspaceId: "another" }));
+		rpcIo.lineHandler!(JSON.stringify({ type: "process", id: "list", request: { op: "list" }, workspaceId: original.workspace_id }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({
+				id: "state", data: expect.objectContaining({ processWorkspaceId: original.workspace_id, activeProcessCount: 0 }),
+			}));
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "wrong", success: false, error: "Workspace mismatch" }));
+			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "list", success: true, data: { tasks: [] } }));
+		});
+
+		sessions.createThread("Other chat");
+		const visible = sessions.getActiveSessionId();
+		const prompt = vi.spyOn(facade, "prompt");
+		await processes.onCompletion!({
+			id: "test-task", state: "failed", exitCode: 7, origin: "user", command: "sensitive-command",
+			notify: true, foreground: false, interactive: true, startedAt: Date.now(), sessionId: original.session_id,
+		});
+		expect(prompt).toHaveBeenCalledTimes(1);
+		expect(prompt.mock.calls[0][0]).toContain("test-task failed (exit 7)");
+		expect(prompt.mock.calls[0][0]).not.toContain("sensitive-command");
+		expect(prompt.mock.calls[0][3]).toMatchObject({ threadId: original.thread_id, source: "agent" });
+		expect(sessions.getActiveSessionId()).toBe(visible);
 	});
 
 	it("keeps pinned scheduled tasks on the resolved continuation instead of the visible session", async () => {

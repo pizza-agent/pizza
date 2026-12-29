@@ -370,8 +370,9 @@ export type RpcCommand =
 	| { id?: string; type: "abort_retry" }
 
 	// Bash
-	| { id?: string; type: "bash"; command: string }
-	| { id?: string; type: "abort_bash" }
+	| { id?: string; type: "process"; workspaceId: string; request: import("./process.js").ProcessRequest }
+	| { id?: string; type: "bash"; command: string; runId?: string }
+	| { id?: string; type: "abort_bash"; runId?: string }
 
 	// Voice input (desktop dictation). base64 audio + container format
 	// ("webm", "mp4", "wav", …); the sidecar runs the configured voice
@@ -766,6 +767,8 @@ export interface RpcSessionState {
 	pendingMessageCount: number;
 	/** Local WebSocket PTY server port for the Terminal pane (0/undefined = unavailable). */
 	ptyPort?: number;
+	processWorkspaceId?: string;
+	activeProcessCount?: number;
 	/** When true, risky tool calls require explicit user approval before running. */
 	safeMode?: boolean;
 	/** Approval policy: "off" auto-runs everything, "auto" defers to per-category gates, "on" gates every risky call. */
@@ -863,6 +866,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "abort_retry"; success: true }
 
 	// Bash
+	| { id?: string; type: "response"; command: "process"; success: true; data: import("./process.js").ProcessReply }
 	| { id?: string; type: "response"; command: "bash"; success: true; data: unknown }
 	| { id?: string; type: "response"; command: "transcribe_audio"; success: true; data: { text: string; provider: string } }
 	| { id?: string; type: "response"; command: "abort_bash"; success: true }
@@ -1119,3 +1123,4 @@ export const COMPACTION_UI_TIMEOUT_MS = COMPACTION_TIMEOUT_MS + 40_000;
 
 export type * from "./radar.js";
 export { radarFieldError, RADAR_WAIT_PRESETS } from "./radar.js";
+export * from "./process.js";

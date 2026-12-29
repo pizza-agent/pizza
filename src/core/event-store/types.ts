@@ -119,6 +119,7 @@ export type EventType =
 	| "MODEL_CHANGED"
 	| "THINKING_LEVEL_CHANGED"
 	| "RADAR_CHANGED"
+	| "PROCESS_CHANGED"
 	| "DREAM_RUN"
 	| "RUNTIME_ERROR"
 	// Goal Lifecycle

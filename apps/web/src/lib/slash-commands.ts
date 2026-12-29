@@ -52,6 +52,18 @@ export function parseSlashInput(text: string): { name: string; args: string } | 
 	return { name, args: spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim() };
 }
 
+/** Commands handled by the desktop can run before a model is configured. */
+export function parseLocalCommand(message: string) {
+	if (message.startsWith("!")) {
+		const command = message.slice(message.startsWith("!!") ? 2 : 1).trim();
+		if (command) return { kind: "shell", command } as const;
+	}
+	const slash = parseSlashInput(message);
+	const builtin = slash && DESKTOP_BUILTIN_COMMANDS.find((d) => d.name === slash.name);
+	if (builtin) return { kind: "builtin", name: builtin.name, args: slash.args } as const;
+	return null;
+}
+
 /** True when the composer input is still in "typing the command name" state:
  *  starts with "/" and the cursor has not moved past the first whitespace. */
 export function slashQueryAt(value: string, cursorPos: number): string | null {

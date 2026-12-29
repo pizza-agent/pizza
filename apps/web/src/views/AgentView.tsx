@@ -12,7 +12,7 @@ import {
 	type FileChange,
 } from "@/lib/file-changes";
 import type { RpcSessionState, TypedEvent } from "@/lib/types";
-import type { MainGreetResult } from "@tomsun28/pizza-protocol";
+import { parseProcessFollowUp, type MainGreetResult } from "@tomsun28/pizza-protocol";
 import { Conversation, type TimelineItem } from "@/components/Conversation";
 import { Tooltip } from "@/components/Tooltip";
 import { ChatSearch } from "@/components/ChatSearch";
@@ -233,6 +233,26 @@ function agentMessageFields(text: string): Pick<TimelineItem, "agentMessage"> {
 	return { agentMessage: parsed };
 }
 
+/** Render automated follow-ups as status notices in both live and restored chats. */
+function userTimelineItem(
+	id: string, message: unknown, text: string, timestamp: number | undefined,
+	t: (key: string, options?: Record<string, unknown>) => string,
+): TimelineItem {
+	const images = messageImages(message);
+	const files = messageFiles(message);
+	const content = (message as { content?: unknown } | null)?.content;
+	const task = typeof content === "string" && !images.length && !files.length ? parseProcessFollowUp(content) : undefined;
+	if (task) {
+		const title = task.state === "succeeded" ? t("processes.completedNotice")
+			: task.exitCode === undefined ? t("processes.failedNotice") : t("processes.exitNotice", { code: task.exitCode });
+		return { id, role: "system", title, text: "", status: "", timestamp };
+	}
+	return {
+		id, role: "user", title: t("common.you"), text, status: "", timestamp,
+		images: images.length ? images : undefined, files: files.length ? files : undefined, ...agentMessageFields(text),
+	};
+}
+
 /** Messages per history page. Large enough that scrolling up feels continuous,
  *  small enough that opening a long session transfers KBs instead of MBs. */
 const HISTORY_PAGE_SIZE = 150;
@@ -257,9 +277,7 @@ function buildTimelineFromMessages(
 		if (role === "user") {
 			const text = messageText(msg);
 			if (isMainGreetingText(text)) continue;
-			const images = messageImages(msg);
-			const files = messageFiles(msg);
-			history.push({ id: `hist-${abs}`, role: "user", title: t("common.you"), text, status: "", images: images.length > 0 ? images : undefined, files: files.length > 0 ? files : undefined, timestamp: ts, ...agentMessageFields(text) });
+			history.push(userTimelineItem(`hist-${abs}`, msg, text, ts, t));
 		} else if (role === "assistant") {
 			const text = messageText(msg);
 			const thinking = messageThinking(msg);
@@ -952,8 +970,6 @@ export default function AgentView({
 			case "USER_MESSAGE": {
 				const text = messageText(event.payload);
 				if (isMainGreetingText(text)) break;
-				const images = messageImages(event.payload);
-				const files = messageFiles(event.payload);
 				// When a queued follow-up is drained, the reactor emits a real
 				// USER_MESSAGE whose caused_by points at the USER_FOLLOWUP_QUEUED
 				// event sitting in the pending strip. Remove it from the strip —
@@ -963,10 +979,8 @@ export default function AgentView({
 				if (causedBy) {
 					updateQueued((prev) => prev.filter((q) => q.id !== causedBy));
 				}
-				updateItems((prev) => [
-					...prev,
-					{ id: event.event_id, role: "user", title: tRef.current("common.you"), text, status: "", images: images.length > 0 ? images : undefined, files: files.length > 0 ? files : undefined, timestamp: ts, ...agentMessageFields(text) },
-				]);
+				const item = userTimelineItem(event.event_id, event.payload, text, ts, tRef.current);
+				updateItems((prev) => [...prev, item]);
 				break;
 			}
 			case "USER_FOLLOWUP_QUEUED": {
@@ -1714,7 +1728,7 @@ export default function AgentView({
 		window.addEventListener("focus", tryGreet);
 		return () => window.removeEventListener("focus", tryGreet);
 	}, [canGreet, tryGreet]);
-	const greetingInFlight = greetingStarted && items.length === 0 && !error;
+	const greetingInFlight = isMainAgent && greetingStarted && items.length === 0 && !error;
 
 	return (
 		<div

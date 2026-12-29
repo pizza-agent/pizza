@@ -841,7 +841,7 @@ export async function main(args: string[], options?: MainOptions) {
 		// Desktop-GUI rpc keeps the default: its approve dialog resolves over rpc.
 		const headless = isTruthyEnvFlag(process.env.PIZZA_HEADLESS);
 		const { createSessionFacade } = await loadSessionFacadeFactory();
-		const created = await createSessionFacade(buildFacadeOptions(headless ? { approvalUi: false } : undefined));
+		const created = await createSessionFacade({ ...buildFacadeOptions(headless ? { approvalUi: false } : undefined), enableProcesses: !headless });
 		await applyCliThinkingClampToFacade(created, parsed.thinking !== undefined || cliThinkingFromModel);
 		time("createSessionFacade");
 
@@ -865,7 +865,7 @@ export async function main(args: string[], options?: MainOptions) {
 
 		printTimings();
 		const { runRpcModeWithFacade } = await loadRpcMode();
-		await runRpcModeWithFacade(created.facade, { setRadarEngine: created.setRadarEngine, setSchedulerEngine: created.setSchedulerEngine, setLlmClient: created.setLlmClient });
+		await runRpcModeWithFacade(created.facade, { processes: created.processes, setRadarEngine: created.setRadarEngine, setSchedulerEngine: created.setSchedulerEngine, setLlmClient: created.setLlmClient });
 		return;
 	}
 

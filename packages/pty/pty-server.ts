@@ -30,7 +30,8 @@ import { resolvePtyShell } from "./pty-shell.js";
  * Backend-agnostic PTY process handle. Both node-pty (dev/Node) and the
  * minimal fallback (Bun-compiled binary) conform to this shape.
  */
-interface PtyProc {
+export interface PtyProc {
+	pid: number;
 	onData(cb: (data: string) => void): void;
 	onExit(cb: (exitCode: number) => void): void;
 	write(data: string): void;
@@ -48,7 +49,7 @@ interface PtySession {
  * standalone binary, which strips node_modules — falls back to the minimal
  * loader that requires node-pty's prebuilt `pty.node` by absolute path.
  */
-async function spawnPty(
+export async function spawnPty(
 	file: string,
 	args: string[],
 	opts: { cwd: string; cols: number; rows: number; env: Record<string, string> },
@@ -63,8 +64,9 @@ async function spawnPty(
 			env: opts.env,
 		});
 		return {
+			pid: proc.pid,
 			onData: (cb) => proc.onData(cb),
-			onExit: (cb) => proc.onExit((e) => cb(e.exitCode)),
+			onExit: (cb) => proc.onExit((e) => cb(e.signal ? 128 + e.signal : e.exitCode)),
 			write: (d) => proc.write(d),
 			resize: (c, r) => proc.resize(c, r),
 			kill: () => proc.kill(),
@@ -79,6 +81,7 @@ async function spawnPty(
 			nativeDir,
 		});
 		return {
+			pid: proc.pid,
 			onData: (cb) => proc.onData(cb),
 			onExit: (cb) => proc.onExit(cb),
 			write: (d) => proc.write(d),
