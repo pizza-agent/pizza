@@ -50,16 +50,20 @@ network belong in `test:online`.
 macOS TCC (Accessibility/Screen Recording) grants anchor to the **code
 signing identity**. Adhoc-signed builds never match the user's grant, so
 `_desktop` (computer use) is dead and every rebuild invalidates grants.
-Everything must ship signed with the stable self-signed cert
-**"Pizza Local Signing"** (identity `ai.pizza.gui`):
+Release builds use Developer ID Application (team `7A9LHDMTV5`, bundle
+`ai.pizza.gui`). Switching from the local identity may require fresh grants.
 
 ```bash
-npm run build:desktop        # CI release path. Signs dist/ binaries in-build
-                             # (scripts/sign-dist-macos.sh) and tauri signs the
-                             # bundle via signingIdentity in tauri.updater.conf.json
-npm run build:desktop-local  # local builds: same chain + re-signs the final
-                             # bundle afterwards (scripts/sign-desktop-local.sh)
+# Release build with the Tauri updater key configured
+PIZZA_DEVELOPER_ID=1 npm run build:desktop -- --config tauri.updater.conf.json
+# Local self-signed build using Pizza Local Signing
+npm run build:desktop-local
 ```
+
+The release workflow signs staged resources, lets Tauri sign the app and DMG,
+then submits the DMG for notarization. Staple both tickets before repacking
+and signing the updater archive. Verify with
+`bash scripts/sign-developer-id.sh verify /absolute/path/to/Pizza.app`.
 
 Rules:
 
@@ -87,9 +91,10 @@ Release flow:
 1. Bump version, commit, push to main.
 2. Create/publish a GitHub release → `release.yaml` publishes to npm,
    `desktop-release.yaml` builds mac/win/linux desktop artifacts.
-3. Desktop CI needs secrets: `TAURI_SIGNING_PRIVATE_KEY(+PASSWORD)` (updater
-   signatures) and `MACOS_SIGN_CERT_BASE64` / `MACOS_SIGN_CERT_PASSWORD`
-   (the self-signed identity p12; CI fails loudly if missing).
+3. Desktop CI needs `TAURI_SIGNING_PRIVATE_KEY` and its password for updates,
+   `MACOS_DEVELOPER_ID_BASE64` (encrypted P12) and `MACOS_DEVELOPER_ID_PASSWORD`
+   for signing, plus `APPLE_API_KEY` (key ID), `APPLE_API_ISSUER` (issuer ID)
+   and `APPLE_API_KEY_CONTENT` (raw team P8) for notarization.
 
 ## Conventions
 

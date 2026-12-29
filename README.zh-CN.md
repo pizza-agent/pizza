@@ -76,11 +76,7 @@ Pizza 是一个事件驱动的 agent，没有 `while true`。你的每一次对�
 
 从 [GitHub Releases](https://github.com/pizza-agent/pizza/releases) 下载对应平台的安装包（macOS / Linux / Windows），安装后打开即可使用。
 
-**对 macOS 用户**：由于应用未经签名，打开时可能会提示"Pizza.app 已损坏，无法打开。"请在终端执行以下命令即可解决：
-
-```bash
-xattr -cr /Applications/Pizza.app
-```
+在 macOS 上，将 Pizza 拖入「应用程序」文件夹，再从该文件夹打开。
 
 ### 后台任务
 

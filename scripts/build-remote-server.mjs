@@ -246,6 +246,10 @@ async function main() {
 		const nodeModules = join(pkgRoot, "node_modules");
 		pruneNodeModules(nodeModules);
 		addLinuxPtyBuilds(nodeModules);
+		// Apple also inspects native files inside the tgz. Sign before hashing it.
+		if (process.platform === "darwin" && process.env.PIZZA_DEVELOPER_ID === "1") {
+			execFileSync("bash", [join(root, "scripts/sign-developer-id.sh"), "remote", pkgRoot], { stdio: "inherit" });
+		}
 		log(`node_modules: ${(dirSize(nodeModules) / 1024 / 1024).toFixed(1)} MB`);
 
 		mkdirSync(outputDir, { recursive: true });

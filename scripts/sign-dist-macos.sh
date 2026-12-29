@@ -23,6 +23,10 @@ if [ "$(uname)" != "Darwin" ]; then
 	exit 0
 fi
 
+if [[ "${PIZZA_DEVELOPER_ID:-}" == 1 ]]; then
+	exec bash scripts/sign-developer-id.sh stage
+fi
+
 if ! security find-certificate -c "$CERT_NAME" >/dev/null 2>&1; then
 	echo "sign-dist-macos: cert '$CERT_NAME' not in keychain, skipping."
 	exit 0

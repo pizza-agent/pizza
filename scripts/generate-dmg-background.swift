@@ -73,12 +73,8 @@ line(383, 202, 396, 215, tint: orange, thickness: 3)
 line(383, 228, 396, 215, tint: orange, thickness: 3)
 
 text("02", x: 40, y: 389, size: 12, weight: .bold, tint: orange, mono: true)
-text("First install? Run this in Terminal after copying Pizza:", x: 69, y: 386, size: 16, weight: .medium)
-text("若是首次安装，拖入 Pizza 后，请在「终端」手动执行：", x: 69, y: 414, size: 13, tint: muted)
-
-color(0xF3EBDF).setFill()
-NSBezierPath(roundedRect: rect(40, 450, 640, 46), xRadius: 10, yRadius: 10).fill()
-text("xattr -cr /Applications/Pizza.app", x: 59, y: 462, size: 18, weight: .medium, mono: true)
+text("Open Pizza from Applications", x: 69, y: 386, size: 20, weight: .medium)
+text("从「应用程序」文件夹打开 Pizza。", x: 69, y: 418, size: 14, tint: muted)
 
 NSGraphicsContext.restoreGraphicsState()
 try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)

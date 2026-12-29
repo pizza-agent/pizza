@@ -2,7 +2,7 @@
 	"bundle": {
 		"createUpdaterArtifacts": true,
 		"macOS": {
-			"signingIdentity": "Pizza Local Signing"
+			"signingIdentity": "Developer ID Application: Xiao Yao Yao (7A9LHDMTV5)"
 		}
 	}
 }

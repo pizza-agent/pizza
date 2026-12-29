@@ -121,33 +121,34 @@ jobs:
         run: bash scripts/build-desktop-ffi.sh
         shell: bash
 
-      # Import the self-signed "Pizza Local Signing" certificate so tauri can
-      # sign the bundle with a stable identity (signingIdentity is set in
-      # tauri.updater.conf.json). TCC accessibility/screen-recording grants
-      # anchor to this cert, so users grant once and keep it across updates.
-      # This is NOT Developer ID: Gatekeeper still warns on other machines.
-      - name: Import macOS signing certificate
+      - name: Import Developer ID into a temporary keychain
         if: runner.os == 'macOS'
         env:
-          MACOS_SIGN_CERT_BASE64: ${{ secrets.MACOS_SIGN_CERT_BASE64 }}
-          MACOS_SIGN_CERT_PASSWORD: ${{ secrets.MACOS_SIGN_CERT_PASSWORD }}
-        run: |
-          if [ -z "$MACOS_SIGN_CERT_BASE64" ]; then
-            echo "::error::Missing MACOS_SIGN_CERT_BASE64 secret"
-            exit 1
-          fi
-          CERT_PATH="$RUNNER_TEMP/pizza-signing.p12"
-          echo "$MACOS_SIGN_CERT_BASE64" | base64 --decode > "$CERT_PATH"
-          KEYCHAIN=build.keychain-db
-          security create-keychain -p ci "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p ci "$KEYCHAIN"
-          security import "$CERT_PATH" -k "$KEYCHAIN" -P "$MACOS_SIGN_CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
-          rm -f "$CERT_PATH"
-          security find-certificate -c "Pizza Local Signing" "$KEYCHAIN"
+          CERT_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
         shell: bash
+        run: |
+          set -euo pipefail
+          : "${CERT_BASE64:?Missing MACOS_DEVELOPER_ID_BASE64}" "${CERT_PASSWORD:?Missing MACOS_DEVELOPER_ID_PASSWORD}"
+          umask 077
+          KEYCHAIN="$RUNNER_TEMP/pizza.keychain-db"
+          PASSWORD=$(openssl rand -hex 32)
+          CERT="$RUNNER_TEMP/pizza.p12"
+          trap 'rm -f "$CERT"' EXIT
+          printf '%s' "$CERT_BASE64" | base64 --decode > "$CERT"
+          security create-keychain -p "$PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
+          if ! security find-identity -vp codesigning | grep -Fq '(7A9LHDMTV5)'; then
+            G2="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+            curl --fail --location --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$G2"
+            echo "f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  $G2" | shasum -a 256 -c -
+            security import "$G2" -k "$KEYCHAIN"
+          fi
+          security find-identity -vp codesigning | grep -F 'Developer ID Application: Xiao Yao Yao (7A9LHDMTV5)'
 
       # The cargo cache restores target/ wholesale, including PREVIOUS release
       # bundle outputs (e.g. Pizza_0.6.0_macos_arm64.app.tar.gz). Leftover
@@ -167,7 +168,7 @@ jobs:
           elif [ "$LABEL" = "macos-arm64" ]; then
             # Apple Silicon starts at macOS 11. Older tags use Tauri's 10.13
             # default, which cannot compile Whisper's std::filesystem calls.
-            npm run build:desktop -- --config tauri.updater.conf.json \
+            PIZZA_DEVELOPER_ID=1 npm run build:desktop -- --config tauri.updater.conf.json \
               --config '{"bundle":{"macOS":{"minimumSystemVersion":"11.0"}}}'
           else
             npm run build:desktop -- --config tauri.updater.conf.json
@@ -181,16 +182,29 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
 
-      - name: Verify macOS executable signatures and startup
-        if: runner.os == 'macOS'
+      - name: Remove temporary signing keychain
+        if: always() && runner.os == 'macOS'
         run: |
-          node scripts/prepare-macos-binary.mjs --verify apps/desktop/target/release/bundle/macos/Pizza.app/Contents/Resources/pizza
-          # Check the actual updater archive as well as the unpacked app.
-          CHECK_DIR=$(mktemp -d)
-          trap 'rm -rf "$CHECK_DIR"' EXIT
-          tar -xzf apps/desktop/target/release/bundle/macos/Pizza.app.tar.gz -C "$CHECK_DIR"
-          node scripts/prepare-macos-binary.mjs --verify "$CHECK_DIR/Pizza.app/Contents/Resources/pizza"
+          if [ -f "$RUNNER_TEMP/pizza.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/pizza.keychain-db"
+          fi
+
+      - name: Notarize and staple macOS release
+        if: runner.os == 'macOS'
         shell: bash
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/pizza-notary.p8"
+          trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+          printf '%s' "${API_KEY_CONTENT:?Missing APPLE_API_KEY_CONTENT}" > "$APPLE_API_KEY_PATH"
+          unset API_KEY_CONTENT
+          BUNDLE=apps/desktop/target/release/bundle
+          bash scripts/notarize-macos.sh "$BUNDLE/macos/Pizza.app" "$BUNDLE"/dmg/*.dmg
 
       # tauri-bundler builds the updater .app.tar.gz with the Rust `tar` crate,
       # which drops Contents/_CodeSignature — the extracted app then fails
@@ -223,7 +237,8 @@ jobs:
           trap 'rm -rf "$CHECK_DIR"' EXIT
           tar -xzf "$TGZ" -C "$CHECK_DIR"
           ls "$CHECK_DIR/Pizza.app/Contents/_CodeSignature/CodeResources"
-          codesign --verify --strict "$CHECK_DIR/Pizza.app"
+          bash scripts/sign-developer-id.sh verify "$CHECK_DIR/Pizza.app"
+          xcrun stapler validate "$CHECK_DIR/Pizza.app"
           echo "updater archive repacked with intact signature"
         shell: bash
 

@@ -75,11 +75,7 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 
 Download the installer for your platform (macOS / Linux / Windows) from [GitHub Releases](https://github.com/pizza-agent/pizza/releases), install and launch.
 
-**For macOS users**: Since the app is unsigned, you may see "Pizza.app is damaged and can't be opened". Run the following command in Terminal to fix this:
-
-```bash
-xattr -cr /Applications/Pizza.app
-```
+On macOS, drag Pizza into Applications and open it from there.
 
 ### Background tasks
 
