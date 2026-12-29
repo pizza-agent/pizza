@@ -1,12 +1,19 @@
 import { radarFieldError } from "../../../packages/protocol/radar.js";
 import type { RadarIncident, RadarRule, RadarRun, RadarSpec } from "../../../packages/protocol/radar.js";
+import { normalizeAction } from "./probes.js";
 
 export function validateSpec(spec: RadarSpec): RadarSpec {
-	const { repo, workflow, branch, waitMinutes } = spec;
-	if (Object.keys(spec).some(k => !["repo", "workflow", "branch", "waitMinutes"].includes(k)) || radarFieldError(spec)) {
+	const { repo, workflow, branch, waitMinutes, action } = spec;
+	if (Object.keys(spec).some(k => !["repo", "workflow", "branch", "waitMinutes", "action"].includes(k)) || radarFieldError(spec)) {
 		throw new Error("Expected owner/repo, workflow filename or ID, branch and 1–720 minutes");
 	}
-	return { repo: repo.toLowerCase(), workflow, branch, waitMinutes };
+	return {
+		repo: repo.toLowerCase(),
+		workflow,
+		branch,
+		waitMinutes,
+		...(action && action.kind === "agent" ? { action: normalizeAction(action) } : {}),
+	};
 }
 
 export const DAY = 86_400_000;

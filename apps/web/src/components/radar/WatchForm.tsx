@@ -7,6 +7,7 @@ import { openExternal } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import { SourceLine } from "./shared";
 import { Button } from "../ui";
+import { ActionPicker } from "./ActionPicker";
 
 const controls = "h-8 w-full min-w-0 rounded-lg border border-border bg-bg px-3 text-[13px] text-fg placeholder:text-fg/55 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/15 aria-invalid:border-danger";
 const label = "mb-1.5 flex items-center gap-1.5 text-xs font-medium";
@@ -39,19 +40,21 @@ function Sample({ preview }: { preview: RadarPreview }) {
 	</section>;
 }
 
-export default function WatchForm({ spec, editing, suggestions, rules, preview, busy, locked, onEdit, onPreview, onEnable }: {
+export default function WatchForm({ spec, editing, suggestions, rules, preview, sessionId, busy, locked, onEdit, onPreview, onEnable }: {
 	spec: RadarSpec;
 	editing?: RadarRule;
 	suggestions?: RadarSuggestions;
 	rules: RadarRule[];
 	preview?: RadarPreview;
+	sessionId?: string;
 	busy: boolean;
 	locked: boolean;
 	onEdit: (next: RadarSpec) => void;
 	onPreview: (spec: RadarSpec) => void;
 	onEnable: (ticket: string) => void;
 }) {
-	const { t } = useTranslation(undefined, { keyPrefix: "radar" });
+	const { t, i18n } = useTranslation(undefined, { keyPrefix: "radar" });
+	const zh = i18n.language.startsWith("zh");
 	const id = useId();
 	const [manual, setManual] = useState(false);
 	const [custom, setCustom] = useState(!presets.includes(spec.waitMinutes));
@@ -69,8 +72,8 @@ export default function WatchForm({ spec, editing, suggestions, rules, preview, 
 	const expired = preview && preview.expires <= Date.now();
 	const choice = preview?.options?.find(option => option.waitMinutes === spec.waitMinutes)
 		?? (preview?.spec.waitMinutes === spec.waitMinutes ? preview : undefined);
-	const ready = preview && choice && !expired;
-	const unchanged = editing?.waitMinutes === spec.waitMinutes;
+	const ready = preview && choice && !expired && JSON.stringify(preview.spec.action ?? { kind: "notify" }) === JSON.stringify(spec.action ?? { kind: "notify" });
+	const unchanged = editing?.waitMinutes === spec.waitMinutes && JSON.stringify(editing?.action ?? { kind: "notify" }) === JSON.stringify(spec.action ?? { kind: "notify" });
 	function edit(patch: Partial<RadarSpec>) {
 		onEdit({ ...spec, ...patch });
 	}
@@ -138,6 +141,16 @@ export default function WatchForm({ spec, editing, suggestions, rules, preview, 
 						className={cn(controls, "max-w-24")} value={spec.waitMinutes || ""} aria-invalid={submitted && invalid === "waitMinutes"}
 						onChange={e => edit({ waitMinutes: Number(e.target.value) })} />{t("unit")}
 				</div>}
+			</div>
+			<div className="sm:col-span-2">
+				<ActionPicker
+					action={spec.action ?? { kind: "notify" }}
+					sessionId={sessionId}
+					defaultPrompt={zh ? "分析该 CI 持续失败的根因，并给出最小修复建议。" : "Analyze this persistent CI failure and suggest a minimal fix."}
+					disabled={busy}
+					submitted={submitted}
+					onChange={action => edit({ action })}
+				/>
 			</div>
 		</fieldset>
 		{invalid && submitted && <p role="alert" className="text-xs text-danger">{t("invalid_" + invalid)}</p>}

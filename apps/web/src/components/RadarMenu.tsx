@@ -1,9 +1,16 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, GitPullRequest, History, Plus, Workflow, X } from "lucide-react";
-import type { RadarIncident, RadarPull, RadarPreview, RadarRequest, RadarResponse, RadarRule, RadarSnapshot, RadarSpec, RadarSuggestions } from "@tomsun28/pizza-protocol";
+import {
+	AlertTriangle, ArrowLeft, CheckCheck, CheckCircle2, FileText, GitPullRequest,
+	Globe, History, Plus, Radio, RefreshCw, Search, Terminal, Workflow, X,
+} from "lucide-react";
+import type {
+	RadarIncident, RadarPull, RadarPreview, RadarRequest, RadarResponse,
+	RadarRule, RadarSnapshot, RadarSpec, RadarSuggestions,
+	WatchPreview, WatchRule, WatchSpec,
+} from "@tomsun28/pizza-protocol";
 import { OpenWorkspaceContext } from "@/lib/open-workspace-context";
-import { suggestedSpec } from "@/lib/radar";
+import { defaultWatchSpec, searchWatchHistory, suggestedSpec } from "@/lib/radar";
 import { isTracking, pullDraft, pullLink, visiblePulls, type RadarFeed } from "@/lib/radar-pulls";
 import { repairPlan } from "@/lib/radar-repair";
 import { saveDraft } from "@/lib/composer-drafts";
@@ -13,20 +20,37 @@ import { Z } from "@/lib/z-index";
 import { cn } from "@/lib/utils";
 import { Button, MiniSwitch } from "./ui";
 import { ErrorText } from "./radar/shared";
+import { WatchIncidentRow, WatchRow } from "./radar/WatchRecords";
 
 const PullList = lazy(() => import("./radar/PullList"));
 const Records = lazy(() => import("./radar/Records"));
 const WatchForm = lazy(() => import("./radar/WatchForm"));
+const GenericWatchForm = lazy(() => import("./radar/GenericWatchForm"));
 
-type Page = "overview" | "track" | "history";
+type Page = "overview" | "pick" | "watch" | "github_pr" | "github_actions" | "history";
 type Action = Exclude<RadarRequest, { op: "suggest" | "list" }>;
-type Notice = { key: "enabled" | "updated" | "checkedNow" } | { key: "mutedHint"; id: string } | { key: "stopped"; url: string };
+type Notice =
+	| { key: "enabled" | "updated" | "checkedNow" | "resolvedNotice" }
+	| { key: "mutedHint"; id: string; generic?: boolean }
+	| { key: "stopped"; url: string };
+
+function normalizeSnapshot(raw: RadarSnapshot): RadarSnapshot {
+	return {
+		...raw,
+		watches: Array.isArray(raw.watches) ? raw.watches : [],
+		watchEvents: Array.isArray(raw.watchEvents) ? raw.watchEvents : [],
+		watchHealth: raw.watchHealth ?? {},
+		pulls: Array.isArray(raw.pulls) ? raw.pulls : [],
+		pullHealth: raw.pullHealth ?? {},
+		autoTrack: raw.autoTrack ?? false,
+	};
+}
 
 function DraftPreview({ text, close }: { text: string; close: () => void }) {
 	const { t } = useTranslation();
 	const [copied, setCopied] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
-	return <div className="mt-2 space-y-2 rounded-lg bg-surface-2 p-2 text-xs">
+	return <div className="mx-1 mt-1 space-y-2 rounded-lg bg-surface-2 p-2 text-xs">
 		<div className="flex items-center gap-3">
 			<span className="flex-1">{t("radar.keptDraft")}</span>
 			<Button size="sm" variant="outline" onClick={async () => {
@@ -44,33 +68,80 @@ function DraftPreview({ text, close }: { text: string; close: () => void }) {
 	</div>;
 }
 
-function TrackForm({ disabled, busy, onTrack }: {
+function PullTrackForm({ disabled, busy, autoTrack, onTrack, onAutoTrack }: {
 	disabled: boolean;
 	busy: boolean;
+	autoTrack: boolean;
 	onTrack: (url: string) => void;
+	onAutoTrack: (enabled: boolean) => void;
 }) {
 	const { t } = useTranslation(undefined, { keyPrefix: "radar" });
 	const [url, setUrl] = useState("");
-	return <form className="space-y-2 p-2" onSubmit={e => {
-		e.preventDefault();
-		if (!disabled && url.trim()) onTrack(url.trim());
-	}}>
-		<input autoFocus type="url" required spellCheck={false} value={url} disabled={busy}
-			className="h-9 w-full min-w-0 rounded-lg border border-border bg-bg px-2.5 text-xs outline-none focus:border-accent"
-			aria-label={t("prLink")} placeholder={t("prLink")} onChange={e => setUrl(e.target.value)} />
-		<div className="flex flex-wrap items-center gap-2">
-			<p className="min-w-36 flex-1 text-[11px] leading-relaxed text-muted">{t("pullHint")}</p>
-			<Button type="submit" size="sm" tone="accent" loading={busy} disabled={disabled || !url.trim()}>{t("track")}</Button>
+	return <div className="space-y-3 p-2">
+		<form className="space-y-2" onSubmit={e => {
+			e.preventDefault();
+			if (!disabled && url.trim()) onTrack(url.trim());
+		}}>
+			<input autoFocus type="url" required spellCheck={false} value={url} disabled={busy}
+				className="h-9 w-full min-w-0 rounded-lg border border-border bg-bg px-2.5 text-xs outline-none focus:border-accent"
+				aria-label={t("prLink")} placeholder={t("prLink")} onChange={e => setUrl(e.target.value)} />
+			<div className="flex flex-wrap items-center gap-2">
+				<p className="min-w-36 flex-1 text-[11px] leading-relaxed text-muted">{t("pullHint")}</p>
+				<Button type="submit" size="sm" tone="accent" loading={busy} disabled={disabled || !url.trim()}>{t("track")}</Button>
+			</div>
+		</form>
+		<div className="flex items-center gap-3 rounded-lg border border-border/70 bg-surface-2/60 px-2.5 py-2">
+			<div className="min-w-0 flex-1">
+				<span className="font-medium">{t("automatic")}</span>
+				<p className="mt-0.5 text-[10px] leading-4 text-muted">{t(autoTrack ? "automaticOn" : "automaticOff")}</p>
+			</div>
+			<MiniSwitch tone="accent" checked={autoTrack} disabled={busy}
+				aria-label={t("automatic")} onChange={onAutoTrack} />
 		</div>
-	</form>;
+	</div>;
 }
 
-export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, open, onOpenChange: setOpen }: {
+function SourcePicker({ autoTrack, offline, onPick }: {
+	autoTrack: boolean;
+	offline: boolean;
+	onPick: (kind: "command" | "http" | "github_pr" | "github_actions") => void;
+}) {
+	const { t } = useTranslation(undefined, { keyPrefix: "radar" });
+	const sources = [
+		{ kind: "command" as const, icon: Terminal, badge: t("sourceTagLocal"), disabled: false },
+		{ kind: "http" as const, icon: Globe, badge: t("sourceTagNetwork"), disabled: offline },
+		{ kind: "github_pr" as const, icon: GitPullRequest, badge: autoTrack ? t("autoOnTag") : undefined, disabled: false },
+		{ kind: "github_actions" as const, icon: Workflow, badge: "GitHub", disabled: offline },
+	];
+	return <div className="space-y-2 p-2">
+		<p className="px-0.5 text-[11px] leading-relaxed text-muted">{t("pickSourceHint")}</p>
+		<div className="grid grid-cols-1 gap-1.5">
+			{sources.map(({ kind, icon: Icon, badge, disabled }) => (
+				<button key={kind} type="button" disabled={disabled} onClick={() => onPick(kind)}
+					className="flex w-full items-start gap-2.5 rounded-lg border border-border/70 bg-bg/50 px-2.5 py-2 text-left transition-colors hover:border-accent/60 hover:bg-surface-2 disabled:opacity-45">
+					<span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-accent">
+						<Icon size={15} />
+					</span>
+					<span className="min-w-0 flex-1">
+						<span className="flex items-center gap-1.5">
+							<span className="font-medium text-fg">{t("source_" + kind)}</span>
+							{badge && <span className="rounded-full bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted">{badge}</span>}
+						</span>
+						<span className="mt-0.5 block text-[11px] leading-4 text-muted">{t("sourceDesc_" + kind)}</span>
+					</span>
+				</button>
+			))}
+		</div>
+	</div>;
+}
+
+export function RadarMenu({ workspace, sessionId, disabled, analyze, onFeed, streaming, open, onOpenChange: setOpen }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onFeed?: (feed: RadarFeed) => void;
 	streaming?: boolean;
 	workspace: string;
+	sessionId?: string;
 	disabled: boolean;
 	analyze: (text: string) => boolean;
 }) {
@@ -87,27 +158,33 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 	useEffect(() => () => preparing.current?.abort(), []);
 	const [focus, setFocus] = useState<string>();
 	const [page, setPage] = useState<Page>("overview");
-	const [spec, setSpec] = useState<RadarSpec>();
-	const editingWatch = !!spec;
+	// GitHub Actions watch form state
+	const [ghSpec, setGhSpec] = useState<RadarSpec>();
+	const [editingGh, setEditingGh] = useState<RadarRule>();
+	const [ghPreview, setGhPreview] = useState<RadarPreview>();
+	// Generic Command/HTTP watch form state
+	const [watchSpec, setWatchSpec] = useState<WatchSpec>();
+	const [editingWatch, setEditingWatch] = useState<WatchRule>();
+	const [watchPreview, setWatchPreview] = useState<WatchPreview>();
+	// History search for generic watch events
+	const [historyQuery, setHistoryQuery] = useState("");
+	const [historyState, setHistoryState] = useState("");
+
 	const [local, setLocal] = useState<RadarSuggestions>();
 	const untouched = useRef(false);
 	const rulesRef = useRef<RadarRule[]>([]);
-	const [editing, setEditing] = useState<RadarRule>();
-	const [preview, setPreview] = useState<RadarPreview>();
-	const [pending, setPending] = useState<Action | "repair">();
+	const [pending, setPending] = useState<Action | "repair" | "refresh">();
 	const [error, setError] = useState("");
 	const [loadError, setLoadError] = useState("");
 	const [notice, setNotice] = useState<Notice>();
 	const openWorkspace = useContext(OpenWorkspaceContext);
 	const busy = !!pending;
 	const latestList = useRef<AbortController>();
+
 	const request = useCallback(async (payload: RadarRequest) => {
 		const res = await sendCommandAwait<RadarResponse>({ type: "radar", workspaceId, request: payload }, 50000);
-		if (!res.success || !res.data) throw new Error(res.error ?? "Radar unavailable");
-		// A gateway may still be serving the previous version during a desktop update.
-		if ("rules" in res.data && !Array.isArray(res.data.pulls)) {
-			return { ...res.data, pulls: [], pullHealth: {}, autoTrack: false };
-		}
+		if (!res.success || !res.data) throw new Error(res.error ?? "Event watches unavailable");
+		if ("rules" in res.data) return normalizeSnapshot(res.data);
 		return res.data;
 	}, [workspaceId]);
 
@@ -142,17 +219,16 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 	}, [disabled, busy, open, refresh, cancelList]);
 
 	useEffect(() => {
-		if (!open || disabled || !editingWatch) return;
+		if (!open || disabled || page !== "github_actions") return;
 		let stale = false;
 		void request({ op: "suggest" }).then(result => {
 			if (!stale && "workflows" in result) {
 				setLocal(result);
-				// Do not overwrite manual input or a draft from chat.
-				if (untouched.current) setSpec(suggestedSpec(result, rulesRef.current));
+				if (untouched.current) setGhSpec(suggestedSpec(result, rulesRef.current));
 			}
 		}).catch(() => { /* Manual entry is always available. */ });
 		return () => { stale = true; };
-	}, [open, disabled, request, editingWatch]);
+	}, [open, disabled, request, page]);
 
 	useEffect(() => {
 		if (!notice) return;
@@ -167,7 +243,11 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 	const lastUnread = useRef(new Set<string>());
 	useEffect(() => {
 		if (!data) return;
-		const unread = [...data.items.filter(i => i.state === "open" && !i.read), ...data.pulls.filter(p => !p.read && isTracking(p))];
+		const unread = [
+			...data.watchEvents.filter(i => i.state === "open" && !i.read),
+			...data.items.filter(i => i.state === "open" && !i.read),
+			...data.pulls.filter(p => !p.read && isTracking(p)),
+		];
 		if (unread.some(i => !lastUnread.current.has(i.id)) && typeof BroadcastChannel !== "undefined") {
 			const channel = new BroadcastChannel("pizza-radar");
 			channel.postMessage({ unread: unread.length });
@@ -176,23 +256,49 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 		lastUnread.current = new Set(unread.map(i => i.id));
 	}, [data]);
 
-	const goTo = useCallback((target: Page | "new", draft?: RadarSpec, id?: string) => {
+	const goToOverview = useCallback((id?: string) => {
 		setDraftText("");
 		setFocus(id);
 		setError("");
 		setNotice(undefined);
-		setPreview(undefined);
-		untouched.current = target === "new" && !draft;
-		setEditing(undefined);
-		setSpec(target === "new" ? draft ?? suggestedSpec(local, rulesRef.current) : undefined);
-		setPage(target === "new" ? "overview" : target);
+		setGhPreview(undefined);
+		setGhSpec(undefined);
+		setEditingGh(undefined);
+		setWatchPreview(undefined);
+		setWatchSpec(undefined);
+		setEditingWatch(undefined);
+		untouched.current = false;
+		setPage("overview");
+	}, []);
+
+	const openGenericForm = useCallback((spec: WatchSpec, existing?: WatchRule) => {
+		setDraftText("");
+		setError("");
+		setNotice(undefined);
+		setWatchPreview(undefined);
+		setEditingWatch(existing);
+		setWatchSpec(spec);
+		setPage("watch");
+	}, []);
+
+	const openGithubActionsForm = useCallback((draft?: RadarSpec, existing?: RadarRule) => {
+		setDraftText("");
+		setError("");
+		setNotice(undefined);
+		setGhPreview(undefined);
+		setEditingGh(existing);
+		untouched.current = !draft && !existing;
+		setGhSpec(draft ?? suggestedSpec(local, rulesRef.current));
+		setPage("github_actions");
 	}, [local]);
 
 	const showPull = useCallback((id: string) => {
 		const pull = data?.pulls.find(p => p.id === id);
-		goTo(pull && !isTracking(pull) ? "history" : "overview", undefined, id);
+		goToOverview(id);
+		if (pull && !isTracking(pull)) setPage("history");
 		setOpen(true);
-	}, [data, goTo, setOpen]);
+	}, [data, goToOverview, setOpen]);
+
 	useEffect(() => {
 		if (data && !streaming && !disabled) onFeed?.({ workspace, pulls: data.pulls, open: showPull });
 	}, [onFeed, workspace, data, streaming, disabled, showPull]);
@@ -200,10 +306,13 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 	useLayoutEffect(() => {
 		if (open) return;
 		preparing.current?.abort();
-		goTo("overview");
-	}, [open, goTo]);
+		goToOverview();
+	}, [open, goToOverview]);
+
 	const dismiss = useCallback(() => setOpen(false), [setOpen]);
-	const home = page === "overview" && !spec;
+	const home = page === "overview";
+	const wideForm = page === "watch" || page === "github_actions";
+
 	useEffect(() => {
 		if (!open) return;
 		const outside = (e: Event) => {
@@ -214,7 +323,7 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 			e.preventDefault();
 			e.stopPropagation();
 			if (draftText) setDraftText("");
-			else if (!home && !busy) goTo("overview");
+			else if (!home && !busy) goToOverview();
 			else dismiss();
 			trigger.current?.focus();
 		};
@@ -226,9 +335,8 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 			document.removeEventListener("focusin", outside, true);
 			document.removeEventListener("keydown", escape, true);
 		};
-	}, [open, home, busy, draftText, goTo, dismiss]);
+	}, [open, home, busy, draftText, goToOverview, dismiss]);
 
-	// Keep the menu anchored to the composer as the window or side panes resize.
 	useLayoutEffect(() => {
 		const anchor = wrapper.current;
 		const menu = panel.current;
@@ -247,14 +355,21 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 			resize.disconnect();
 			window.removeEventListener("resize", fit);
 		};
-	}, [open]);
+	}, [open, wideForm]);
 
 	const history = page === "history";
 	const pulls = open ? visiblePulls(data?.pulls ?? [], history, focus) : [];
-	const unread = (data?.pulls.filter(p => !p.read && isTracking(p)).length ?? 0) +
-		(data?.items.filter(i => i.state === "open" && !i.read).length ?? 0);
-	const degraded = Object.values(data?.health ?? {}).some(h => h.error) ||
-		data?.pulls.some(p => isTracking(p) && data.pullHealth[p.id]?.error);
+	const activeWatchEvents = (data?.watchEvents ?? []).filter(i => i.state === "open")
+		.concat((data?.watchEvents ?? []).filter(i => i.state === "observing"));
+	const historyWatchEvents = history ? searchWatchHistory(data?.watchEvents ?? [], historyQuery, historyState) : [];
+	const unreadWatchEvents = (data?.watchEvents ?? []).filter(i => i.state === "open" && !i.read).length;
+	const unreadGhItems = (data?.items ?? []).filter(i => i.state === "open" && !i.read).length;
+	const unreadPulls = (data?.pulls ?? []).filter(p => !p.read && isTracking(p)).length;
+	const unread = unreadWatchEvents + unreadGhItems + unreadPulls;
+	const degraded = Object.values(data?.watchHealth ?? {}).some(h => h.error)
+		|| Object.values(data?.health ?? {}).some(h => h.error)
+		|| data?.pulls.some(p => isTracking(p) && data.pullHealth[p.id]?.error);
+	const hasDraft = Boolean(data?.watchDraft || data?.draft);
 	const locked = disabled || busy || !data?.owner || !!loadError;
 
 	async function act(action: Action) {
@@ -267,36 +382,46 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 		try {
 			const result = await request(action);
 			if (controller.signal.aborted) return false;
-			if ("ticket" in result) {
+			if ("probe" in result && "ticket" in result) {
+				setWatchSpec(result.spec);
+				setWatchPreview(result);
+			} else if ("ticket" in result && "runs" in result) {
 				untouched.current = false;
-				setSpec(result.spec);
-				setPreview(result);
+				setGhSpec(result.spec);
+				setGhPreview(result);
 			} else if ("rules" in result) {
 				rulesRef.current = result.rules;
 				setData(result);
 				if (action.op === "check" && result.health[action.ruleId]?.checked && !result.health[action.ruleId].error) {
 					setNotice({ key: "checkedNow" });
 				}
-				if (action.op === "enable" || action.op === "updateDelay") {
-					goTo("overview");
-					setNotice({ key: action.op === "enable" ? "enabled" : "updated" });
+				if (action.op === "checkWatch" && result.watchHealth[action.watchId]?.checked && !result.watchHealth[action.watchId].error) {
+					setNotice({ key: "checkedNow" });
+				}
+				if (action.op === "enable" || action.op === "updateDelay" || action.op === "createWatch" || action.op === "updateWatch") {
+					goToOverview();
+					setNotice({ key: action.op === "enable" || action.op === "createWatch" ? "enabled" : "updated" });
 				}
 				if (action.op === "trackPull") {
 					const url = action.url.trim().replace(/\/$/, "").toLowerCase();
 					const pull = result.pulls.find(p => pullLink(p) === url);
-					goTo(pull && !isTracking(pull) ? "history" : "overview", undefined, pull?.id);
+					goToOverview(pull?.id);
+					if (pull && !isTracking(pull)) setPage("history");
 				}
 				if (action.op === "stopPull") {
 					const pull = result.pulls.find(p => p.id === action.id);
 					if (pull) setNotice({ key: "stopped", url: pullLink(pull) });
 				}
 				if (action.op === "mute") setNotice({ key: "mutedHint", id: action.incidentId });
+				if (action.op === "muteWatchEvent") setNotice({ key: "mutedHint", id: action.incidentId, generic: true });
+				if (action.op === "resolveWatchEvent") setNotice({ key: "resolvedNotice" });
 			}
 			return true;
 		} catch (e) {
 			if (controller.signal.aborted) return false;
 			setError(e instanceof Error ? e.message : String(e));
-			if (action.op === "enable" || action.op === "updateDelay") setPreview(undefined);
+			if (action.op === "enable" || action.op === "updateDelay") setGhPreview(undefined);
+			if (action.op === "createWatch" || action.op === "updateWatch") setWatchPreview(undefined);
 			return false;
 		} finally {
 			setPending(undefined);
@@ -362,9 +487,20 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 		}
 	}
 
-	const title = t(spec ? editing ? "editDelay" : "setup" : history ? "history" : page === "track" ? "track" : "title");
-	const checking = pending && pending !== "repair" ? pending : undefined;
-	const empty = !pulls.length && !data?.rules.length && !data?.draft;
+	const title = (() => {
+		if (page === "pick") return t("newWatch");
+		if (page === "watch") return t(editingWatch ? "editWatchTitle" : watchSpec?.source.kind === "http" ? "source_http" : "source_command");
+		if (page === "github_pr") return t("source_github_pr");
+		if (page === "github_actions") return t(editingGh ? "editDelay" : "source_github_actions");
+		if (page === "history") return t("history");
+		return t("title");
+	})();
+
+	const checking = pending && typeof pending === "object" ? pending : undefined;
+	const totalWatches = (data?.watches.length ?? 0) + pulls.length + (data?.rules.length ?? 0);
+	const empty = totalWatches === 0 && activeWatchEvents.length === 0 && !data?.items.some(i => i.state === "open" || i.state === "observing") && !hasDraft;
+	const hasHistory = Boolean(pulls.length || data?.items.length || data?.watchEvents.length);
+
 	return <div className="relative" ref={wrapper}>
 		<button type="button" ref={trigger} title={t("title")} aria-label={t("title")}
 			aria-description={unread ? t("unreadCount", { n: unread }) : undefined} aria-expanded={open}
@@ -372,27 +508,43 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 			className={cn("flex size-8 items-center justify-center rounded-full transition-colors disabled:opacity-40",
 				open ? "bg-surface text-fg" : "text-muted hover:bg-surface hover:text-fg")}
 			onClick={() => open ? dismiss() : setOpen(true)}>
-			<GitPullRequest className="size-4" />
+			<Radio className="size-4" />
 			{unread ? <span className="absolute right-0.5 top-0.5 size-2 rounded-full bg-danger" title={t("unreadCount", { n: unread })} />
-				: (degraded || data?.draft) && <span className={cn("absolute right-0.5 top-0.5 size-2 rounded-full", degraded ? "bg-warning" : "bg-accent")} />}
+				: (degraded || hasDraft) && <span className={cn("absolute right-0.5 top-0.5 size-2 rounded-full", degraded ? "bg-warning" : "bg-accent")} />}
 		</button>
 		{open && <div ref={panel} id={panelId} role="dialog" aria-label={title} aria-busy={busy}
 			className={cn("absolute bottom-full left-0 mb-2 flex max-w-[calc(100vw-1.5rem)] flex-col rounded-xl border border-border bg-surface p-1 text-xs text-fg shadow-xl",
-				Z.menu, spec ? "w-[32rem]" : "w-96")}>
+				Z.menu, wideForm ? "w-[34rem]" : "w-96")}>
 			<div className="flex shrink-0 items-center gap-2 px-2 py-1.5">
-				{home ? <GitPullRequest className="size-3.5 shrink-0 text-accent" /> :
+				{home ? <Radio className="size-3.5 shrink-0 text-accent" /> :
 					<button type="button" className="-ml-1 rounded p-1 text-muted hover:bg-surface-2 hover:text-fg" aria-label={t("back")}
-						disabled={busy} onClick={() => goTo("overview")}><ArrowLeft size={14} /></button>}
+						disabled={busy} onClick={() => {
+							if ((page === "watch" && !editingWatch) || page === "github_pr" || (page === "github_actions" && !editingGh)) {
+								setError("");
+								setWatchPreview(undefined);
+								setGhPreview(undefined);
+								setPage("pick");
+							} else goToOverview();
+						}}>
+						<ArrowLeft size={14} />
+					</button>}
 				<h3 className="shrink-0 font-medium">{title}</h3>
 				{home && <>
 					<span className="hidden rounded-full bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted min-[410px]:block">
 						{i18n.t("schedule.scopeWorkspace")}
 					</span>
-					<button type="button" className="ml-auto flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] text-muted hover:bg-surface-2 hover:text-fg"
-						disabled={busy} onClick={() => goTo("history")}><History size={13} />{t("history")}</button>
+					<span className="ml-auto flex shrink-0 items-center gap-0.5">
+						<button type="button" className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-surface-2 hover:text-fg"
+							disabled={busy} title={i18n.t("schedule.refresh")} onClick={() => { setPending("refresh"); void refresh().finally(() => setPending(undefined)); }}>
+							<RefreshCw size={12} className={pending === "refresh" ? "animate-spin" : ""} />
+						</button>
+						<button type="button" className="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] text-muted hover:bg-surface-2 hover:text-fg"
+							disabled={busy} onClick={() => setPage("history")}><History size={13} />{t("history")}</button>
+					</span>
 				</>}
 			</div>
-			<div ref={scroll} key={spec ? "new" : page} className={cn("min-h-0 overflow-y-auto overscroll-contain", !spec && "max-h-[26rem]")}>
+
+			<div ref={scroll} key={page} className={cn("min-h-0 overflow-y-auto overscroll-contain", !wideForm && "max-h-[26rem]")}>
 				{draftText && <DraftPreview key={draftText} text={draftText} close={() => setDraftText("")} />}
 				{(error || loadError) && <div role="alert" className="mx-1 my-1 flex items-center gap-2 rounded-lg bg-danger/10 p-2 text-xs">
 					<AlertTriangle size={14} className="shrink-0 text-danger" />
@@ -402,65 +554,178 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, ope
 				{data && (disabled || !data.owner || data.offline) && <p role="status" className="px-2 py-1 text-warning">{t(disabled ? "disconnected" : data.offline ? "offline" : "owner")}</p>}
 				{notice && <div role="status" className="mx-1 my-1 flex items-center gap-2 rounded-lg bg-accent/10 px-2 py-1.5 text-[11px]">
 					<CheckCircle2 size={14} className="shrink-0 text-accent" /><span className="flex-1">{t(notice.key)}</span>
-					{notice.key === "mutedHint" && <button type="button" disabled={locked} className="text-accent underline" onClick={() => act({ op: "unmute", incidentId: notice.id })}>{t("undo")}</button>}
-					{notice.key === "stopped" && <button type="button" disabled={locked || data?.offline} className="text-accent underline" onClick={() => act({ op: "trackPull", url: notice.url })}>{t("undo")}</button>}
+					{notice.key === "mutedHint" && <button type="button" disabled={locked} className="text-accent underline"
+						onClick={() => act(notice.generic ? { op: "unmuteWatchEvent", incidentId: notice.id } : { op: "unmute", incidentId: notice.id })}>{t("undo")}</button>}
+					{notice.key === "stopped" && <button type="button" disabled={locked || data?.offline} className="text-accent underline"
+						onClick={() => act({ op: "trackPull", url: notice.url })}>{t("undo")}</button>}
 					<button type="button" aria-label={t("closeNotice")} onClick={() => setNotice(undefined)}><X size={14} /></button>
 				</div>}
 				{!data && !loadError && <p role="status" className="px-2 py-3 text-muted">{t("loading")}</p>}
-				{home && data?.draft && <button type="button" disabled={locked} className="flex w-full items-center gap-2 rounded-lg p-2 text-left text-accent hover:bg-surface-2" onClick={() => goTo("new", data.draft)}>
+
+				{home && data?.watchDraft && <button type="button" disabled={locked}
+					className="flex w-full items-center gap-2 rounded-lg p-2 text-left text-accent hover:bg-surface-2"
+					onClick={() => openGenericForm(data.watchDraft!)}>
+					<FileText size={14} />{t("draft")} · {data.watchDraft.name}
+				</button>}
+				{home && data?.draft && <button type="button" disabled={locked}
+					className="flex w-full items-center gap-2 rounded-lg p-2 text-left text-accent hover:bg-surface-2"
+					onClick={() => openGithubActionsForm(data.draft)}>
 					<FileText size={14} />{t("draft")} · {data.draft.repo}
 				</button>}
+
 				<Suspense fallback={<p role="status" className="px-2 py-3 text-muted">{t("loading")}</p>}>
-					{data && (spec ? <WatchForm spec={spec} editing={editing} suggestions={local} rules={data.rules} preview={preview} busy={busy}
-						locked={locked || data.offline} onEdit={value => {
-							untouched.current = false;
-							setError("");
-							setSpec(value);
-							if (!preview || preview.spec.repo !== value.repo || preview.spec.workflow !== value.workflow ||
-								preview.spec.branch !== value.branch) setPreview(undefined);
-						}}
-						onPreview={value => act({ op: "preview", spec: value })} onEnable={ticket => act(editing
-							? { op: "updateDelay", ticket, ruleId: editing.id, revision: editing.revision }
-							: { op: "enable", ticket })} />
-						: page === "track" ? <TrackForm disabled={locked || data.offline} busy={busy} onTrack={url => act({ op: "trackPull", url })} />
-						: <>
-							{history && !pulls.length && !data.items.length && <p className="px-2 py-3 text-muted">{t("historyHint")}</p>}
-							{history && !!pulls.length && <h4 className="px-2 pt-2 text-[11px] text-muted">{t("pastPulls")}</h4>}
-							{!!pulls.length && <PullList key={focus} data={data} pulls={pulls} focus={focus} locked={locked}
-								checking={checking?.op === "refreshPull" ? checking.id : undefined} act={act} prepare={preparePull} />}
-							{(data.items.length > 0 || data.rules.length > 0) && <Records data={data} page={page} locked={locked}
-								checking={checking?.op === "check" ? checking.ruleId : undefined}
-								act={act} editDelay={rule => {
-									const { repo, workflow, branch, waitMinutes } = rule;
-									goTo("new", { repo, workflow, branch, waitMinutes });
-									setEditing(rule);
+					{data && (
+						page === "pick" ? <SourcePicker autoTrack={data.autoTrack} offline={data.offline} onPick={kind => {
+							if (kind === "command" || kind === "http") openGenericForm(defaultWatchSpec(kind));
+							else if (kind === "github_pr") setPage("github_pr");
+							else openGithubActionsForm();
+						}} />
+						: page === "watch" && watchSpec ? <GenericWatchForm
+							spec={watchSpec}
+							editing={editingWatch}
+							preview={watchPreview}
+							sessionId={sessionId}
+							busy={busy}
+							locked={locked || (watchSpec.source.kind === "http" && data.offline)}
+							onEdit={next => {
+								setError("");
+								setWatchSpec(next);
+								setWatchPreview(undefined);
+							}}
+							onTest={value => void act({ op: "testWatch", spec: value })}
+							onSave={ticket => void act(editingWatch
+								? { op: "updateWatch", ticket, watchId: editingWatch.id, revision: editingWatch.revision }
+								: { op: "createWatch", ticket })}
+						/>
+						: page === "github_pr" ? <PullTrackForm
+							disabled={locked || data.offline}
+							busy={busy}
+							autoTrack={data.autoTrack}
+							onTrack={url => void act({ op: "trackPull", url })}
+							onAutoTrack={enabled => void act({ op: "autoTrack", enabled })}
+						/>
+						: page === "github_actions" && ghSpec ? <WatchForm
+							spec={ghSpec}
+							editing={editingGh}
+							suggestions={local}
+							rules={data.rules}
+							preview={ghPreview}
+							sessionId={sessionId}
+							busy={busy}
+							locked={locked || data.offline}
+							onEdit={value => {
+								untouched.current = false;
+								setError("");
+								setGhSpec(value);
+								if (!ghPreview || ghPreview.spec.repo !== value.repo || ghPreview.spec.workflow !== value.workflow ||
+									ghPreview.spec.branch !== value.branch ||
+									JSON.stringify(ghPreview.spec.action ?? { kind: "notify" }) !== JSON.stringify(value.action ?? { kind: "notify" })) {
+									setGhPreview(undefined);
+								}
+							}}
+							onPreview={value => void act({ op: "preview", spec: value })}
+							onEnable={ticket => void act(editingGh
+								? { op: "updateDelay", ticket, ruleId: editingGh.id, revision: editingGh.revision }
+								: { op: "enable", ticket })}
+						/>
+						: history ? <>
+							{!hasHistory && <p className="px-2 py-3 text-muted">{t("historyHint")}</p>}
+							{data.watchEvents.length > 0 && <>
+								<h4 className="px-2 pt-2 text-[11px] text-muted">{t("watchEventHistory")}</h4>
+								<div className="m-2 flex flex-wrap gap-1.5">
+									<label className="flex min-w-40 flex-1 items-center gap-2 rounded-lg border border-border px-2.5 focus-within:border-accent">
+										<Search size={14} className="shrink-0 text-fg/60" />
+										<input type="search" className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-fg/60"
+											aria-label={t("searchEvents")} placeholder={t("searchEvents")}
+											value={historyQuery} onChange={e => setHistoryQuery(e.target.value)} />
+									</label>
+									<select className="h-7 rounded-lg border border-border bg-bg px-2 text-xs"
+										aria-label={t("all")} value={historyState} onChange={e => setHistoryState(e.target.value)}>
+										<option value="">{t("all")}</option>
+										{(["open", "observing", "resolved", "muted", "cancelled", "expired"] as const).map(s => (
+											<option key={s} value={s}>{t("watchState_" + s, { defaultValue: t(s) })}</option>
+										))}
+									</select>
+								</div>
+								{historyWatchEvents.length === 0 ? <p className="py-3 text-center text-xs text-muted">{t("noMatch")}</p>
+									: <div className="divide-y divide-border/60">
+										{historyWatchEvents.map(item => (
+											<WatchIncidentRow key={item.id + "-" + item.state + "-" + item.triggers}
+												item={item} locked={locked} history act={req => void act(req)} analyze={fillDraft} />
+										))}
+									</div>}
+							</>}
+							{!!pulls.length && <>
+								<h4 className="px-2 pt-2 text-[11px] text-muted">{t("pastPulls")}</h4>
+								<PullList key={focus} data={data} pulls={pulls} focus={focus} locked={locked}
+									checking={checking?.op === "refreshPull" ? checking.id : undefined} act={act} prepare={preparePull} />
+							</>}
+							{data.items.length > 0 && <Records data={data} page="history" locked={locked}
+								act={req => void act(req)} editDelay={rule => {
+									const { repo, workflow, branch, waitMinutes, action } = rule;
+									openGithubActionsForm({ repo, workflow, branch, waitMinutes, action }, rule);
 								}} repair={isTauri() && openWorkspace ? repair : undefined} analyze={fillDraft} />}
-						</>)}
+						</>
+						: <>
+							{empty && <div className="px-2.5 py-3 text-xs leading-relaxed text-muted">{t("emptyDescription")}</div>}
+
+							{activeWatchEvents.length > 0 && <>
+								<div className="flex items-center justify-between px-2 pt-1.5">
+									<h4 className="text-[11px] font-medium text-muted">{t("activeEvents")}</h4>
+									{unreadWatchEvents + unreadGhItems > 1 && <Button size="sm" variant="ghost" disabled={locked}
+										iconLeft={<CheckCheck size={13} />} onClick={() => void act({ op: "readAll" })}>{t("allRead")}</Button>}
+								</div>
+								<div className="divide-y divide-border/60">
+									{activeWatchEvents.map(item => (
+										<WatchIncidentRow key={item.id + "-" + item.state + "-" + item.triggers}
+											item={item} locked={locked} history={false} act={req => void act(req)} analyze={fillDraft} />
+									))}
+								</div>
+							</>}
+
+							{data.watches.length > 0 && <>
+								<h4 className="px-2 pt-2 text-[11px] text-muted">{t("watchesSection")} · {data.watches.length}</h4>
+								<div className="divide-y divide-border/60">
+									{data.watches.map(watch => (
+										<WatchRow key={watch.id + "-" + watch.revision} data={data} watch={watch} locked={locked}
+											checking={checking?.op === "checkWatch" && checking.watchId === watch.id}
+											act={req => void act(req)}
+											onEdit={w => openGenericForm({
+												name: w.name, source: w.source, intervalSeconds: w.intervalSeconds,
+												waitMinutes: w.waitMinutes, action: w.action,
+											}, w)} />
+									))}
+								</div>
+							</>}
+
+							{!!pulls.length && <>
+								<h4 className="px-2 pt-2 text-[11px] text-muted">{t("pullsSection")} · {pulls.length}</h4>
+								<PullList key={focus} data={data} pulls={pulls} focus={focus} locked={locked}
+									checking={checking?.op === "refreshPull" ? checking.id : undefined} act={act} prepare={preparePull} />
+							</>}
+
+							{(data.items.length > 0 || data.rules.length > 0) && <Records data={data} page="overview" locked={locked}
+								checking={checking?.op === "check" ? checking.ruleId : undefined}
+								act={req => void act(req)} editDelay={rule => {
+									const { repo, workflow, branch, waitMinutes, action } = rule;
+									openGithubActionsForm({ repo, workflow, branch, waitMinutes, action }, rule);
+								}} repair={isTauri() && openWorkspace ? repair : undefined} analyze={fillDraft} />}
+						</>
+					)}
 				</Suspense>
-				{home && data && <>
-					<div className={cn("mx-1 flex items-center gap-3 px-1.5 py-2", !empty && "border-t border-border/60")}>
-						<div className="min-w-0 flex-1">
-							<span>{t("automatic")}</span>
-							<p className="mt-0.5 text-[10px] leading-4 text-muted">{t(data.autoTrack ? "automaticOn" : "automaticOff")}</p>
-						</div>
-						<MiniSwitch tone="accent" checked={data.autoTrack} disabled={locked}
-							aria-label={t("automatic")} onChange={enabled => void act({ op: "autoTrack", enabled })} />
-					</div>
-					<div className={cn("mx-1 border-t border-border/60 pt-1", !empty && "flex flex-wrap")}>
-						{(["track", "new"] as const).map(target => {
-							const Icon = target === "track" ? Plus : Workflow;
-							return <button type="button" key={target} disabled={locked} title={t(target === "track" ? "trackHint" : "workflowHint")} onClick={() => goTo(target)}
-								className={cn("flex items-start gap-2 rounded-lg px-2 py-2 text-left hover:bg-surface-2 disabled:opacity-40",
-									empty ? "w-full" : "flex-1 justify-center whitespace-nowrap")}>
-								<Icon size={14} className="mt-px shrink-0 text-muted" />
-								<span>{t(target)}{empty && <span className="mt-0.5 block text-[10px] leading-4 text-muted">
-									{t(target === "track" ? "trackHint" : "workflowHint")}
-								</span>}</span>
-							</button>;
-						})}
-					</div>
-				</>}
 			</div>
+
+			{home && data && <>
+				<div className="my-1 border-t border-border/60" />
+				<button type="button" disabled={locked} onClick={() => setPage("pick")}
+					className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-2 disabled:opacity-40">
+					<Plus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+					<span className="min-w-0 flex-1">
+						<span className="block text-fg">{t("newWatch")}</span>
+						<span className="block text-[10px] text-muted">{t("newWatchHint")}</span>
+					</span>
+				</button>
+			</>}
 		</div>}
 	</div>;
 }

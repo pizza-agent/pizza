@@ -86,9 +86,9 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 		classify: (p) => ({ category: "file_read", description: `Skill ${p.action ?? ""} ${p.name ?? ""}`.trim() }),
 	},
 	_radar: {
-		description: "Inspect GitHub Actions alerts or propose a watch for user confirmation",
-		usage: "_radar list | explain <id> | propose <owner/repo> <workflow.yml> [branch] [minutes]",
-		classify: () => ({ category: "shell_safe", description: "Inspect GitHub checks or draft a CI alert" }),
+		description: "Inspect event watches or propose a command, HTTP, or GitHub watch draft",
+		usage: "_radar list | explain <id> | propose-command <name> <cmd> [sec] [min] | propose-http <name> <url> [status] [sec] [min] | propose <owner/repo> <workflow.yml> [branch] [min]",
+		classify: () => ({ category: "shell_safe", description: "Inspect event watches or draft a watch" }),
 	},
 	_process: {
 		description: "Start an interactive command or manage background tasks in this workspace",

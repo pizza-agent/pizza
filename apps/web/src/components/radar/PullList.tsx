@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowRight, BellOff, Check, ChevronRight, MessageSquare, RefreshCw, Wrench } from "lucide-react";
+import { ArrowRight, BellOff, Check, ChevronRight, GitPullRequest, MessageSquare, RefreshCw, Wrench } from "lucide-react";
 import type { RadarPull, RadarRequest, RadarSnapshot } from "@tomsun28/pizza-protocol";
 import { pullLink, isTracking } from "@/lib/radar-pulls";
 import { cn } from "@/lib/utils";
@@ -36,6 +36,7 @@ export default function PullList({ data, pulls, locked, focus, checking, act, pr
 					<button type="button" className="flex min-w-0 flex-1 items-start gap-1.5 rounded-lg py-2 pl-2 pr-1 text-left"
 						aria-expanded={expanded} onClick={() => setSelected(expanded ? undefined : id)}>
 						<ChevronRight size={14} className={cn("mt-0.5 shrink-0 text-muted", expanded && "rotate-90")} />
+						<GitPullRequest size={14} className="mt-0.5 shrink-0 text-muted" />
 						<span className="min-w-0 flex-1">
 							<span className="flex flex-wrap items-center gap-x-2 gap-y-1">
 								<span className="flex min-w-0 items-center gap-1.5">

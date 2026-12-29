@@ -1122,5 +1122,12 @@ export const MCP_LOGIN_RPC_TIMEOUT_MS = 17 * 60_000;
 export const COMPACTION_UI_TIMEOUT_MS = COMPACTION_TIMEOUT_MS + 40_000;
 
 export type * from "./radar.js";
-export { radarFieldError, RADAR_WAIT_PRESETS } from "./radar.js";
+export {
+	radarFieldError,
+	watchFieldError,
+	watchActionError,
+	RADAR_WAIT_PRESETS,
+	WATCH_INTERVAL_PRESETS,
+	WATCH_WAIT_PRESETS,
+} from "./radar.js";
 export * from "./process.js";

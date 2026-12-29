@@ -792,91 +792,88 @@ export async function runRpcModeWithFacade(
 		});
 	}
 
-	const schedulerDispatcher: SchedulerDispatcher = {
-		dispatch: async (task): Promise<{ eventId?: string; sessionId?: string; error?: string }> => {
+	const dispatchBackgroundPrompt = async (
+		target: import("../protocol/index.js").SessionTarget,
+		prompt: string,
+		reason: string,
+	): Promise<{ eventId?: string; sessionId?: string; error?: string }> => {
+		try {
+			let dispatchedUserMessageId: string | undefined;
+			let promptSessionId: string | undefined;
+			const sessionManager = facade.runtime.sessionManager;
+			let previousActiveSessionId: string | undefined;
+			let taskTargetNewSessionId: string | undefined;
+			let taskTargetPinnedSessionId: string | undefined;
+			if (target.kind === "new") {
+				previousActiveSessionId = sessionManager?.getActiveSessionId();
+				try {
+					sessionManager?.createThread(target.purpose || undefined, "schedule");
+					const newSessionId = sessionManager?.getActiveSessionId();
+					if (!newSessionId) {
+						return { error: "sessionManager unavailable; cannot create new session" };
+					}
+					taskTargetNewSessionId = newSessionId;
+				} catch (e) {
+					return { error: `createSession failed: ${e instanceof Error ? e.message : String(e)}` };
+				}
+			} else if (target.kind === "pinned") {
+				if (!target.sessionId) {
+					return { error: "pinned session target is missing sessionId" };
+				}
+				if (!sessionManager) {
+					return { error: "sessionManager unavailable; cannot switch to pinned session" };
+				}
+				previousActiveSessionId = sessionManager.getActiveSessionId();
+				try {
+					sessionManager.switchToExistingSession(target.sessionId, reason, {
+						closePrevious: "never",
+						background: true,
+					});
+					facade.runtime.refreshSystemPromptForCurrentSession();
+					taskTargetPinnedSessionId = sessionManager.getActiveSessionId();
+				} catch (e) {
+					return { error: `switch pinned session failed: ${e instanceof Error ? e.message : String(e)}` };
+				}
+			}
+			const beforeSequence = facade.runtime.store.head_sequence;
+			const unsub = facade.subscribe((event) => {
+				if (event.type === "USER_MESSAGE") {
+					const payload = event.payload as { content?: unknown };
+					if (event.sequence > beforeSequence && extractMessageText(payload.content) === prompt) {
+						dispatchedUserMessageId = event.event_id;
+					}
+				}
+			});
 			try {
-				let dispatchedUserMessageId: string | undefined;
-				let promptSessionId: string | undefined;
-				// For SessionTarget: new, spawn a fresh session before the prompt.
-				// For SessionTarget: pinned, temporarily switch to the saved
-				// logical session. In both cases we restore the user's previous
-				// active session in `finally` so scheduled tasks do not hijack
-				// their visible chat.
-				const target = task.sessionTarget ?? { kind: "current" };
-				const sessionManager = facade.runtime.sessionManager;
-				let previousActiveSessionId: string | undefined;
-				let taskTargetNewSessionId: string | undefined;
-				let taskTargetPinnedSessionId: string | undefined;
-				if (target.kind === "new") {
-					previousActiveSessionId = sessionManager?.getActiveSessionId();
+				await facade.prompt(prompt, undefined, undefined, { source: "scheduler" });
+				promptSessionId = sessionManager?.getActiveSessionId();
+			} finally {
+				unsub();
+				if ((target.kind === "new" || target.kind === "pinned") && previousActiveSessionId && sessionManager) {
 					try {
-						sessionManager?.createThread(target.purpose || undefined, "schedule");
-						const newSessionId = sessionManager?.getActiveSessionId();
-						if (!newSessionId) {
-							return { error: "sessionManager unavailable; cannot create new session" };
-						}
-						taskTargetNewSessionId = newSessionId;
-					} catch (e) {
-						return { error: `createSession failed: ${e instanceof Error ? e.message : String(e)}` };
-					}
-				} else if (target.kind === "pinned") {
-					if (!target.sessionId) {
-						return { error: "pinned session target is missing sessionId" };
-					}
-					if (!sessionManager) {
-						return { error: "sessionManager unavailable; cannot switch to pinned session" };
-					}
-					previousActiveSessionId = sessionManager.getActiveSessionId();
-					try {
-						sessionManager.switchToExistingSession(target.sessionId, "scheduled task", {
-							closePrevious: "never",
+						sessionManager.switchToExistingSession(previousActiveSessionId, `${reason} complete`, {
+							closePrevious: target.kind === "new" ? "always" : "never",
 							background: true,
 						});
 						facade.runtime.refreshSystemPromptForCurrentSession();
-						taskTargetPinnedSessionId = sessionManager.getActiveSessionId();
-					} catch (e) {
-						return { error: `switch pinned session failed: ${e instanceof Error ? e.message : String(e)}` };
+					} catch {
+						/* The previous session may have been removed; ignore. */
 					}
 				}
-				// Subscribe BEFORE prompt so we capture the exact event id.
-				const beforeSequence = facade.runtime.store.head_sequence;
-				const unsub = facade.subscribe((event) => {
-					if (event.type === "USER_MESSAGE") {
-						const payload = event.payload as { content?: unknown };
-						if (event.sequence > beforeSequence && extractMessageText(payload.content) === task.prompt) {
-							dispatchedUserMessageId = event.event_id;
-						}
-					}
-				});
-				try {
-					await facade.prompt(task.prompt, undefined, undefined, { source: "scheduler" });
-					promptSessionId = sessionManager?.getActiveSessionId();
-				} finally {
-					unsub();
-					// Restore the user's previous active session so background
-					// schedule runs do not hijack their main chat.
-					if ((target.kind === "new" || target.kind === "pinned") && previousActiveSessionId && sessionManager) {
-						try {
-							sessionManager.switchToExistingSession(previousActiveSessionId, "schedule complete", {
-								closePrevious: target.kind === "new" ? "always" : "never",
-								background: true,
-							});
-							facade.runtime.refreshSystemPromptForCurrentSession();
-						} catch {
-							/* The previous session may have been removed; ignore. */
-						}
-					}
-				}
-				// Report the REAL session the task actually ran in. After the
-				// restore above, getActiveSessionId() is back to the previous
-				// session — but we need to remember which session the prompt
-				// landed in. The engine reads sessionId from the dispatch result.
-				const sessionId = promptSessionId ?? taskTargetNewSessionId ?? taskTargetPinnedSessionId ?? sessionManager?.getActiveSessionId();
-				return { eventId: dispatchedUserMessageId, sessionId };
-			} catch (e) {
-				return { error: e instanceof Error ? e.message : String(e) };
 			}
-		},
+			const sessionId = promptSessionId ?? taskTargetNewSessionId ?? taskTargetPinnedSessionId ?? sessionManager?.getActiveSessionId();
+			return { eventId: dispatchedUserMessageId, sessionId };
+		} catch (e) {
+			return { error: e instanceof Error ? e.message : String(e) };
+		}
+	};
+
+	const schedulerDispatcher: SchedulerDispatcher = {
+		dispatch: async (task) => dispatchBackgroundPrompt(
+			task.sessionTarget ?? { kind: "current" },
+			task.prompt,
+			"scheduled task",
+		),
 	};
 	// The engine dispatches one schedule at a time. A timeout while queued
 	// must cancel only this task, never the foreground user's turn.
@@ -932,7 +929,27 @@ export async function runRpcModeWithFacade(
 	const log = schedulerWorkspaceId && facade.runtime.getRadarLog?.();
 	if (log && schedulerWorkspaceId) {
 		try {
-			radar = new RadarEngine(log, radarMarker(schedulerWorkspaceId), () => scheduler.ownsDispatchScope);
+			radar = new RadarEngine(
+				log,
+				radarMarker(schedulerWorkspaceId),
+				() => scheduler.ownsDispatchScope,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{
+					cwd: facade.runtime.cwd,
+					onDispatch: async (req) => enqueueSessionWork(async () => {
+						const result = await dispatchBackgroundPrompt(
+							req.sessionTarget,
+							req.prompt,
+							`event watch ${req.name}`,
+						);
+						return { sessionId: result.sessionId, error: result.error };
+					}),
+				},
+			);
 			radar.onPassive(() => {
 				if (!scheduler.canDispatch) scheduler.reload();
 			});
@@ -2171,7 +2188,7 @@ export async function runRpcModeWithFacade(
 		}
 
 			case "radar": {
-				if (!radar || !schedulerWorkspaceId) return error(id, "radar", "PR & CI tracking requires a local SQLite workspace");
+				if (!radar || !schedulerWorkspaceId) return error(id, "radar", "Event watches require a local SQLite workspace");
 				if (!workspaceIdMatches(command.workspaceId, schedulerWorkspaceId)) return error(id, "radar", "Workspace mismatch");
 				if (command.request.op === "suggest") return success(id, "radar", await radarSuggestions(facade.runtime.cwd));
 				return success(id, "radar", await radar.handle(command.request, displayedSession().getDescriptor().session_id));

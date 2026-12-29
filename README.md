@@ -66,14 +66,8 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 - **Hackable by default**
   App connections via MCP, skills, hooks, extensions, themes — plus JSON-RPC / FS-RPC modes and an SDK for embedding.
 
-- **PR & CI tracking**
-  In a local SQLite workspace, open the pull request icon beside the clock or choose **PR & CI tracking** from the **+** menu. Sign in with GitHub CLI (`gh`) first. Monitoring makes no model calls.
-
-  After a successful `gh pr create` or `git push` in chat, Pizza automatically follows an identifiable PR on the checkout’s GitHub.com origin. You can also choose **Track PR** and paste a link. The original chat shows checks and merge conflicts. Click that row to see details or draft an investigation or repair request. Pizza verifies the latest commits before preparing a draft for you to review and send. It stores status changes and up to ten failing check names locally, without job logs.
-
-  PRs move to **History** when merged, closed, manually stopped or 14 days after the last link. You can resume a stopped PR there. Turning off automatic tracking only affects future commands.
-
-  Choose **CI alerts** to watch a GitHub Actions workflow. Pizza suggests a repository, default branch and tracked workflows from the checkout. You can also draft a watch in chat with `_radar propose pizza-agent/pizza ci.yaml main 5`. Preview alert counts for different delays before confirming. Estimates use up to 100 runs from the past seven days and may miss reruns. While online, the gateway checks the latest branch commit every two minutes and at the alert deadline. Alerts open on persistent failure and close on recovery. You can pause a watch, adjust its delay or restore an ignored alert from history. Deleting a watch preserves its history.
+- **Event watches**
+  Zero-model-cost background watches for shell commands, HTTP endpoints, GitHub PRs, and GitHub Actions — notify you or auto-dispatch to an agent only when triggered.
 
 ## Quick Start
 

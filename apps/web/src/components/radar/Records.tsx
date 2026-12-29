@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	BellOff, Check, CheckCheck, ChevronRight, CircleAlert, CircleCheck, CirclePause,
+	BellOff, Bot, Check, CheckCheck, ChevronRight, CircleAlert, CircleCheck, CirclePause,
 	CircleX, Clock3, GitFork, Inbox, MessageSquare, Pause, Play, RefreshCw,
-	Search, Trash2, X,
+	Search, Trash2, Workflow, X,
 } from "lucide-react";
 import type { RadarIncident, RadarRequest, RadarRule, RadarSnapshot } from "@tomsun28/pizza-protocol";
 import { cn } from "@/lib/utils";
@@ -49,9 +49,13 @@ function RuleRow({ data, rule, locked, checking, act, editDelay }: Pick<Props, "
 		<button type="button" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); setDeleting(false); }}
 			className="flex w-full items-start gap-1.5 rounded-lg px-2 py-2 text-left hover:bg-surface-2">
 			<ChevronRight size={14} className={cn("mt-0.5 shrink-0 text-muted", expanded && "rotate-90")} />
+			<Workflow size={14} className="mt-0.5 shrink-0 text-muted" />
 			<span className="min-w-0 flex-1 space-y-1">
 				<span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-					<span className="truncate font-medium" title={rule.workflow}>{rule.workflow}</span>
+					<span className="flex min-w-0 items-center gap-1.5">
+						<span className="truncate font-medium" title={rule.workflow}>{rule.workflow}</span>
+						{rule.action?.kind === "agent" && <span title={t("actionAgent")} className="shrink-0 text-accent"><Bot size={12} /></span>}
+					</span>
 					<span className={cn("inline-flex items-center gap-1 text-[11px]",
 						status === "run_success" ? "text-accent" : status === "run_failure" ? "text-danger" : "text-muted")}>
 						{!rule.enabled ? <CirclePause size={13} /> : status === "run_success" ? <CircleCheck size={13} /> :
@@ -112,6 +116,11 @@ function IncidentRow({ item, locked, repair, analyze, act, page }: Pick<Props, "
 					{open && !item.read && <span className="size-1.5 rounded-full bg-accent" role="img" aria-label={t("unread")} />}
 				</div>
 				<SourceLine spec={spec} sha={last.sha} />
+				{item.dispatch && <span className={cn("inline-flex items-center gap-1 text-[10px]",
+					item.dispatch.error ? "text-warning" : "text-accent")}>
+					<Bot size={11} />
+					{item.dispatch.error ? t("dispatchFailed", { error: item.dispatch.error }) : t("dispatchedToAgent")}
+				</span>}
 				{state === "observing" && <p className="text-xs text-fg/75">{item.due > Date.now()
 					? <>{t("due")} <Timestamp at={item.due} /></> : t("pending")}</p>}
 			</div>
@@ -165,9 +174,8 @@ export default function Records(props: Props) {
 	const items = page === "history" ? searchHistory(data.items, query, filter) : inbox;
 	if (page === "history" && !data.items.length) return null;
 	return <>
-		{(items.length > 0 || page === "history") && <h4 className="px-2 pt-2 text-[11px] text-muted">
-			{t(page === "history" ? "ciHistory" : "ciAlerts")}
-		</h4>}
+		{page === "history" && <h4 className="px-2 pt-2 text-[11px] text-muted">{t("ciHistory")}</h4>}
+		{page === "overview" && items.length > 0 && <h4 className="px-2 pt-2 text-[11px] text-muted">{t("ciAlerts")}</h4>}
 		{page === "history" && <div className="m-2 flex flex-wrap gap-1.5">
 			<label className="flex min-w-40 flex-1 items-center gap-2 rounded-lg border border-border px-3 focus-within:border-accent">
 				<Search size={15} className="shrink-0 text-fg/60" />

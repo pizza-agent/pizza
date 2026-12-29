@@ -3,7 +3,7 @@ import { VoiceSettings } from "./VoiceSettings";
 import { COMPACTION_UI_TIMEOUT_MS } from "@tomsun28/pizza-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, GitPullRequest, Terminal, ChevronRight, Search } from "lucide-react";
+import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, Radio, Terminal, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, isTauri, samePath, pathBasename } from "@/lib/utils";
 import { processRequest } from "@/lib/processes";
@@ -2028,7 +2028,7 @@ ${insert}`;
 											}}
 											className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-2"
 										>
-											<GitPullRequest className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+											<Radio className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
 											<span className="min-w-0 flex-1">
 												<span className="block text-fg">{t("radar.title")}</span>
 												<span className="block text-[10px] text-muted">{t("radar.menuHint")}</span>
@@ -2078,7 +2078,7 @@ ${insert}`;
 									</div>
 							)}
 							</div>
-							{supportsTracking && <RadarMenu key={workspace} workspace={workspace} open={toolMenu === "tracking"} onOpenChange={setRadarMenuOpen}
+							{supportsTracking && <RadarMenu key={workspace} workspace={workspace} sessionId={state?.sessionId} open={toolMenu === "tracking"} onOpenChange={setRadarMenuOpen}
 								disabled={!sidecarReady} streaming={isRunning} onFeed={onRadarFeed}
 								analyze={text => {
 									const draft = draftStateRef.current;
