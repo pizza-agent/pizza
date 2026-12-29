@@ -5,13 +5,13 @@ import type { RadarEngine } from "../radar/engine.js";
 export function createRadarTool(getEngine: () => RadarEngine | undefined) {
 	return defineTool({
 		name: "radar",
-		label: "Radar",
+		label: "PR & CI tracking",
 		description: "Inspect CI incidents and draft GitHub Actions watches",
-		promptGuidelines: ["For CI monitoring use _radar propose owner/repo workflow.yml branch minutes. Ask the user to preview and confirm in Radar. Drafts do not start monitoring."],
+		promptGuidelines: ["For CI monitoring use _radar propose owner/repo workflow.yml branch minutes. Ask the user to preview and confirm in PR & CI tracking. Drafts do not start monitoring."],
 		parameters: Type.Object({ args: Type.Array(Type.String()) }),
 		async execute(_id, { args }) {
 			const engine = getEngine();
-			if (!engine) throw new Error("Radar requires a local RPC workspace");
+			if (!engine) throw new Error("PR & CI tracking requires a local RPC workspace");
 			const [op, repo, workflow, branch = "main", minutes = "5"] = args;
 			let result: unknown;
 			if (op === "propose" && args.length >= 3 && args.length <= 5) {

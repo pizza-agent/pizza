@@ -1,16 +1,19 @@
 import { useTranslation } from "react-i18next";
 import { CircleCheck, CircleDashed, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ChevronRight, TriangleAlert } from "lucide-react";
 import type { RadarPull } from "@tomsun28/pizza-protocol";
+import { isTracking } from "@/lib/radar-pulls";
 import { cn } from "@/lib/utils";
 
 export function PullStatus({ pull }: { pull: RadarPull }) {
 	const { t } = useTranslation(undefined, { keyPrefix: "radar" });
 	const done = pull.state === "merged" || pull.state === "closed";
+	const tracking = isTracking(pull);
 	const CI = pull.ci === "failed" ? CircleX : pull.ci === "passed" ? CircleCheck : CircleDashed;
 	const Merge = pull.merge === "conflict" ? TriangleAlert : CircleDashed;
 	return <span className="inline-flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
 		{pull.state !== "open" && <span className="text-muted">{t("prState." + pull.state)}</span>}
-		{!done && <>
+		{!done && !tracking && <span className="text-muted">{t("trackingOff")}</span>}
+		{tracking && <>
 			<span className={cn("inline-flex items-center gap-1", pull.ci === "failed" ? "text-danger" :
 				pull.ci === "passed" ? "text-accent" : "text-muted")}>
 				<CI size={13} />{t("ci." + pull.ci, { failed: pull.failed, n: pull.total - pull.pending, total: pull.total })}
@@ -18,7 +21,6 @@ export function PullStatus({ pull }: { pull: RadarPull }) {
 			{pull.merge !== "clear" && <span className={cn("inline-flex items-center gap-1", pull.merge === "conflict" ? "text-danger" : "text-muted")}>
 				<Merge size={13} />{t("merge." + pull.merge)}
 			</span>}
-			{(pull.stopped || pull.until <= Date.now()) && <span className="text-muted">{t("trackingOff")}</span>}
 		</>}
 	</span>;
 }

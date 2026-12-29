@@ -119,7 +119,7 @@ function PetFloat() {
 				<PetFigure mood={activity?.mood ?? pet?.mood} look={look} scale={pet?.scale} onReady={() => setReady(true)} />
 			</button>
 		</div>
-		{!showChat && radarCount > 0 && <span role="status" style={{ ...petChipStyle, position: "absolute", top: 98 }}>Pizza Radar · {radarCount}</span>}
+		{!showChat && radarCount > 0 && <span role="status" style={{ ...petChipStyle, position: "absolute", top: 98 }}>{t("radar.title")} · {radarCount}</span>}
 		{showChat && <div data-nodrag onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ position: "absolute", top: 96, left: 22, width: 256, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
 			{pet && <span style={{ ...petChipStyle, fontSize: 10 }}>{name}</span>}
 			<PetChatPill input={input} setInput={setInput} onSend={sendPrompt} sending={busy} error={error} sent={sent} autoFocus={chatOpen} onActive={() => setChatOpen(true)} />

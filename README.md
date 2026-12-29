@@ -66,12 +66,14 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 - **Hackable by default**
   App connections via MCP, skills, hooks, extensions, themes — plus JSON-RPC / FS-RPC modes and an SDK for embedding.
 
-- **Pizza Radar**
-  In a local SQLite workspace, open Radar beside the scheduler and choose **New watch**. Radar suggests a repository, default branch and tracked GitHub Actions workflows from your checkout. You can also draft a watch in chat with `_radar propose pizza-agent/pizza ci.yaml main 5`. Sign in with GitHub CLI (`gh`), preview the workflow, compare alert counts for different delays and confirm. Estimates use up to 100 runs from the past seven days and may miss reruns.
+- **PR & CI tracking**
+  In a local SQLite workspace, open the pull request icon beside the clock or choose **PR & CI tracking** from the **+** menu. Sign in with GitHub CLI (`gh`) first. Monitoring makes no model calls.
 
-  **Pull requests** shows CI and merge conflicts separately. By default, a successful `gh pr create` or `git push` from a Pizza chat links an identifiable PR on the workspace’s GitHub.com origin to that chat. You can also paste a PR URL. The gateway follows it for up to 14 days after the last link, or until it closes, merges or you stop tracking it. Turning off automatic tracking affects future commands. Radar stores status changes and up to ten failing check names locally, without job logs. Analysis and fix actions verify the latest commits and fill a draft for you to review and send.
+  After a successful `gh pr create` or `git push` in chat, Pizza automatically follows an identifiable PR on the checkout’s GitHub.com origin. You can also choose **Track PR** and paste a link. The original chat shows checks and merge conflicts. Click that row to see details or draft an investigation or repair request. Pizza verifies the latest commits before preparing a draft for you to review and send. It stores status changes and up to ten failing check names locally, without job logs.
 
-  While the gateway is online, Radar checks the latest branch commit every two minutes and again at the alert deadline. Persistent failures appear in the inbox and close on recovery. Monitoring makes no model calls. You can check a watch immediately, adjust its delay, or restore an ignored alert from history. Deleting a watch preserves its history.
+  PRs move to **History** when merged, closed, manually stopped or 14 days after the last link. You can resume a stopped PR there. Turning off automatic tracking only affects future commands.
+
+  Choose **CI alerts** to watch a GitHub Actions workflow. Pizza suggests a repository, default branch and tracked workflows from the checkout. You can also draft a watch in chat with `_radar propose pizza-agent/pizza ci.yaml main 5`. Preview alert counts for different delays before confirming. Estimates use up to 100 runs from the past seven days and may miss reruns. While online, the gateway checks the latest branch commit every two minutes and at the alert deadline. Alerts open on persistent failure and close on recovery. You can pause a watch, adjust its delay or restore an ignored alert from history. Deleting a watch preserves its history.
 
 ## Quick Start
 

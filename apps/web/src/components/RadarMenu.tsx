@@ -1,33 +1,32 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, GitPullRequest, CheckCircle2, FileText, History, Inbox, Plus, Radar, Radio, ShieldCheck, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, GitPullRequest, History, Plus, Workflow, X } from "lucide-react";
 import type { RadarIncident, RadarPull, RadarPreview, RadarRequest, RadarResponse, RadarRule, RadarSnapshot, RadarSpec, RadarSuggestions } from "@tomsun28/pizza-protocol";
 import { OpenWorkspaceContext } from "@/lib/open-workspace-context";
 import { suggestedSpec } from "@/lib/radar";
-import { pullDraft, type RadarFeed } from "@/lib/radar-pulls";
+import { isTracking, pullDraft, pullLink, visiblePulls, type RadarFeed } from "@/lib/radar-pulls";
 import { repairPlan } from "@/lib/radar-repair";
 import { saveDraft } from "@/lib/composer-drafts";
 import { isTauri } from "@/lib/platform";
 import { gitWorktreeCreate, gitWorktreeList, sendCommandAwait, subscribeEvents } from "@/lib/transport";
-import { resolveScheduleScope } from "@/lib/schedule-scope";
+import { Z } from "@/lib/z-index";
 import { cn } from "@/lib/utils";
-import { Button, Modal } from "./ui";
-import type { RadarPage } from "./radar/Records";
+import { Button, MiniSwitch } from "./ui";
 import { ErrorText } from "./radar/shared";
 
 const PullList = lazy(() => import("./radar/PullList"));
 const Records = lazy(() => import("./radar/Records"));
 const WatchForm = lazy(() => import("./radar/WatchForm"));
 
-const pages = { inbox: Inbox, pulls: GitPullRequest, rules: Radio, history: History };
+type Page = "overview" | "track" | "history";
 type Action = Exclude<RadarRequest, { op: "suggest" | "list" }>;
-type Notice = { key: "enabled" | "updated" | "checkedNow" } | { key: "mutedHint"; id: string };
+type Notice = { key: "enabled" | "updated" | "checkedNow" } | { key: "mutedHint"; id: string } | { key: "stopped"; url: string };
 
 function DraftPreview({ text, close }: { text: string; close: () => void }) {
 	const { t } = useTranslation();
 	const [copied, setCopied] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
-	return <div className="mt-2 space-y-2 rounded-lg bg-surface p-3 text-xs">
+	return <div className="mt-2 space-y-2 rounded-lg bg-surface-2 p-2 text-xs">
 		<div className="flex items-center gap-3">
 			<span className="flex-1">{t("radar.keptDraft")}</span>
 			<Button size="sm" variant="outline" onClick={async () => {
@@ -45,24 +44,51 @@ function DraftPreview({ text, close }: { text: string; close: () => void }) {
 	</div>;
 }
 
-export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
+function TrackForm({ disabled, busy, onTrack }: {
+	disabled: boolean;
+	busy: boolean;
+	onTrack: (url: string) => void;
+}) {
+	const { t } = useTranslation(undefined, { keyPrefix: "radar" });
+	const [url, setUrl] = useState("");
+	return <form className="space-y-2 p-2" onSubmit={e => {
+		e.preventDefault();
+		if (!disabled && url.trim()) onTrack(url.trim());
+	}}>
+		<input autoFocus type="url" required spellCheck={false} value={url} disabled={busy}
+			className="h-9 w-full min-w-0 rounded-lg border border-border bg-bg px-2.5 text-xs outline-none focus:border-accent"
+			aria-label={t("prLink")} placeholder={t("prLink")} onChange={e => setUrl(e.target.value)} />
+		<div className="flex flex-wrap items-center gap-2">
+			<p className="min-w-36 flex-1 text-[11px] leading-relaxed text-muted">{t("pullHint")}</p>
+			<Button type="submit" size="sm" tone="accent" loading={busy} disabled={disabled || !url.trim()}>{t("track")}</Button>
+		</div>
+	</form>;
+}
+
+export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming, open, onOpenChange: setOpen }: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
 	onFeed?: (feed: RadarFeed) => void;
 	streaming?: boolean;
-	workspace?: string | null;
+	workspace: string;
 	disabled: boolean;
 	analyze: (text: string) => boolean;
 }) {
-	const workspaceId = resolveScheduleScope(workspace).scope === "workspace" ? workspace : undefined;
-	const supported = Boolean(workspaceId && !workspaceId.startsWith("remote://"));
+	const workspaceId = workspace;
 	const { t, i18n } = useTranslation(undefined, { keyPrefix: "radar" });
-	const [open, setOpen] = useState(false);
+	const wrapper = useRef<HTMLDivElement>(null);
+	const trigger = useRef<HTMLButtonElement>(null);
+	const panel = useRef<HTMLDivElement>(null);
+	const scroll = useRef<HTMLDivElement>(null);
+	const panelId = useId();
 	const [data, setData] = useState<RadarSnapshot>();
 	const [draftText, setDraftText] = useState("");
 	const preparing = useRef<AbortController>();
 	useEffect(() => () => preparing.current?.abort(), []);
 	const [focus, setFocus] = useState<string>();
-	const [page, setPage] = useState<RadarPage>("inbox");
+	const [page, setPage] = useState<Page>("overview");
 	const [spec, setSpec] = useState<RadarSpec>();
+	const editingWatch = !!spec;
 	const [local, setLocal] = useState<RadarSuggestions>();
 	const untouched = useRef(false);
 	const rulesRef = useRef<RadarRule[]>([]);
@@ -102,7 +128,7 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 
 	const cancelList = useCallback(() => latestList.current?.abort(), []);
 	useEffect(() => {
-		if (disabled || !supported || busy) return;
+		if (disabled || busy) return;
 		void refresh();
 		const timer = setInterval(() => void refresh(), open ? 10000 : 60000);
 		const unsub = subscribeEvents(event => {
@@ -113,10 +139,10 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 			cancelList();
 			void unsub.then(stop => stop()).catch(() => {});
 		};
-	}, [disabled, supported, busy, open, refresh, cancelList]);
+	}, [disabled, busy, open, refresh, cancelList]);
 
 	useEffect(() => {
-		if (!open || disabled) return;
+		if (!open || disabled || !editingWatch) return;
 		let stale = false;
 		void request({ op: "suggest" }).then(result => {
 			if (!stale && "workflows" in result) {
@@ -126,7 +152,7 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 			}
 		}).catch(() => { /* Manual entry is always available. */ });
 		return () => { stale = true; };
-	}, [open, disabled, request]);
+	}, [open, disabled, request, editingWatch]);
 
 	useEffect(() => {
 		if (!notice) return;
@@ -134,10 +160,14 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 		return () => clearTimeout(timer);
 	}, [notice]);
 
+	useLayoutEffect(() => {
+		if (scroll.current && (notice || draftText || error)) scroll.current.scrollTop = 0;
+	}, [notice, draftText, error]);
+
 	const lastUnread = useRef(new Set<string>());
 	useEffect(() => {
 		if (!data) return;
-		const unread = [...data.items.filter(i => i.state === "open" && !i.read), ...data.pulls.filter(p => !p.read && p.until > Date.now())];
+		const unread = [...data.items.filter(i => i.state === "open" && !i.read), ...data.pulls.filter(p => !p.read && isTracking(p))];
 		if (unread.some(i => !lastUnread.current.has(i.id)) && typeof BroadcastChannel !== "undefined") {
 			const channel = new BroadcastChannel("pizza-radar");
 			channel.postMessage({ unread: unread.length });
@@ -146,48 +176,97 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 		lastUnread.current = new Set(unread.map(i => i.id));
 	}, [data]);
 
-	const showPull = useCallback((id: string) => {
-		setSpec(undefined);
-		setPreview(undefined);
-		setEditing(undefined);
-		setError("");
-		setNotice(undefined);
-		setPage("pulls");
-		setFocus(id);
-		setOpen(true);
-	}, []);
-	useEffect(() => {
-		if (workspaceId && data && !streaming && !disabled) {
-			onFeed?.({ workspace: workspaceId, pulls: data.pulls, open: showPull });
-		}
-	}, [onFeed, workspaceId, data, streaming, disabled, showPull]);
-
-	if (!supported) return null;
-	const pullUnread = data?.pulls.filter(p => !p.read && p.until > Date.now()).length ?? 0;
-	const inboxUnread = data?.items.filter(i => i.state === "open" && !i.read).length ?? 0;
-	const unread = inboxUnread + pullUnread;
-	const degraded = Object.values(data?.health ?? {}).some(h => h.error);
-	const locked = disabled || busy || !data?.owner || !!loadError;
-
-	function goTo(target: RadarPage | "new", draft?: RadarSpec) {
+	const goTo = useCallback((target: Page | "new", draft?: RadarSpec, id?: string) => {
 		setDraftText("");
-		setFocus(undefined);
+		setFocus(id);
 		setError("");
 		setNotice(undefined);
 		setPreview(undefined);
 		untouched.current = target === "new" && !draft;
 		setEditing(undefined);
-		setSpec(target === "new" ? draft ?? suggestedSpec(local, data?.rules) : undefined);
-		if (target !== "new") setPage(target);
-	}
+		setSpec(target === "new" ? draft ?? suggestedSpec(local, rulesRef.current) : undefined);
+		setPage(target === "new" ? "overview" : target);
+	}, [local]);
+
+	const showPull = useCallback((id: string) => {
+		const pull = data?.pulls.find(p => p.id === id);
+		goTo(pull && !isTracking(pull) ? "history" : "overview", undefined, id);
+		setOpen(true);
+	}, [data, goTo, setOpen]);
+	useEffect(() => {
+		if (data && !streaming && !disabled) onFeed?.({ workspace, pulls: data.pulls, open: showPull });
+	}, [onFeed, workspace, data, streaming, disabled, showPull]);
+
+	useLayoutEffect(() => {
+		if (open) return;
+		preparing.current?.abort();
+		goTo("overview");
+	}, [open, goTo]);
+	const dismiss = useCallback(() => setOpen(false), [setOpen]);
+	const home = page === "overview" && !spec;
+	useEffect(() => {
+		if (!open) return;
+		const outside = (e: Event) => {
+			if (!wrapper.current?.contains(e.target as Node)) dismiss();
+		};
+		const escape = (e: KeyboardEvent) => {
+			if (e.key !== "Escape" || e.isComposing) return;
+			e.preventDefault();
+			e.stopPropagation();
+			if (draftText) setDraftText("");
+			else if (!home && !busy) goTo("overview");
+			else dismiss();
+			trigger.current?.focus();
+		};
+		document.addEventListener("pointerdown", outside, true);
+		document.addEventListener("focusin", outside, true);
+		document.addEventListener("keydown", escape, true);
+		return () => {
+			document.removeEventListener("pointerdown", outside, true);
+			document.removeEventListener("focusin", outside, true);
+			document.removeEventListener("keydown", escape, true);
+		};
+	}, [open, home, busy, draftText, goTo, dismiss]);
+
+	// Keep the menu anchored to the composer as the window or side panes resize.
+	useLayoutEffect(() => {
+		const anchor = wrapper.current;
+		const menu = panel.current;
+		if (!open || !anchor || !menu) return;
+		const fit = () => {
+			const rect = anchor.getBoundingClientRect();
+			menu.style.left = Math.min(0, window.innerWidth - rect.left - menu.offsetWidth - 12) + "px";
+			menu.style.maxHeight = Math.max(100, rect.top - 20) + "px";
+		};
+		fit();
+		const resize = new ResizeObserver(fit);
+		resize.observe(menu);
+		if (anchor.parentElement?.parentElement) resize.observe(anchor.parentElement.parentElement);
+		window.addEventListener("resize", fit);
+		return () => {
+			resize.disconnect();
+			window.removeEventListener("resize", fit);
+		};
+	}, [open]);
+
+	const history = page === "history";
+	const pulls = open ? visiblePulls(data?.pulls ?? [], history, focus) : [];
+	const unread = (data?.pulls.filter(p => !p.read && isTracking(p)).length ?? 0) +
+		(data?.items.filter(i => i.state === "open" && !i.read).length ?? 0);
+	const degraded = Object.values(data?.health ?? {}).some(h => h.error) ||
+		data?.pulls.some(p => isTracking(p) && data.pullHealth[p.id]?.error);
+	const locked = disabled || busy || !data?.owner || !!loadError;
 
 	async function act(action: Action) {
 		if (locked) return false;
+		const controller = new AbortController();
+		preparing.current = controller;
 		setPending(action);
 		setError("");
 		setNotice(undefined);
 		try {
 			const result = await request(action);
+			if (controller.signal.aborted) return false;
 			if ("ticket" in result) {
 				untouched.current = false;
 				setSpec(result.spec);
@@ -199,13 +278,23 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 					setNotice({ key: "checkedNow" });
 				}
 				if (action.op === "enable" || action.op === "updateDelay") {
-					goTo("rules");
+					goTo("overview");
 					setNotice({ key: action.op === "enable" ? "enabled" : "updated" });
+				}
+				if (action.op === "trackPull") {
+					const url = action.url.trim().replace(/\/$/, "").toLowerCase();
+					const pull = result.pulls.find(p => pullLink(p) === url);
+					goTo(pull && !isTracking(pull) ? "history" : "overview", undefined, pull?.id);
+				}
+				if (action.op === "stopPull") {
+					const pull = result.pulls.find(p => p.id === action.id);
+					if (pull) setNotice({ key: "stopped", url: pullLink(pull) });
 				}
 				if (action.op === "mute") setNotice({ key: "mutedHint", id: action.incidentId });
 			}
 			return true;
 		} catch (e) {
+			if (controller.signal.aborted) return false;
 			setError(e instanceof Error ? e.message : String(e));
 			if (action.op === "enable" || action.op === "updateDelay") setPreview(undefined);
 			return false;
@@ -215,7 +304,7 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 	}
 
 	function fillDraft(text: string) {
-		if (analyze(text)) setOpen(false);
+		if (analyze(text)) dismiss();
 		else setDraftText(text);
 	}
 
@@ -238,7 +327,7 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 				(latest.merge !== "conflict" && latest.ci !== "failed")) throw new Error(t("pullChanged"));
 			fillDraft(pullDraft(latest, fix, i18n.language.startsWith("zh")));
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setPending(undefined);
 		}
@@ -265,7 +354,7 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 				saveDraft(created.path, { input, images: [], files: [] });
 				await openWorkspace(created.path);
 			}
-			setOpen(false);
+			dismiss();
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
@@ -273,60 +362,55 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 		}
 	}
 
-	return <>
-		<button type="button" title="Pizza Radar" aria-label="Pizza Radar" aria-haspopup="dialog" aria-expanded={open}
-			disabled={disabled} className="relative rounded-full p-1.5 text-muted hover:bg-surface hover:text-fg"
-			onClick={() => {
-				if (!spec && (unread || data?.pulls.length)) goTo(pullUnread || !inboxUnread ? "pulls" : "inbox");
-				setOpen(true);
-			}}>
-			<Radar className="size-4" />
-			{unread > 0 ? <span className="absolute -right-1 -top-1 min-w-3.5 rounded-full bg-danger px-0.5 text-center text-[10px] leading-[14px] text-white">{unread > 9 ? "9+" : unread}</span>
-				: (degraded || data?.draft) && <span className={cn("absolute right-0 top-0 size-2 rounded-full", degraded ? "bg-warning" : "bg-accent")} />}
+	const title = t(spec ? editing ? "editDelay" : "setup" : history ? "history" : page === "track" ? "track" : "title");
+	const checking = pending && pending !== "repair" ? pending : undefined;
+	const empty = !pulls.length && !data?.rules.length && !data?.draft;
+	return <div className="relative" ref={wrapper}>
+		<button type="button" ref={trigger} title={t("title")} aria-label={t("title")}
+			aria-description={unread ? t("unreadCount", { n: unread }) : undefined} aria-expanded={open}
+			aria-controls={open ? panelId : undefined} disabled={disabled}
+			className={cn("flex size-8 items-center justify-center rounded-full transition-colors disabled:opacity-40",
+				open ? "bg-surface text-fg" : "text-muted hover:bg-surface hover:text-fg")}
+			onClick={() => open ? dismiss() : setOpen(true)}>
+			<GitPullRequest className="size-4" />
+			{unread ? <span className="absolute right-0.5 top-0.5 size-2 rounded-full bg-danger" title={t("unreadCount", { n: unread })} />
+				: (degraded || data?.draft) && <span className={cn("absolute right-0.5 top-0.5 size-2 rounded-full", degraded ? "bg-warning" : "bg-accent")} />}
 		</button>
-		<Modal open={open} onClose={() => {
-			preparing.current?.abort();
-			setDraftText("");
-			setOpen(false);
-		}} title="Pizza Radar" size="lg">
-			<div className="flex max-h-[calc(100dvh-8rem)] min-w-0 flex-col text-sm text-fg" aria-busy={busy}>
-				{!spec && data && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-					<nav className="flex flex-wrap gap-1" aria-label="Radar">
-						{(Object.keys(pages) as RadarPage[]).map(key => {
-							const Icon = pages[key];
-							return <button key={key} type="button" disabled={busy} aria-pressed={page === key}
-								className="flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-fg/65 transition-colors hover:bg-surface aria-pressed:bg-surface-2 aria-pressed:text-fg"
-								onClick={() => goTo(key)}>
-								<Icon size={15} />{t(key)}
-								{key === "inbox" && inboxUnread > 0 && <span className="text-xs text-danger">{inboxUnread}</span>}
-								{key === "pulls" && pullUnread > 0 && <span className="text-xs text-danger">{pullUnread}</span>}
-								{key === "rules" && <span className="text-xs text-fg/60">{data.rules.length}</span>}
-							</button>;
-						})}
-					</nav>
-					<Button size="sm" tone="accent" disabled={locked} iconLeft={<Plus size={14} />} onClick={() => goTo("new")}>{t("new")}</Button>
-				</div>}
+		{open && <div ref={panel} id={panelId} role="dialog" aria-label={title} aria-busy={busy}
+			className={cn("absolute bottom-full left-0 mb-2 flex max-w-[calc(100vw-1.5rem)] flex-col rounded-xl border border-border bg-surface p-1 text-xs text-fg shadow-xl",
+				Z.menu, spec ? "w-[32rem]" : "w-96")}>
+			<div className="flex shrink-0 items-center gap-2 px-2 py-1.5">
+				{home ? <GitPullRequest className="size-3.5 shrink-0 text-accent" /> :
+					<button type="button" className="-ml-1 rounded p-1 text-muted hover:bg-surface-2 hover:text-fg" aria-label={t("back")}
+						disabled={busy} onClick={() => goTo("overview")}><ArrowLeft size={14} /></button>}
+				<h3 className="shrink-0 font-medium">{title}</h3>
+				{home && <>
+					<span className="hidden rounded-full bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted min-[410px]:block">
+						{i18n.t("schedule.scopeWorkspace")}
+					</span>
+					<button type="button" className="ml-auto flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] text-muted hover:bg-surface-2 hover:text-fg"
+						disabled={busy} onClick={() => goTo("history")}><History size={13} />{t("history")}</button>
+				</>}
+			</div>
+			<div ref={scroll} key={spec ? "new" : page} className={cn("min-h-0 overflow-y-auto overscroll-contain", !spec && "max-h-[26rem]")}>
 				{draftText && <DraftPreview key={draftText} text={draftText} close={() => setDraftText("")} />}
-				{(error || loadError) && <div role="alert" className="my-2 flex items-center gap-2 rounded-lg bg-danger/10 p-3 text-xs">
-					<AlertTriangle size={16} className="shrink-0 text-danger" />
+				{(error || loadError) && <div role="alert" className="mx-1 my-1 flex items-center gap-2 rounded-lg bg-danger/10 p-2 text-xs">
+					<AlertTriangle size={14} className="shrink-0 text-danger" />
 					<div className="min-w-0 flex-1 break-words"><ErrorText error={error || loadError} /></div>
 					{loadError && <Button size="sm" onClick={refresh}>{t("retryLoad")}</Button>}
 				</div>}
-				{data && (disabled || !data.owner || data.offline) && <p role="status" className="my-2 text-xs text-warning">{t(disabled ? "disconnected" : data.offline ? "offline" : "owner")}</p>}
-				{notice && <div role="status" className="mt-2 flex items-center gap-2 rounded-lg bg-accent/10 px-3 py-2 text-xs">
-					<CheckCircle2 size={15} className="shrink-0 text-accent" /><span className="flex-1">{t(notice.key)}</span>
+				{data && (disabled || !data.owner || data.offline) && <p role="status" className="px-2 py-1 text-warning">{t(disabled ? "disconnected" : data.offline ? "offline" : "owner")}</p>}
+				{notice && <div role="status" className="mx-1 my-1 flex items-center gap-2 rounded-lg bg-accent/10 px-2 py-1.5 text-[11px]">
+					<CheckCircle2 size={14} className="shrink-0 text-accent" /><span className="flex-1">{t(notice.key)}</span>
 					{notice.key === "mutedHint" && <button type="button" disabled={locked} className="text-accent underline" onClick={() => act({ op: "unmute", incidentId: notice.id })}>{t("undo")}</button>}
+					{notice.key === "stopped" && <button type="button" disabled={locked || data?.offline} className="text-accent underline" onClick={() => act({ op: "trackPull", url: notice.url })}>{t("undo")}</button>}
 					<button type="button" aria-label={t("closeNotice")} onClick={() => setNotice(undefined)}><X size={14} /></button>
 				</div>}
-				<div className="min-h-0 overflow-y-auto overscroll-contain px-0.5" key={spec ? "new" : page}>
-					{!data && !loadError && <p role="status" className="py-12 text-center text-fg/70">{t("loading")}</p>}
-					{!spec && degraded && page !== "rules" && <button type="button" className="mt-3 flex items-center gap-2 text-xs text-fg" onClick={() => goTo("rules")}>
-						<AlertTriangle size={15} className="text-warning" />{t("degraded")}
-					</button>}
-					{!spec && data?.draft && <button type="button" className="mt-3 flex w-full items-center gap-2 rounded-lg bg-accent/10 p-3 text-left text-xs text-accent" onClick={() => goTo("new", data.draft)}>
-						<FileText size={15} />{t("draft")} · {data.draft.repo}
-					</button>}
-					<Suspense fallback={<p role="status" className="py-12 text-center">{t("loading")}</p>}>
+				{!data && !loadError && <p role="status" className="px-2 py-3 text-muted">{t("loading")}</p>}
+				{home && data?.draft && <button type="button" disabled={locked} className="flex w-full items-center gap-2 rounded-lg p-2 text-left text-accent hover:bg-surface-2" onClick={() => goTo("new", data.draft)}>
+					<FileText size={14} />{t("draft")} · {data.draft.repo}
+				</button>}
+				<Suspense fallback={<p role="status" className="px-2 py-3 text-muted">{t("loading")}</p>}>
 					{data && (spec ? <WatchForm spec={spec} editing={editing} suggestions={local} rules={data.rules} preview={preview} busy={busy}
 						locked={locked || data.offline} onEdit={value => {
 							untouched.current = false;
@@ -335,22 +419,48 @@ export function RadarMenu({ workspace, disabled, analyze, onFeed, streaming }: {
 							if (!preview || preview.spec.repo !== value.repo || preview.spec.workflow !== value.workflow ||
 								preview.spec.branch !== value.branch) setPreview(undefined);
 						}}
-						onBack={() => goTo(page)} onPreview={value => act({ op: "preview", spec: value })} onEnable={ticket => act(editing
+						onPreview={value => act({ op: "preview", spec: value })} onEnable={ticket => act(editing
 							? { op: "updateDelay", ticket, ruleId: editing.id, revision: editing.revision }
 							: { op: "enable", ticket })} />
-						: page === "pulls" ? <PullList key={focus} data={data} focus={focus} locked={locked} act={act} prepare={preparePull} />
-						: <Records data={data} page={page} locked={locked} checking={pending && pending !== "repair" && pending.op === "check" ? pending.ruleId : undefined}
-							act={act} goTo={goTo} editDelay={rule => {
-								const { repo, workflow, branch, waitMinutes } = rule;
-								goTo("new", { repo, workflow, branch, waitMinutes });
-								setEditing(rule);
-							}} repair={isTauri() && openWorkspace ? repair : undefined} analyze={fillDraft} />)}
-					</Suspense>
-				</div>
-				{!spec && <p className="flex items-center gap-1.5 border-t border-border pt-3 text-[11px] text-fg/65">
-					<ShieldCheck size={14} />{t("noModel")}
-				</p>}
+						: page === "track" ? <TrackForm disabled={locked || data.offline} busy={busy} onTrack={url => act({ op: "trackPull", url })} />
+						: <>
+							{history && !pulls.length && !data.items.length && <p className="px-2 py-3 text-muted">{t("historyHint")}</p>}
+							{history && !!pulls.length && <h4 className="px-2 pt-2 text-[11px] text-muted">{t("pastPulls")}</h4>}
+							{!!pulls.length && <PullList key={focus} data={data} pulls={pulls} focus={focus} locked={locked}
+								checking={checking?.op === "refreshPull" ? checking.id : undefined} act={act} prepare={preparePull} />}
+							{(data.items.length > 0 || data.rules.length > 0) && <Records data={data} page={page} locked={locked}
+								checking={checking?.op === "check" ? checking.ruleId : undefined}
+								act={act} editDelay={rule => {
+									const { repo, workflow, branch, waitMinutes } = rule;
+									goTo("new", { repo, workflow, branch, waitMinutes });
+									setEditing(rule);
+								}} repair={isTauri() && openWorkspace ? repair : undefined} analyze={fillDraft} />}
+						</>)}
+				</Suspense>
+				{home && data && <>
+					<div className={cn("mx-1 flex items-center gap-3 px-1.5 py-2", !empty && "border-t border-border/60")}>
+						<div className="min-w-0 flex-1">
+							<span>{t("automatic")}</span>
+							<p className="mt-0.5 text-[10px] leading-4 text-muted">{t(data.autoTrack ? "automaticOn" : "automaticOff")}</p>
+						</div>
+						<MiniSwitch tone="accent" checked={data.autoTrack} disabled={locked}
+							aria-label={t("automatic")} onChange={enabled => void act({ op: "autoTrack", enabled })} />
+					</div>
+					<div className={cn("mx-1 border-t border-border/60 pt-1", !empty && "flex flex-wrap")}>
+						{(["track", "new"] as const).map(target => {
+							const Icon = target === "track" ? Plus : Workflow;
+							return <button type="button" key={target} disabled={locked} title={t(target === "track" ? "trackHint" : "workflowHint")} onClick={() => goTo(target)}
+								className={cn("flex items-start gap-2 rounded-lg px-2 py-2 text-left hover:bg-surface-2 disabled:opacity-40",
+									empty ? "w-full" : "flex-1 justify-center whitespace-nowrap")}>
+								<Icon size={14} className="mt-px shrink-0 text-muted" />
+								<span>{t(target)}{empty && <span className="mt-0.5 block text-[10px] leading-4 text-muted">
+									{t(target === "track" ? "trackHint" : "workflowHint")}
+								</span>}</span>
+							</button>;
+						})}
+					</div>
+				</>}
 			</div>
-		</Modal>
-	</>;
+		</div>}
+	</div>;
 }

@@ -1078,7 +1078,7 @@ export function getBuiltinCommandHelp(command: string): string | undefined {
 				"  EOF",
 			].join("\n");
 		case "radar":
-			return "_radar list | explain <incidentId> | propose <owner/repo> <workflow.yml or ID> [branch] [minutes]. Draft only. Review in Radar.";
+			return "_radar list | explain <incidentId> | propose <owner/repo> <workflow.yml or ID> [branch] [minutes]. Proposals are drafts. Review in PR & CI tracking.";
 		case "process":
 			return [
 				"_process start [--notify] 'shell command'   Start an interactive background task",

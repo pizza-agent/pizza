@@ -88,7 +88,7 @@ const META: Record<BuiltinCommand, BuiltinMeta> = {
 	_radar: {
 		description: "Inspect GitHub Actions alerts or propose a watch for user confirmation",
 		usage: "_radar list | explain <id> | propose <owner/repo> <workflow.yml> [branch] [minutes]",
-		classify: () => ({ category: "shell_safe", description: "Inspect or draft Radar watch" }),
+		classify: () => ({ category: "shell_safe", description: "Inspect GitHub checks or draft a CI alert" }),
 	},
 	_process: {
 		description: "Start an interactive command or manage background tasks in this workspace",

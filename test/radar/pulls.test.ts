@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { githubPull, pullSignal, pullUrl } from "../../src/core/radar/pulls.js";
 import { PullWatches, type PullChange } from "../../src/core/radar/pull-watches.js";
+import { visiblePulls } from "../../apps/web/src/lib/radar-pulls.js";
 import { DAY } from "../../src/core/radar/rules.js";
 
 const repo = "pizza-agent/pizza";
@@ -32,6 +33,36 @@ function mock() {
 	});
 	return { state, request };
 }
+
+describe("PR tracking menu", () => {
+	async function fixture() {
+		const { request } = mock();
+		const watches = new PullWatches({ now: () => 1, signal, live: () => true, save: c => watches.project(c) },
+			(t, s) => githubPull(t, s, request));
+		await watches.track(url, "chat");
+		return watches.snapshot().pulls[0];
+	}
+	it("keeps stopped, expired, merged and closed PRs in history, and preserves their chat links", async () => {
+		const pull = await fixture();
+		const history = [
+			{ ...pull, id: "expired", until: 100 },
+			{ ...pull, id: "closed", state: "closed" as const },
+			{ ...pull, id: "stopped", stopped: true },
+			{ ...pull, id: "merged", state: "merged" as const },
+		];
+		const pulls = [pull, ...history];
+		expect(visiblePulls(pulls, false, undefined, 100)).toEqual([pull]);
+		expect(visiblePulls(pulls, true, undefined, 100)).toEqual(history);
+		expect(visiblePulls(pulls, true, "merged", 100)[0]).toEqual(history[3]);
+	});
+	it("puts the PR opened from chat above unread PRs without changing the original snapshot", async () => {
+		const pull = await fixture();
+		const pulls = [{ ...pull, id: "seen", read: true }, pull, { ...pull, id: "clicked", read: true }];
+		expect(visiblePulls(pulls, false, undefined, 100).map(p => p.id)).toEqual([id, "seen", "clicked"]);
+		expect(visiblePulls(pulls, false, "clicked", 100).map(p => p.id)).toEqual(["clicked", id, "seen"]);
+		expect(pulls.map(p => p.id)).toEqual(["seen", id, "clicked"]);
+	});
+});
 
 describe("PR signals", () => {
 	it("requires the creation command and an unambiguous GitHub output URL", () => {

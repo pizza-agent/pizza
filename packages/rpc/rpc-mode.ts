@@ -2171,7 +2171,7 @@ export async function runRpcModeWithFacade(
 		}
 
 			case "radar": {
-				if (!radar || !schedulerWorkspaceId) return error(id, "radar", "Radar requires a local SQLite workspace");
+				if (!radar || !schedulerWorkspaceId) return error(id, "radar", "PR & CI tracking requires a local SQLite workspace");
 				if (!workspaceIdMatches(command.workspaceId, schedulerWorkspaceId)) return error(id, "radar", "Workspace mismatch");
 				if (command.request.op === "suggest") return success(id, "radar", await radarSuggestions(facade.runtime.cwd));
 				return success(id, "radar", await radar.handle(command.request, displayedSession().getDescriptor().session_id));

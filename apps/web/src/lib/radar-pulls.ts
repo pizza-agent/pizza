@@ -7,6 +7,16 @@ export interface RadarFeed {
 	open: (id: string) => void;
 }
 
+export function isTracking(pull: RadarPull, now = Date.now()) {
+	return !pull.stopped && pull.until > now && (pull.state === "open" || pull.state === "draft");
+}
+
+// Keep a link from chat on its target even when a different PR updates.
+export function visiblePulls(pulls: RadarPull[], history: boolean, focus?: string, now = Date.now()) {
+	const rank = (p: RadarPull) => p.id === focus ? 0 : !history && !p.read ? 1 : 2;
+	return pulls.filter(p => isTracking(p, now) !== history).sort((a, b) => rank(a) - rank(b));
+}
+
 export function pullTimeline(items: TimelineItem[], feed?: RadarFeed, sessionId?: string) {
 	if (!feed || !sessionId) return items;
 	const notices: TimelineItem[] = [];
