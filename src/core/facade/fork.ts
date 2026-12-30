@@ -53,10 +53,8 @@ export function prepareForkedSession(options: {
 		}
 
 		const sourceDescriptor = sourceProjection.getDescriptor();
-		const forkAtEventId =
-			sourceDescriptor.event_range.end_event_id === "HEAD"
-				? sourceStore.head ?? sourceDescriptor.event_range.start_event_id
-				: sourceDescriptor.event_range.end_event_id;
+		const latestSourceEvent = sourceStore.query({ session_id: sourceDescriptor.session_id, reverse: true, limit: 1 })[0];
+		const forkAtEventId = latestSourceEvent?.event_id ?? sourceDescriptor.fork_at_event_id ?? sourceStore.head ?? "ORIGIN";
 		const sourceRef = {
 			workspace_id: source.workspaceId,
 			session_id: source.sessionId,
@@ -75,7 +73,7 @@ export function prepareForkedSession(options: {
 				fork_at_event_id: forkAtEventId,
 				source_ref: sourceRef,
 			},
-			thread_id: forked.thread_id,
+			session_id: forked.session_id,
 		});
 	} finally {
 		sourceSessionManager.dispose();

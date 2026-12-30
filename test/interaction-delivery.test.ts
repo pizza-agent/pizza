@@ -37,13 +37,13 @@ describe("interaction delivery lifecycle", () => {
 			busy = false;
 		const error = vi.fn();
 		const prompt = vi.fn(async (text: string) => {
-			store.append({ type: "USER_MESSAGE", actor_id: "user", thread_id: active, payload: { content: text } });
+			store.append({ type: "USER_MESSAGE", actor_id: "user", session_id: active, payload: { content: text } });
 		});
 		const facade = {
 			get isRunning() {
 				return busy;
 			},
-			runtime: { getProjection: () => ({ getDescriptor: () => ({ thread_id: active }) }) },
+			runtime: { getProjection: () => ({ getDescriptor: () => ({ session_id: active }) }) },
 			prompt,
 		} as unknown as SessionFacade;
 		const service = new InteractionDelivery(store, facade, error);
@@ -60,14 +60,14 @@ describe("interaction delivery lifecycle", () => {
 			},
 		};
 	}
-	it("recovers a saved answer after restart and uses the original thread and input source", async () => {
+	it("recovers a saved answer after restart and uses the original session and input source", async () => {
 		const r = answer();
 		const { service, prompt } = setup();
 		service.resume();
 		await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
 		expect(prompt).toHaveBeenCalledWith(interactionReplyMessage(r), undefined, undefined, {
 			source: "interaction",
-			threadId: "a",
+			sessionId: "a",
 		});
 		service.resume();
 		expect(prompt).toHaveBeenCalledOnce();
@@ -77,7 +77,7 @@ describe("interaction delivery lifecycle", () => {
 		store.append({
 			type: "USER_MESSAGE",
 			actor_id: "user",
-			thread_id: "a",
+			session_id: "a",
 			payload: { content: interactionReplyMessage(r) },
 		});
 		const { service, prompt } = setup();
@@ -116,7 +116,7 @@ describe("interaction delivery lifecycle", () => {
 			on: (name: string, handler: Function) => handlers.set(name, handler),
 		} as never);
 		const context = {
-			sessionManager: { eventStore: store, projection: { getDescriptor: () => ({ thread_id: "a" }) } },
+			sessionManager: { eventStore: store, projection: { getDescriptor: () => ({ session_id: "a" }) } },
 		};
 		createInteraction(store, "a", "call", { title: "Name?", fields: [{ id: "name", type: "text", label: "Name" }] });
 		const runtime = { getProjection: () => context.sessionManager.projection, prompt: vi.fn(async () => {}) };
@@ -151,7 +151,7 @@ describe("interaction delivery lifecycle", () => {
 			createInteraction(store, "a", "two", { title: "Two", initiative: false, actions: [{ id: "go", label: "Go" }] }),
 		).toThrow("24 hours");
 		store.append({
-			type: "USER_MESSAGE", actor_id: "user", thread_id: "a",
+			type: "USER_MESSAGE", actor_id: "user", session_id: "a",
 			payload: { content: "show a form", interaction_origin: interactionOrigin("show a form", "rpc", true) },
 		});
 		expect(

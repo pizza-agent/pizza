@@ -39,6 +39,10 @@ function AppInner() {
 	const [waitingForWorkspace, setWaitingForWorkspace] = useState(true);
 	const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
 	const [streamingCwds, setStreamingCwds] = useState<Set<string>>(new Set());
+	// Track active streaming turns per workspace (cwd -> Set<sessionId>)
+	// so completing one session in a workspace never clears the sidebar pulse
+	// while another session in the same workspace is still streaming.
+	const streamingTurnsByCwdRef = useRef<Map<string, Set<string>>>(new Map());
 	const [returnWorkspace, setReturnWorkspace] = useState<{ cwd: string; label: string } | null>(null);
 	const { tells: gatewayTells, activeTells: activeGatewayTells } = useGatewayTells();
 	const [recoveringMainAgent, setRecoveringMainAgent] = useState(false);
@@ -571,20 +575,25 @@ function AppInner() {
 			if (cancelled) { un1(); return; }
 			unlisteners.push(un1);
 			const un2 = await subscribeEvents((event) => {
-				const typed = event as { type: string; _cwd?: string; thread_id?: string; payload?: unknown };
+				const typed = event as { type: string; _cwd?: string; session_id?: string; payload?: unknown };
 				// Track per-workspace streaming state for ALL workspaces
 				// so the sidebar can show blinking indicators even for
-				// non-active workspaces.
+				// non-active workspaces and across concurrent sessions.
 				if (typed._cwd && (typed.type === "AGENT_TURN_START" || typed.type === "AGENT_TURN_COMPLETED")) {
-					setStreamingCwds((prev) => {
-						const next = new Set(prev);
-						if (typed.type === "AGENT_TURN_START") {
-							next.add(typed._cwd!);
-						} else {
-							next.delete(typed._cwd!);
+					const turnKey = typed.session_id || "__default";
+					const map = streamingTurnsByCwdRef.current;
+					let set = map.get(typed._cwd);
+					if (typed.type === "AGENT_TURN_START") {
+						if (!set) {
+							set = new Set();
+							map.set(typed._cwd, set);
 						}
-						return next;
-					});
+						set.add(turnKey);
+					} else if (set) {
+						set.delete(turnKey);
+						if (set.size === 0) map.delete(typed._cwd);
+					}
+					setStreamingCwds(new Set(map.keys()));
 				}
 				// Only process state updates for the active workspace.
 				if (typed._cwd && !samePath(typed._cwd, workspace)) return;
@@ -594,7 +603,30 @@ function AppInner() {
 					stateAppliedSeqRef.current = stateRequestSeqRef.current;
 					setState((current) => {
 						const next = chatSessionTransition(typed, current ?? {});
-						return current && next ? { ...current, sessionId: next.sessionId, threadId: next.threadId } : current;
+						if (!current || !next) return current;
+						const nextIsStreaming = next.preserveHistory
+							? current.isStreaming
+							: Boolean(current.runningSessionIds?.includes(next.sessionId));
+						return { ...current, sessionId: next.sessionId, isStreaming: nextIsStreaming };
+					});
+				}
+				if (typed.type === "AGENT_TURN_START" || typed.type === "AGENT_TURN_COMPLETED") {
+					const turnSessionId = typed.session_id;
+					setState((current) => {
+						if (!current) return current;
+						const running = new Set(current.runningSessionIds ?? []);
+						if (turnSessionId) {
+							if (typed.type === "AGENT_TURN_START") running.add(turnSessionId);
+							else running.delete(turnSessionId);
+						}
+						const matchesDisplayed = !turnSessionId || turnSessionId === current.sessionId;
+						return {
+							...current,
+							runningSessionIds: Array.from(running),
+							isStreaming: matchesDisplayed
+								? typed.type === "AGENT_TURN_START"
+								: current.isStreaming,
+						};
 					});
 				}
 				// Refresh state on model/thinking changes, and when the agent

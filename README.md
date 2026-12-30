@@ -34,11 +34,7 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
   In Pizza, you do not need to manually create a new session. Think of it as a long-term task for a friend you can chat with for ten years. A friend will manage their own context.
 
 - **Nightly dreams**
-  Enabled by default under **Agent profile → Journal**. Between 03:00 and 06:00 local time, Main or its gateway must be online. After 30 idle minutes, Main merges duplicates, clears explicitly expired entries and prunes stale index links locally, even on days without chats.
-
-  If you chatted yesterday, Main sends excerpts, selected memories and open items to your current model at most once per night. Usage charges may apply. It extracts durable facts, consolidates equivalent entries and uses explicit corrections or retractions to revise old memories. Uncertain changes go into the journal for review. Age alone never invalidates a preference.
-
-  This applies to standalone bullets in your profile, topic files and `memory/dreams/notes.md`. Protect an entry with `- [pinned] ...` or append `[expires: 2026-12-31]` for a last valid date. Identity, past journal entries, prose and `_context` pins are preserved. The journal reports counts. To recover a removed line, copy it from `.dream-recovery/review-YYYY-MM-DD.json` under Main using the saved filename and line number. Reviews exclude these records and purge them on the next run after seven days. Original conversations stay in the event log.
+  While you sleep (03:00–06:00 local time, when idle), Main automatically merges duplicate memories, clears expired entries, and distills durable facts from yesterday's conversations into your profile and journal. Pinned items (`- [pinned] ...`) and original event logs stay untouched, and removed lines remain recoverable for seven days.
 
 - **Extreme token efficiency**
   One tool means one small schema on every call — the model never carries a pile of tool definitions. And when context fills up it compacts automatically: old tool results masked for free, a summary only when needed.
@@ -74,14 +70,6 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 ### Desktop
 
 Download the installer for your platform (macOS / Linux / Windows) from [GitHub Releases](https://github.com/pizza-agent/pizza/releases), install and launch.
-
-### Background tasks
-
-Open the terminal at the top right of a project workspace, select the **Background tasks** tab and run `npm run dev`. Hide the panel or switch chats while it runs. Click the background command count above the message box to see running commands. Click a command to inspect its output or the square at the end of its row to stop it. Output is read-only until you choose **Take control**. You can stop the process tree, rerun a finished command or clear its record. Tasks and recent output live in memory until the workspace runtime exits.
-
-A chat `!command` can move to the background from its card and does so automatically after 10 seconds. Ordinary local agent commands without an explicit timeout move after 30 seconds. Both keep their original process and output streams. For keyboard input, start from the panel or ask the agent to use `_process start 'command'`. The agent can manage tasks with `_process list`, `read`, `wait`, `send` and `stop`.
-
-Model follow-up is off by default. The checkbox or `_process start --notify 'command'` requests a turn in the original chat on success or failure. Manual stops skip it. Only the task ID, state and exit code are included in the notification. The agent can read the output if needed.
 
 ### CLI
 

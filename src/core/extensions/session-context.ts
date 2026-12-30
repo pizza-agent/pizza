@@ -98,44 +98,25 @@ export class EventStoreExtensionSessionManager implements ExtensionSessionManage
 		// came after the most recent USER_MESSAGE, the session was just split
 		// (e.g. by a previous split within the same turn). Splitting again
 		// would only produce empty sessions and can cause the model to loop.
-		const currentThread = this.projection.getDescriptor().thread_id;
-		const current = (event: EventBase) => !event.thread_id || event.thread_id === currentThread;
+		const currentSessionId = this.sessionManager.getActiveSessionId() ?? this.projection.getDescriptor().session_id;
 		const recentUserMessages = this.eventStore.query({
+			session_id: currentSessionId,
 			reverse: true,
 			types: ["USER_MESSAGE"],
-		}).filter(current);
+		});
 		const recentBoundaries = this.eventStore.query({
+			session_id: currentSessionId,
 			reverse: true,
 			types: ["SESSION_BOUNDARY_INFERRED"],
-		}).filter(current);
+		});
 		const lastUserMsgSeq = recentUserMessages[0]?.sequence;
 		const lastBoundarySeq = recentBoundaries[0]?.sequence;
-		if (lastBoundarySeq !== undefined && lastUserMsgSeq !== undefined && lastBoundarySeq > lastUserMsgSeq) {
-			const activeId = this.sessionManager.getActiveSessionId();
-			return { session_id: activeId!, already_split: true };
-		}
-
-		// Find the most recent USER_MESSAGE — the new session should start from
-		// there so the model retains the current user request in context.
-		// query({ after }) is exclusive (sequence > ?), so we need the event
-		// immediately BEFORE the USER_MESSAGE as startEventId.
-		const userMessageId = recentUserMessages[0]?.event_id;
-		let startEventId: string | undefined;
-		if (userMessageId) {
-			const beforeUserMessage = this.eventStore.query({
-				before: userMessageId,
-				reverse: true,
-				limit: 1,
-			});
-			// If there's an event before USER_MESSAGE, use it as the exclusive
-			// start boundary. If USER_MESSAGE is the first event, use "ORIGIN"
-			// so the query includes everything from the beginning.
-			startEventId = beforeUserMessage[0]?.event_id ?? "ORIGIN";
+		if (lastBoundarySeq !== undefined && (lastUserMsgSeq === undefined || lastBoundarySeq > lastUserMsgSeq)) {
+			return { session_id: currentSessionId, already_split: true };
 		}
 
 		const desc = this.sessionManager.createSession("user_explicit", name, {
-			startEventId,
-			parentSessionId: this.sessionManager.getActiveSessionId(),
+			parentSessionId: currentSessionId,
 		});
 		this.eventStore.append({
 			actor_id: "runtime",
@@ -144,7 +125,7 @@ export class EventStoreExtensionSessionManager implements ExtensionSessionManage
 				reason: reason ?? "intent_shift",
 				new_session_id: desc.session_id,
 			},
-			thread_id: desc.thread_id,
+			session_id: desc.session_id,
 		});
 		return { session_id: desc.session_id };
 	}
@@ -197,7 +178,7 @@ export class EventStoreExtensionSessionManager implements ExtensionSessionManage
 	}
 
 	getLeafId(): string {
-		return this.getLeafEntry()?.id ?? this.projection.getDescriptor().event_range.start_event_id;
+		return this.getLeafEntry()?.id ?? this.projection.getDescriptor().fork_at_event_id ?? "ORIGIN";
 	}
 
 	getLeafEntry(): SessionEntry | undefined {
@@ -278,10 +259,9 @@ export class EventStoreExtensionSessionManager implements ExtensionSessionManage
 	private getSessionEvents(): EventBase[] {
 		const descriptor = this.projection.getDescriptor();
 		return this.eventStore.query({
-			after: descriptor.event_range.start_event_id === "ORIGIN" ? undefined : descriptor.event_range.start_event_id,
-			before: descriptor.event_range.end_event_id === "HEAD" ? undefined : descriptor.event_range.end_event_id,
+			session_id: descriptor.session_id,
 			reverse: false,
-		}).filter((event) => !event.thread_id || event.thread_id === descriptor.thread_id);
+		});
 	}
 
 	private eventToEntry(event: EventBase): SessionEntry | undefined {

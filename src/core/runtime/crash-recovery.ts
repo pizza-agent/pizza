@@ -34,8 +34,8 @@ import type { EventBase } from "../event-store/types.js";
 export interface CrashRecoveryResult {
 	/** Compensated tool calls (one TOOL_EXECUTION_END each). */
 	compensated_tool_call_ids: string[];
-	/** Threads that received a compensating AGENT_TURN_COMPLETED. */
-	completed_thread_ids: string[];
+	/** Sessions that received a compensating AGENT_TURN_COMPLETED. */
+	completed_session_ids: string[];
 }
 
 interface ToolCallBlock {
@@ -69,7 +69,7 @@ function toolCallsOf(event: EventBase): Array<{ id: string; name: string; argume
 interface MessageToolCallRow {
 	sequence: number;
 	event_id: string;
-	thread_id?: string;
+	session_id?: string;
 	caused_by?: string;
 	call: { id: string; name: string; arguments: Record<string, unknown> };
 }
@@ -89,11 +89,8 @@ function isPayloadProjectingStore(store: EventStore): store is PayloadProjecting
  * events. Idempotent: a second run finds no unresolved calls and does nothing.
  */
 export function recoverDanglingTurnState(store: EventStore): CrashRecoveryResult {
-	const result: CrashRecoveryResult = { compensated_tool_call_ids: [], completed_thread_ids: [] };
+	const result: CrashRecoveryResult = { compensated_tool_call_ids: [], completed_session_ids: [] };
 
-	// Only assistant messages containing tool calls matter; the SQLite fast
-	// path returns flattened (message, call) rows — generic stores fall back
-	// to parsing AGENT_MESSAGE_END payloads and flattening here.
 	const callRows: MessageToolCallRow[] = isPayloadProjectingStore(store)
 		? store.messageToolCallRows()
 		: store
@@ -102,7 +99,7 @@ export function recoverDanglingTurnState(store: EventStore): CrashRecoveryResult
 					toolCallsOf(messageEnd).map((call) => ({
 						sequence: messageEnd.sequence,
 						event_id: messageEnd.event_id,
-						thread_id: messageEnd.thread_id,
+						session_id: messageEnd.session_id,
 						caused_by: messageEnd.caused_by,
 						call,
 					})),
@@ -128,9 +125,9 @@ export function recoverDanglingTurnState(store: EventStore): CrashRecoveryResult
 					.filter((id): id is string => typeof id === "string"),
 			);
 
-	// Threads whose dangling message needs a compensating turn completion:
-	// thread_id → sequence of the latest dangling AGENT_MESSAGE_END.
-	const interruptedThreads = new Map<string | undefined, number>();
+	// Sessions whose dangling message needs a compensating turn completion:
+	// session_id → sequence of the latest dangling AGENT_MESSAGE_END.
+	const interruptedSessions = new Map<string | undefined, number>();
 
 	for (const row of callRows) {
 		const call = row.call;
@@ -142,7 +139,7 @@ export function recoverDanglingTurnState(store: EventStore): CrashRecoveryResult
 				type: "TOOL_EXECUTION_START",
 				payload: { tool_call_id: call.id, tool_name: call.name, arguments: call.arguments },
 				caused_by: row.event_id,
-				thread_id: row.thread_id,
+				session_id: row.session_id,
 			});
 		}
 		store.append({
@@ -156,28 +153,26 @@ export function recoverDanglingTurnState(store: EventStore): CrashRecoveryResult
 				duration_ms: 0,
 			},
 			caused_by: row.event_id,
-			thread_id: row.thread_id,
+			session_id: row.session_id,
 		});
 		result.compensated_tool_call_ids.push(call.id);
 		resolvedIds.add(call.id);
 
-		const prev = interruptedThreads.get(row.thread_id) ?? -1;
-		if (row.sequence > prev) interruptedThreads.set(row.thread_id, row.sequence);
+		const prev = interruptedSessions.get(row.session_id) ?? -1;
+		if (row.sequence > prev) interruptedSessions.set(row.session_id, row.sequence);
 	}
 
-	// Close interrupted turns so settled-state queries (last USER_MESSAGE vs last
-	// AGENT_TURN_COMPLETED) do not consider the crashed turn still in flight.
-	for (const [threadId, danglingSeq] of interruptedThreads) {
+	for (const [sessionId, danglingSeq] of interruptedSessions) {
 		const laterCompletion = store
-			.query({ types: ["AGENT_TURN_COMPLETED"], thread_id: threadId, after_sequence: danglingSeq, limit: 1 });
+			.query({ types: ["AGENT_TURN_COMPLETED"], session_id: sessionId, after_sequence: danglingSeq, limit: 1 });
 		if (laterCompletion.length > 0) continue;
 		const completed = store.append({
 			actor_id: "runtime",
 			type: "AGENT_TURN_COMPLETED",
 			payload: { reason: "aborted", error_message: "Turn interrupted: process exited mid-turn (recovered on restart)." },
-			thread_id: threadId,
+			session_id: sessionId,
 		});
-		result.completed_thread_ids.push(threadId ?? completed.thread_id ?? "");
+		result.completed_session_ids.push(sessionId ?? completed.session_id ?? "");
 	}
 
 	return result;

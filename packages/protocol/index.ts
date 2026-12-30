@@ -310,14 +310,13 @@ export interface ModelTestResult {
 /** Captured before dispatch so replies do not follow the visible chat. */
 export interface DelegationOrigin {
 	workspaceId: string;
-	threadId: string;
 	sessionId: string;
 }
 
 export type RpcCommand =
 	// Prompting
 	| { id?: string; type: "delegation_reply"; message: string; origin: DelegationOrigin; inReplyTo: string }
-	| { id?: string; type: "prompt_audio"; audioB64: string; provider: string; modelId: string; sessionId: string; threadId?: string }
+	| { id?: string; type: "prompt_audio"; audioB64: string; provider: string; modelId: string; sessionId: string }
 	| { id?: string; type: "prompt"; message: string; images?: unknown[]; files?: unknown[]; streamingBehavior?: "steer" | "followUp" }
 	| { id?: string; type: "steer"; message: string; images?: unknown[]; files?: unknown[] }
 	| { id?: string; type: "follow_up"; message: string; images?: unknown[]; files?: unknown[] }
@@ -753,6 +752,8 @@ export interface RpcSessionState {
 	model?: ModelInfo;
 	thinkingLevel: ThinkingLevel;
 	isStreaming: boolean;
+	/** Session IDs currently streaming in this workspace (visible history-tree IDs + active raw IDs). */
+	runningSessionIds?: string[];
 	isCompacting: boolean;
 	sessionFile?: string;
 	sessionId: string;
@@ -761,7 +762,6 @@ export interface RpcSessionState {
 	 * use this instead of deriving from the first loaded chat item — items
 	 * shift with compaction/trim/cache state, the event-log title does not. */
 	sessionTitle?: string;
-	threadId?: string;
 	autoCompactionEnabled: boolean;
 	messageCount: number;
 	pendingMessageCount: number;
@@ -961,16 +961,16 @@ export type RpcResponse =
 /** A flattened history-tree node (one session), as returned by `history_tree list`. */
 export interface RpcHistoryTreeNode {
 	session_id: string;
-	thread_id: string;
 	name?: string;
 	created_at: number;
 	created_by: string;
+	status?: string;
 	parent_session_id?: string;
 	depth: number;
 	child_count: number;
 	is_active: boolean;
-	closed: boolean;
-	has_active_continuation?: boolean;
+	/** True while an agent turn is actively streaming in this session. */
+	is_streaming?: boolean;
 	/** Human-meaningful label: explicit name, else derived from the first user message. */
 	title?: string;
 	/** True when `title` was derived from content instead of an explicit name. */
@@ -1010,7 +1010,7 @@ export interface RpcForensicEvent {
 	timestamp: number;
 	actor_id: string;
 	caused_by?: string;
-	thread_id?: string;
+	session_id?: string;
 	payload: unknown;
 }
 

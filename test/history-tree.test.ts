@@ -62,7 +62,7 @@ class MemoryEventStore implements EventStore {
 			if (filter.before_sequence !== undefined && event.sequence >= filter.before_sequence) return false;
 			if (filter.types?.length && !filter.types.includes(event.type)) return false;
 			if (filter.actor_ids?.length && !filter.actor_ids.includes(event.actor_id)) return false;
-			if (filter.thread_id && event.thread_id !== filter.thread_id) return false;
+			if (filter.session_id && event.session_id !== filter.session_id) return false;
 			return true;
 		});
 		if (filter.reverse) result = [...result].reverse();
@@ -119,7 +119,7 @@ describe("history_tree", () => {
 		it("organizes sessions into a depth-first tree with child counts", () => {
 			const { store, sessionManager } = makeStore();
 			const root = sessionManager.getActiveSession().getDescriptor();
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "root task" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: root.session_id, payload: { content: "root task" } });
 
 			const child = sessionManager.createSession("user_explicit", "child-a");
 			const grandchild = sessionManager.forkFromSession(child.session_id);
@@ -158,12 +158,13 @@ describe("history_tree", () => {
 			store.append({
 				actor_id: "user",
 				type: "USER_MESSAGE",
+				session_id: root.session_id,
 				payload: { content: "Fix the flaky auth test in packages/rpc. It fails on CI sometimes." },
 			});
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "also check the retry path" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: root.session_id, payload: { content: "also check the retry path" } });
 
 			const named = sessionManager.createSession("user_explicit", "Release prep");
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "bump versions" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: named.session_id, payload: { content: "bump versions" } });
 
 			const nodes = buildHistoryTreeNodes(
 				sessionManager.listSessions(),
@@ -209,29 +210,22 @@ describe("history_tree", () => {
 			store.close();
 		});
 
-		it("reopens a closed session via fork and emits SESSION_JUMPED", () => {
+		it("switches directly to a previous session and emits SESSION_JUMPED without reopening", () => {
 			const { store, sessionManager } = makeStore();
 			const first = sessionManager.getActiveSession().getDescriptor();
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "old work" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: first.session_id, payload: { content: "old work" } });
 
-			// Creating a second session closes the first one
 			sessionManager.createSession("user_explicit", "second");
-			expect(sessionManager.getSession(first.session_id)!.event_range.end_event_id).not.toBe("HEAD");
 
 			const result = sessionManager.jumpToSession(first.session_id, "return to old work");
-			expect(result.reopened).toBe(true);
-			expect(result.descriptor.session_id).not.toBe(first.session_id);
-			expect(result.descriptor.parent_session_id).toBe(first.session_id);
-			// Reopened session preserves the source's start boundary
-			expect(result.descriptor.event_range.start_event_id).toBe(first.event_range.start_event_id);
-			expect(sessionManager.getActiveSessionId()).toBe(result.descriptor.session_id);
+			expect(result.reopened).toBe(false);
+			expect(result.descriptor.session_id).toBe(first.session_id);
+			expect(sessionManager.getActiveSessionId()).toBe(first.session_id);
 
 			const jumped = store.query({ types: ["SESSION_JUMPED"] });
 			expect(jumped).toHaveLength(1);
 			expect((jumped[0].payload as any).target_session_id).toBe(first.session_id);
-			expect((jumped[0].payload as any).reopened_as).toBe(result.descriptor.session_id);
 			expect((jumped[0].payload as any).reason).toBe("return to old work");
-			expect(store.query({ types: ["SESSION_FORKED"] })).toHaveLength(1);
 
 			sessionManager.dispose();
 			store.close();
@@ -242,39 +236,6 @@ describe("history_tree", () => {
 			expect(() => sessionManager.jumpToSession("sess_missing")).toThrow("Session not found");
 			sessionManager.dispose();
 			store.close();
-		});
-	});
-
-	describe("SessionManager.resolveSwitchTargetSession", () => {
-		it("reuses a hidden open continuation when switching a visible historical session", () => {
-			const store = new MemoryEventStore();
-			const sessionManager = new ProjectionSessionManager(store);
-			const first = sessionManager.getActiveSession().getDescriptor();
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "fixed target work" } });
-
-			const second = sessionManager.createSession("user_explicit", "second");
-			sessionManager.switchToExistingSession(first.session_id, "view historical session");
-			const continuation = sessionManager.ensureActiveSessionWritable("scheduled task")!;
-			expect(continuation.session_id).not.toBe(first.session_id);
-			expect(continuation.context_parent_session_id).toBe(first.session_id);
-
-			sessionManager.switchToExistingSession(second.session_id, "look elsewhere");
-			const resolved = sessionManager.resolveSwitchTargetSession(first.session_id);
-			expect(resolved.session_id).toBe(continuation.session_id);
-
-			const switched = sessionManager.switchToExistingSession(resolved.session_id, "history tree switch");
-			expect(switched.session_id).toBe(continuation.session_id);
-			expect(sessionManager.getActiveSessionId()).toBe(continuation.session_id);
-
-			const nodes = buildHistoryTreeNodes(
-				sessionManager.listSessions(),
-				sessionManager.getActiveSessionId(),
-				store,
-			);
-			expect(nodes.some((node) => node.session_id === continuation.session_id)).toBe(false);
-			expect(nodes.find((node) => node.session_id === first.session_id)?.is_active).toBe(true);
-
-			sessionManager.dispose();
 		});
 	});
 
@@ -297,7 +258,7 @@ describe("history_tree", () => {
 			const { store, sessionManager } = makeStore();
 			const extManager = makeExtManager(store, sessionManager);
 			const first = sessionManager.getActiveSession().getDescriptor();
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "fix cli/args.ts parsing" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: first.session_id, payload: { content: "fix cli/args.ts parsing" } });
 
 			sessionManager.createSession("user_explicit", "second topic");
 
@@ -311,8 +272,8 @@ describe("history_tree", () => {
 			expect(view!.messages.some((line) => line.includes("cli/args.ts"))).toBe(true);
 
 			const jump = historyTree.jump(first.session_id, "back to args work");
-			expect(jump.reopened).toBe(true);
-			expect(sessionManager.getActiveSessionId()).toBe(jump.session_id);
+			expect(jump.reopened).toBe(false);
+			expect(sessionManager.getActiveSessionId()).toBe(first.session_id);
 
 			const fork = historyTree.fork(first.session_id);
 			expect(fork.session_id).not.toBe(first.session_id);
@@ -329,7 +290,8 @@ describe("history_tree", () => {
 		it("lists the tree and filters by query", async () => {
 			const { store, sessionManager } = makeStore();
 			const extManager = makeExtManager(store, sessionManager);
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "authentication bug hunt" } });
+			const first = sessionManager.getActiveSession().getDescriptor();
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: first.session_id, payload: { content: "authentication bug hunt" } });
 			sessionManager.createSession("user_explicit", "unrelated");
 
 			const toolDef = createHistoryTreeToolDefinition();
@@ -365,7 +327,7 @@ describe("history_tree", () => {
 			const { store, sessionManager } = makeStore();
 			const extManager = makeExtManager(store, sessionManager);
 			const first = sessionManager.getActiveSession().getDescriptor();
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "original topic" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: first.session_id, payload: { content: "original topic" } });
 			sessionManager.createSession("user_explicit", "second");
 
 			const toolDef = createHistoryTreeToolDefinition();
@@ -389,7 +351,6 @@ describe("history_tree", () => {
 				ctx,
 			);
 			expect((jumpResult.content[0] as any).text).toContain(`Jumped to session ${first.session_id}`);
-			expect((jumpResult.content[0] as any).text).toContain("reopened");
 
 			const forkResult = await toolDef.execute(
 				"t3",
@@ -455,22 +416,22 @@ describe("history_tree", () => {
 	describe("buildSessionBreadcrumb", () => {
 		it("returns empty for single root with no children", () => {
 			const sessions = [
-				{ session_id: "s1", thread_id: "t1", workspace_id: "ws", event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" }, created_by: "user_explicit" as const, created_at: 1000 },
+				{ session_id: "s1", workspace_id: "ws", created_by: "user_explicit" as const, status: "active" as const, created_at: 1000 },
 			];
 			expect(buildSessionBreadcrumb(sessions, "s1")).toBe("");
 		});
 
 		it("returns empty when active session is missing", () => {
 			const sessions = [
-				{ session_id: "s1", thread_id: "t1", workspace_id: "ws", event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" }, created_by: "user_explicit" as const, created_at: 1000 },
+				{ session_id: "s1", workspace_id: "ws", created_by: "user_explicit" as const, status: "active" as const, created_at: 1000 },
 			];
 			expect(buildSessionBreadcrumb(sessions, "nonexistent")).toBe("");
 		});
 
 		it("returns breadcrumb for root with children", () => {
 			const sessions = [
-				{ session_id: "s1", thread_id: "t1", workspace_id: "ws", event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" }, created_by: "user_explicit" as const, created_at: 1000 },
-				{ session_id: "s2", thread_id: "t1", workspace_id: "ws", parent_session_id: "s1", event_range: { start_event_id: "e1", end_event_id: "HEAD" }, created_by: "fork" as const, created_at: 2000 },
+				{ session_id: "s1", workspace_id: "ws", created_by: "user_explicit" as const, status: "active" as const, created_at: 1000 },
+				{ session_id: "s2", workspace_id: "ws", parent_session_id: "s1", fork_at_event_id: "e1", created_by: "fork" as const, status: "active" as const, created_at: 2000 },
 			];
 			const crumb = buildSessionBreadcrumb(sessions, "s1");
 			expect(crumb).toContain("s1");
@@ -480,9 +441,9 @@ describe("history_tree", () => {
 
 		it("returns breadcrumb with branch chain for nested session", () => {
 			const sessions = [
-				{ session_id: "s1", thread_id: "t1", workspace_id: "ws", event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" }, created_by: "user_explicit" as const, created_at: 1000 },
-				{ session_id: "s2", thread_id: "t1", workspace_id: "ws", parent_session_id: "s1", event_range: { start_event_id: "e1", end_event_id: "HEAD" }, created_by: "fork" as const, created_at: 2000 },
-				{ session_id: "s3", thread_id: "t1", workspace_id: "ws", parent_session_id: "s2", event_range: { start_event_id: "e2", end_event_id: "HEAD" }, created_by: "fork" as const, created_at: 3000 },
+				{ session_id: "s1", workspace_id: "ws", created_by: "user_explicit" as const, status: "active" as const, created_at: 1000 },
+				{ session_id: "s2", workspace_id: "ws", parent_session_id: "s1", fork_at_event_id: "e1", created_by: "fork" as const, status: "active" as const, created_at: 2000 },
+				{ session_id: "s3", workspace_id: "ws", parent_session_id: "s2", fork_at_event_id: "e2", created_by: "fork" as const, status: "active" as const, created_at: 3000 },
 			];
 			const crumb = buildSessionBreadcrumb(sessions, "s3");
 			expect(crumb).toContain("s3");

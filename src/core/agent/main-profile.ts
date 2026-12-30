@@ -80,9 +80,9 @@ export async function writeMainDocument(input: MainAgentRoots | undefined, sourc
 }
 
 /** Match the app's introduction, never a generic card with a field called name. */
-export function isMainGreetingCard(store: EventStore, threadId: string, record: InteractionRecord): boolean {
+export function isMainGreetingCard(store: EventStore, sessionId: string, record: InteractionRecord): boolean {
 	const event = store.query({
-		types: ["USER_MESSAGE"], thread_id: threadId, before: record.id, reverse: true, limit: 1,
+		types: ["USER_MESSAGE"], session_id: sessionId, before: record.id, reverse: true, limit: 1,
 	})[0] as UserMessageEvent | undefined;
 	return event?.payload.interaction_origin === "requested" && isMainGreetingMessage(event.payload.content);
 }
@@ -90,7 +90,7 @@ export function isMainGreetingCard(store: EventStore, threadId: string, record: 
 /** Persist an explicit option even if the next model call fails. Free text
  * and hand-edited identities need interpretation in the conversation. */
 export async function saveMainGreetingChoice(
-	roots: MainAgentRoots, store: EventStore, threadId: string, record: InteractionRecord,
+	roots: MainAgentRoots, store: EventStore, sessionId: string, record: InteractionRecord,
 ): Promise<void> {
 	const { answer, card } = record;
 	if (answer?.kind !== "submit" || card.fields?.length !== 1 || card.actions?.length) return;
@@ -98,7 +98,7 @@ export async function saveMainGreetingChoice(
 	if (field.id !== "name" || field.type !== "select") return;
 	const name = field.options?.find((option) => option.id === answer.values.name)?.label.trim();
 	if (!name || !/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ·.'-]{0,39}$/u.test(name)) return;
-	if (!isMainGreetingCard(store, threadId, record)) return;
+	if (!isMainGreetingCard(store, sessionId, record)) return;
 	const soul = await readMainDocument(roots, "SOUL.md");
 	if (soul.content !== buildDefaultSoulTemplate()) return;
 	await writeMainDocument(roots, "SOUL.md", "# Identity\n\nName: " + name + "\n", soul.revision);

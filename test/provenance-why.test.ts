@@ -14,7 +14,7 @@ describe("provenance _why", () => {
 			actor_id: "user",
 			type: "USER_MESSAGE",
 			payload: { content: "fix the expired login redirect" },
-			thread_id: "thread-a",
+			session_id: "sess-a",
 		});
 		const intent = store.append({
 			actor_id: "coder_agent",
@@ -24,7 +24,7 @@ describe("provenance _why", () => {
 				tool_name: "cli",
 				arguments: { command: "_edit src/auth.ts --old x --new y" },
 			},
-			thread_id: "thread-a",
+			session_id: "sess-a",
 		});
 		const result = store.append({
 			actor_id: "runtime",
@@ -45,7 +45,7 @@ describe("provenance _why", () => {
 				duration_ms: 4,
 			},
 			caused_by: intent.event_id,
-			thread_id: "thread-a",
+			session_id: "sess-a",
 		});
 		const mutation = store.append({
 			actor_id: "runtime",
@@ -57,14 +57,14 @@ describe("provenance _why", () => {
 				tool_call_id: "tc_edit",
 			},
 			caused_by: result.event_id,
-			thread_id: "thread-a",
+			session_id: "sess-a",
 		});
 		return { user, intent, result, mutation };
 	}
 
 	it("builds a causal explanation for a changed path", () => {
 		seed();
-		const result = buildWhy(store, { path: "src/auth.ts", threadId: "thread-a" });
+		const result = buildWhy(store, { path: "src/auth.ts", sessionId: "sess-a" });
 		expect(result.title).toContain("src/auth.ts");
 		expect(result.markdown).toContain("fix the expired login redirect");
 		expect(result.markdown).toContain("Tool call: cli");
@@ -79,26 +79,26 @@ describe("provenance _why", () => {
 
 	it("finds provenance from a tool call id", () => {
 		seed();
-		const result = buildWhy(store, { toolCallId: "tc_edit", threadId: "thread-a" });
+		const result = buildWhy(store, { toolCallId: "tc_edit", sessionId: "sess-a" });
 		expect(result.targetEventId).toBeTruthy();
 		expect(result.markdown).toContain("Successfully edited src/auth.ts");
 	});
 
-	it("filters other threads and missing paths", () => {
+	it("filters other sessions and missing paths", () => {
 		seed();
-		expect(() => buildWhy(store, { path: "src/auth.ts", threadId: "thread-b" })).toThrow(/No provenance/);
-		expect(() => buildWhy(store, { path: "src/missing.ts", threadId: "thread-a" })).toThrow(/No provenance/);
+		expect(() => buildWhy(store, { path: "src/auth.ts", sessionId: "sess-b" })).toThrow(/No provenance/);
+		expect(() => buildWhy(store, { path: "src/missing.ts", sessionId: "sess-a" })).toThrow(/No provenance/);
 	});
 
 	it("caps the evidence list", () => {
 		seed();
-		const result = buildWhy(store, { path: "src/auth.ts", threadId: "thread-a", limit: 2 });
+		const result = buildWhy(store, { path: "src/auth.ts", sessionId: "sess-a", limit: 2 });
 		expect(result.evidence.length).toBeLessThanOrEqual(2);
 	});
 
 	it("does not leak raw tool output into the summary", () => {
 		seed();
-		const result = buildWhy(store, { path: "src/auth.ts", threadId: "thread-a" });
+		const result = buildWhy(store, { path: "src/auth.ts", sessionId: "sess-a" });
 		expect(result.markdown).not.toContain("@@ -1 +1 @@");
 	});
 });

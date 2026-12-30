@@ -100,17 +100,13 @@ export const whyCommand: CliCommandDefinition<WhyArgs> = {
 			return errorResult("_why is unavailable: this session is not backed by an EventStore.");
 		}
 		const descriptor = ctx.sessionManager.projection?.getDescriptor();
-		if (!descriptor?.thread_id) {
-			return errorResult("_why requires an event-store session with a thread id.");
+		if (!descriptor?.session_id) {
+			return errorResult("_why requires an event-store session with a session id.");
 		}
 		try {
 			const result = buildWhy(store, {
 				...params,
-				threadId: descriptor.thread_id,
-				sessionRange: {
-					startEventId: descriptor.event_range.start_event_id,
-					endEventId: descriptor.event_range.end_event_id,
-				},
+				sessionId: descriptor.session_id,
 			});
 			if (params.json) {
 				return {

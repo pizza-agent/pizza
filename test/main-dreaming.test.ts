@@ -40,8 +40,8 @@ describe("Main nightly dreams", () => {
 			model: () => ({ provider: "fake", model_id: "fake" }),
 		});
 	}
-	function user(content = "我喜欢中文回答", thread = "chat", timestamp = yesterday, background = false) {
-		store.append({ type: "USER_MESSAGE", actor_id: "user", thread_id: thread, timestamp,
+	function user(content = "我喜欢中文回答", session = "chat", timestamp = yesterday, background = false) {
+		store.append({ type: "USER_MESSAGE", actor_id: "user", session_id: session, timestamp,
 			payload: { content, interaction_origin: background ? "background" : "direct" } });
 	}
 	beforeEach(() => {
@@ -98,10 +98,10 @@ describe("Main nightly dreams", () => {
 		user("too old", "a", at(-1, 23, 59));
 		user("我住在香港", "a", at(0, 0));
 		user("我喜欢中文回答", "b");
-		store.append({ type: "AGENT_MESSAGE_END", actor_id: "coder_agent", thread_id: "a", timestamp: yesterday,
+		store.append({ type: "AGENT_MESSAGE_END", actor_id: "coder_agent", session_id: "a", timestamp: yesterday,
 			payload: { stop_reason: "stop", content: [{ type: "thinking", thinking: "hidden reasoning" }, { type: "text", text: "收到" }] } });
-		store.append({ type: "AGENT_TURN_COMPLETED", actor_id: "runtime", thread_id: "a", timestamp: yesterday, payload: { reason: "stop" } });
-		store.append({ type: "AGENT_TURN_COMPLETED", actor_id: "runtime", thread_id: "b", timestamp: yesterday, payload: { reason: "error", error_message: "private error" } });
+		store.append({ type: "AGENT_TURN_COMPLETED", actor_id: "runtime", session_id: "a", timestamp: yesterday, payload: { reason: "stop" } });
+		store.append({ type: "AGENT_TURN_COMPLETED", actor_id: "runtime", session_id: "b", timestamp: yesterday, payload: { reason: "error", error_message: "private error" } });
 		store.append({ type: "TOOL_EXECUTION_END", actor_id: "runtime", timestamp: yesterday, payload: { result: "private file" } });
 		user("scheduled work", "c", yesterday, true);
 		user("[interaction_response]\nprivate fields");

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	countDiffStats,
 	fileChangeFromMutationEvent,
-	fileChangesForThread,
+	fileChangesForSession,
 	fileChangesFromToolEnd,
 	mergeFileChanges,
 	parseFileChange,
@@ -121,12 +121,12 @@ describe("file change helpers", () => {
 		expect(merged[0]).toMatchObject({ additions: 1, deletions: 1, diff: fromEvent!.diff });
 	});
 
-	it("filters historical mutations to the active thread", () => {
+	it("filters historical mutations to the active session", () => {
 		const events = [
-			{ thread_id: "thread_a", payload: { path: "src/a.ts", operation: "modify", tool_call_id: "a" } },
-			{ thread_id: "thread_b", payload: { path: "src/leak.ts", operation: "modify", tool_call_id: "b" } },
+			{ session_id: "sess_a", payload: { path: "src/a.ts", operation: "modify", tool_call_id: "a" } },
+			{ session_id: "sess_b", payload: { path: "src/leak.ts", operation: "modify", tool_call_id: "b" } },
 		];
-		const changes = fileChangesForThread(events, "thread_a");
+		const changes = fileChangesForSession(events, "sess_a");
 		expect(changes).toHaveLength(1);
 		expect(changes[0].path).toBe("src/a.ts");
 	});

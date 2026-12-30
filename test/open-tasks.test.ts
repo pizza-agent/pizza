@@ -21,14 +21,14 @@ describe("Main open tasks", () => {
 	};
 	const tell: GatewayTellState = {
 		messageId: "out", from: "agent:/main", to: "/project", preview: "progress", state: "delivered",
-		origin: { workspaceId: "main", threadId: "a", sessionId: "A" }, createdAt: 2, updatedAt: 2,
+		origin: { workspaceId: "main", sessionId: "A" }, createdAt: 2, updatedAt: 2,
 	};
 	const question = { title: "Destination?", fields: [{ id: "city", type: "text", label: "City" }] };
 
-	it("projects active Main work across threads and excludes finished, expired or foreign items", () => {
+	it("projects active Main work across sessions and excludes finished, expired or foreign items", () => {
 		store.append({ type: "GOAL_CREATED", actor_id: "user", payload: { goal_id: "g", title: "work" } });
 		for (const id of ["waiting", "done"]) {
-			store.append({ type: "TASK_CREATED", actor_id: "agent", thread_id: "a",
+			store.append({ type: "TASK_CREATED", actor_id: "agent", session_id: "a",
 				payload: { task_id: id, goal_id: "g", title: id, priority: "high" } });
 		}
 		store.append({ type: "TASK_COMPLETED", actor_id: "agent", payload: { task_id: "done", summary: "ok" } });
@@ -45,7 +45,7 @@ describe("Main open tasks", () => {
 			{ ...tell, origin: { ...tell.origin!, workspaceId: "other" } },
 		], Date.now() + 120000);
 		expect(items.map((item) => item.id).sort()).toEqual(["daily", "out", pending.id, "waiting"].sort());
-		expect(items).toContainEqual(expect.objectContaining({ source: "question", threadId: "b" }));
+		expect(items).toContainEqual(expect.objectContaining({ source: "question", sessionId: "b" }));
 		expect(items).toContainEqual(expect.objectContaining({ source: "delegation", sessionId: "A" }));
 		expect(JSON.stringify(items)).not.toContain("private prompt");
 		expect(store.head_sequence).toBe(head);

@@ -18,7 +18,7 @@ function scope(ctx: ExtensionContext) {
 	const store = ctx.sessionManager.eventStore,
 		descriptor = ctx.sessionManager.projection?.getDescriptor();
 	if (!store || !descriptor) throw Error("Interactions require an event-backed session");
-	return { store, threadId: descriptor.thread_id };
+	return { store, sessionId: descriptor.session_id };
 }
 async function terminalAnswer(
 	record: InteractionRecord,
@@ -70,21 +70,21 @@ export const createInteractionExtension: ExtensionFactory = (pizza) => {
 		async execute(toolCallId, params, signal, _update, ctx) {
 			if (["help", "-h", "--help"].includes(String(params.op)))
 				return { content: [{ type: "text", text: HELP }], details: undefined };
-			const { store, threadId } = scope(ctx);
+			const { store, sessionId } = scope(ctx);
 			let data: unknown;
 			if (params.op === "initiative") {
 				if (params.input) throw Error("Initiative is always enabled in the main agent; this command is read-only");
 				data=initiativeState(store);
 			}
 			else if (params.op === "capabilities") data = listInteractionCapabilities(store);
-			else if (params.op === "list") data = listInteractions(store, threadId);
+			else if (params.op === "list") data = listInteractions(store, sessionId);
 			else if (params.op === "show" || params.op === "clarify") {
 				if (typeof params.input !== "string")
 					throw Error("Provide a card JSON object with a heredoc; see _interact --help");
-				let record = createInteraction(store, threadId, toolCallId, JSON.parse(params.input), params.op);
+				let record = createInteraction(store, sessionId, toolCallId, JSON.parse(params.input), params.op);
 				if (ctx.ui.surface === "tui" && record.status === "pending") {
 					const answer = await terminalAnswer(record, ctx, signal);
-					if (answer) record = answerInteraction(store, threadId, record.id, answer).record;
+					if (answer) record = answerInteraction(store, sessionId, record.id, answer).record;
 				}
 				data = {
 					interaction: record,
@@ -101,9 +101,9 @@ export const createInteractionExtension: ExtensionFactory = (pizza) => {
 	pizza.on("input", (event, ctx) => {
 		if (!ctx.sessionManager?.eventStore || !ctx.sessionManager.projection) return;
 		if (!["interactive", "rpc"].includes(event.source) || /^(?:\/|<message\b)/i.test(event.text.trimStart())) return;
-		const { store, threadId } = scope(ctx);
-		const pending = listInteractions(store, threadId).filter((r) => r.status === "pending");
+		const { store, sessionId } = scope(ctx);
+		const pending = listInteractions(store, sessionId).filter((r) => r.status === "pending");
 		if (pending.length === 1 && event.text.trim())
-			answerInteraction(store, threadId, pending[0].id, { kind: "text", text: event.text.slice(0, 8000) });
+			answerInteraction(store, sessionId, pending[0].id, { kind: "text", text: event.text.slice(0, 8000) });
 	});
 };

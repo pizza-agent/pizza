@@ -54,7 +54,7 @@ function makeWorkspace(workspaceId: string): { store: SqliteEventStore; manager:
 function seedSource(): { store: SqliteEventStore; manager: SessionManager; sessionId: string } {
 	const { store, manager } = makeWorkspace("ws_source");
 	const session = manager.createSession("user_explicit", "source-session");
-	store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "hello from source" }, thread_id: session.thread_id });
+	store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "hello from source" }, session_id: session.session_id });
 	store.append({
 		actor_id: "agent",
 		type: "AGENT_MESSAGE_END",
@@ -64,7 +64,7 @@ function seedSource(): { store: SqliteEventStore; manager: SessionManager; sessi
 			usage: { input: 1, output: 1, cache_read: 0, cache_write: 0, total: 2, cost: 0 },
 			model: { provider: "test", model_id: "test-model" },
 		},
-		thread_id: session.thread_id,
+		session_id: session.session_id,
 	});
 	return { store, manager, sessionId: session.session_id };
 }
@@ -115,8 +115,8 @@ describe("zero-copy cross-workspace fork", () => {
 		const beforeCount = manager.getActiveSession().buildContext().messages.length;
 
 		// Continue the source conversation after the fork.
-		const srcThread = src.manager.getActiveSession().getDescriptor().thread_id;
-		src.store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "post-fork message" }, thread_id: srcThread });
+		const srcSession = src.manager.getActiveSession().getDescriptor().session_id;
+		src.store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "post-fork message" }, session_id: srcSession });
 
 		// Fresh manager (fresh source cache) — still must not see the new event.
 		const manager2 = new SessionManager(store, store);
@@ -141,8 +141,8 @@ describe("zero-copy cross-workspace fork", () => {
 		// serve the target session's own events.
 		const manager2 = new SessionManager(store, store);
 		const forkedProjection = manager2.getActiveSession();
-		const threadId = forkedProjection.getDescriptor().thread_id;
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "own message" }, thread_id: threadId });
+		const sessionId = forkedProjection.getDescriptor().session_id;
+		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "own message" }, session_id: sessionId });
 		const ctx = manager2.getActiveSession().buildContext();
 		expect(JSON.stringify(ctx.messages)).toContain("own message");
 		expect(JSON.stringify(ctx.messages)).not.toContain("hello from source");

@@ -79,7 +79,7 @@ describe("main agent profile", () => {
 		const path = join(roots.mainDir, "SOUL.md");
 		const template = readFileSync(path, "utf8");
 		const select = async (message: string, skip = false) => {
-			store.append({ type: "USER_MESSAGE", actor_id: "user", thread_id: "a",
+			store.append({ type: "USER_MESSAGE", actor_id: "user", session_id: "a",
 				payload: { content: message, interaction_origin: "requested" } });
 			const card = createInteraction(store, "a", String(store.head_sequence), {
 				title: "称呼", fields: [{ id: "name", type: "select", label: "请选择", options: [{ id: "a", label: "豆豆" }] }],

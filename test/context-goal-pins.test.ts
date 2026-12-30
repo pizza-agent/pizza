@@ -16,32 +16,32 @@ describe("GoalPins context selectors", () => {
 
 	beforeEach(() => {
 		store = new SqliteEventStore("goal-pins", ":memory:");
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "ok" }, thread_id: "thread-a" });
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "/mode" }, thread_id: "thread-a" });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "ok" }, session_id: "s1" });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "/mode" }, session_id: "s1" });
 		store.append({
 			actor_id: "user",
 			type: "USER_MESSAGE",
 			payload: { content: "We need to keep the public API stable and only edit source files." },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		store.append({
 			actor_id: "user",
 			type: "USER_MESSAGE",
 			payload: { content: "Create a branch named refactor, then read src/auth.ts." },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "continue" }, thread_id: "thread-a" });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "continue" }, session_id: "s1" });
 		store.append({
 			actor_id: "runtime",
 			type: "FILE_MUTATION_APPLIED",
 			payload: { path: "src/auth.ts", operation: "modify", diff: "@@ -1 +1 @@\n-a\n+b" },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		store.append({
 			actor_id: "runtime",
 			type: "TOOL_EXECUTION_END",
 			payload: { tool_call_id: "tc1", tool_name: "read", result: [{ type: "text", text: "current contents" }], is_error: false },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		ctx = {
 			cwd: "/workspace",
@@ -50,10 +50,9 @@ describe("GoalPins context selectors", () => {
 				projection: {
 					getDescriptor: () => ({
 						session_id: "s1",
-						thread_id: "thread-a",
 						workspace_id: "goal-pins",
-						event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" },
 						created_by: "user_explicit",
+						status: "active",
 						created_at: 0,
 					}),
 				},
@@ -83,7 +82,7 @@ describe("GoalPins context selectors", () => {
 			actor_id: "runtime",
 			type: "TOOL_EXECUTION_END",
 			payload: { tool_call_id: "old", tool_name: "read", result: [{ type: "text", text: "small old output" }], is_error: false },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		contig.append({
 			actor_id: "runtime",
@@ -94,7 +93,7 @@ describe("GoalPins context selectors", () => {
 				result: [{ type: "text", text: "large middle output " + "x".repeat(4000) }],
 				is_error: false,
 			},
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		contig.append({
 			actor_id: "runtime",
@@ -105,7 +104,7 @@ describe("GoalPins context selectors", () => {
 				result: [{ type: "text", text: "large latest output " + "y".repeat(4000) }],
 				is_error: false,
 			},
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		// Budget fits the newest large event plus the small old one, but not the
 		// middle one: a contiguous tail must stop at the middle event rather

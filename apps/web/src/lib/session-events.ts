@@ -1,12 +1,10 @@
 export interface ChatSessionIdentity {
 	sessionId?: string;
-	threadId?: string;
 }
 
 interface SessionEvent {
 	type: string;
 	session_id?: string;
-	thread_id?: string;
 	payload?: unknown;
 }
 
@@ -18,8 +16,7 @@ export function chatEventMatchesSession(event: SessionEvent, current: ChatSessio
 	return Boolean(
 		(event.session_id && event.session_id === current.sessionId) ||
 		(payloadSessionId && payloadSessionId === current.sessionId) ||
-		(!event.session_id && event.thread_id && event.thread_id === current.threadId) ||
-		(!event.session_id && !event.thread_id && event.type !== "SCHEDULED_TASK_FIRED"),
+		(!event.session_id && event.type !== "SCHEDULED_TASK_FIRED"),
 	);
 }
 
@@ -34,26 +31,22 @@ export function chatSessionTransition(event: SessionEvent, current: ChatSessionI
 		case "SESSION_CREATED":
 			if (p.created_by === "schedule") return undefined;
 			sessionId = string("session_id");
-			preserveHistory = !!string("context_parent_session_id");
-			if (preserveHistory && string("context_parent_session_id") !== current.sessionId) return undefined;
 			break;
 		case "SESSION_FORKED":
-		case "SESSION_BOUNDARY_INFERRED":
 			sessionId = string("new_session_id");
-			preserveHistory = event.type === "SESSION_BOUNDARY_INFERRED" || !!string("context_parent_session_id");
+			break;
+		case "SESSION_BOUNDARY_INFERRED":
+			if (event.session_id && current.sessionId && event.session_id !== current.sessionId) return undefined;
+			sessionId = string("new_session_id");
+			preserveHistory = true;
 			break;
 		case "SESSION_JUMPED":
-			sessionId = string("reopened_as") ?? string("target_session_id");
-			if (p.background === true) {
-				// Scheduler hops must not redirect the visible conversation. Only
-				// an internal continuation of the displayed session follows it.
-				if (!string("context_parent_session_id") || string("context_parent_session_id") !== current.sessionId) return undefined;
-				preserveHistory = true;
-			}
+			if (p.background === true) return undefined;
+			sessionId = string("target_session_id");
 			break;
 		default:
 			return undefined;
 	}
 	if (!sessionId) return undefined;
-	return { sessionId, threadId: event.thread_id ?? current.threadId, preserveHistory };
+	return { sessionId, preserveHistory };
 }

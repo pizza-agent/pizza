@@ -100,11 +100,8 @@ export function createHistoryTreeToolDefinition(): ToolDefinition<typeof history
 					case "jump": {
 						if (!params.session_id) throw new Error("jump requires session_id.");
 						const result = historyTree.jump(params.session_id, params.reason);
-						const note = result.reopened
-							? `The target session was closed, so it was reopened as new session ${result.session_id} with its history preserved.`
-							: `Now on session ${result.session_id}.`;
 						return textResult(
-							`Jumped to session ${params.session_id}. ${note} ` +
+							`Jumped to session ${params.session_id}. Now on session ${result.session_id}. ` +
 								"Your context now reflects that session — continue the user's task from there.",
 						);
 					}

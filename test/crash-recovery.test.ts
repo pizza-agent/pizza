@@ -6,7 +6,7 @@ function makeStore(name: string): SqliteEventStore {
 	return new SqliteEventStore(name, ":memory:");
 }
 
-function appendAssistantToolUse(store: SqliteEventStore, toolCallIds: string[], threadId?: string) {
+function appendAssistantToolUse(store: SqliteEventStore, toolCallIds: string[], sessionId?: string) {
 	return store.append({
 		actor_id: "coder_agent",
 		type: "AGENT_MESSAGE_END",
@@ -16,7 +16,7 @@ function appendAssistantToolUse(store: SqliteEventStore, toolCallIds: string[], 
 			usage: { input: 0, output: 0, cache_read: 0, cache_write: 0, total: 0, cost: 0 },
 			stop_reason: "tool_use",
 		},
-		thread_id: threadId,
+		session_id: sessionId,
 	});
 }
 
@@ -62,7 +62,7 @@ describe("recoverDanglingTurnState", () => {
 
 		const result = recoverDanglingTurnState(store);
 
-		expect(result.completed_thread_ids).toHaveLength(1);
+		expect(result.completed_session_ids).toHaveLength(1);
 		const completions = store.query({ types: ["AGENT_TURN_COMPLETED"] });
 		expect(completions).toHaveLength(1);
 		expect((completions[0].payload as { reason: string }).reason).toBe("aborted");
@@ -83,7 +83,7 @@ describe("recoverDanglingTurnState", () => {
 		const result = recoverDanglingTurnState(store);
 
 		expect(result.compensated_tool_call_ids).toHaveLength(0);
-		expect(result.completed_thread_ids).toHaveLength(0);
+		expect(result.completed_session_ids).toHaveLength(0);
 		expect(store.query({ types: ["AGENT_TURN_COMPLETED"] })).toHaveLength(1);
 		store.close();
 	});
@@ -97,38 +97,38 @@ describe("recoverDanglingTurnState", () => {
 
 		const second = recoverDanglingTurnState(store);
 		expect(second.compensated_tool_call_ids).toHaveLength(0);
-		expect(second.completed_thread_ids).toHaveLength(0);
+		expect(second.completed_session_ids).toHaveLength(0);
 		expect(store.query({ types: ["TOOL_EXECUTION_END"] })).toHaveLength(2);
 		store.close();
 	});
 
-	it("skips the turn completion when a later AGENT_TURN_COMPLETED already exists in the thread", () => {
+	it("skips the turn completion when a later AGENT_TURN_COMPLETED already exists in the session", () => {
 		const store = makeStore("cr-existing-completion");
-		appendAssistantToolUse(store, ["call_y"], "thread_1");
+		appendAssistantToolUse(store, ["call_y"], "sess_1");
 		store.append({
 			actor_id: "coder_agent",
 			type: "AGENT_TURN_COMPLETED",
 			payload: { reason: "aborted" },
-			thread_id: "thread_1",
+			session_id: "sess_1",
 		});
 
 		const result = recoverDanglingTurnState(store);
 
 		expect(result.compensated_tool_call_ids).toEqual(["call_y"]);
-		expect(result.completed_thread_ids).toHaveLength(0);
+		expect(result.completed_session_ids).toHaveLength(0);
 		expect(store.query({ types: ["AGENT_TURN_COMPLETED"] })).toHaveLength(1);
 		store.close();
 	});
 
-	it("handles multiple interrupted threads independently", () => {
-		const store = makeStore("cr-multi-thread");
-		appendAssistantToolUse(store, ["t1_call"], "thread_1");
-		appendAssistantToolUse(store, ["t2_call"], "thread_2");
+	it("handles multiple interrupted sessions independently", () => {
+		const store = makeStore("cr-multi-session");
+		appendAssistantToolUse(store, ["t1_call"], "sess_1");
+		appendAssistantToolUse(store, ["t2_call"], "sess_2");
 
 		const result = recoverDanglingTurnState(store);
 
 		expect(result.compensated_tool_call_ids.sort()).toEqual(["t1_call", "t2_call"]);
-		expect(result.completed_thread_ids.sort()).toEqual(["thread_1", "thread_2"]);
+		expect(result.completed_session_ids.sort()).toEqual(["sess_1", "sess_2"]);
 		store.close();
 	});
 });

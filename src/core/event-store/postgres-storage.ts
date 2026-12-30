@@ -18,8 +18,8 @@ export interface PostgresStorageOptions {
 	workspaceId: string;
 	/** Defaults to public; tests can use isolated schemas. */
 	schema?: string;
-	/** Optional server-controlled thread restriction, also applied to imports. */
-	threadId?: string;
+	/** Optional server-controlled session restriction, also applied to imports. */
+	sessionId?: string;
 }
 
 /** One leased connection per active scope, held under a PG advisory lock.
@@ -90,12 +90,12 @@ export class PostgresEventStorage implements AsyncEventStorage {
 				CREATE TABLE IF NOT EXISTS ${this.events} (
 				tenant_id TEXT NOT NULL, workspace_id TEXT NOT NULL, scope_id TEXT NOT NULL,
 				sequence BIGINT NOT NULL, event_id TEXT NOT NULL, type TEXT NOT NULL,
-				thread_id TEXT, caused_by TEXT, idempotency_key TEXT, event_json TEXT NOT NULL,
+				session_id TEXT, caused_by TEXT, idempotency_key TEXT, event_json TEXT NOT NULL,
 				PRIMARY KEY(tenant_id,workspace_id,scope_id,sequence),
 				UNIQUE(tenant_id,workspace_id,scope_id,event_id),
 				UNIQUE(tenant_id,workspace_id,scope_id,idempotency_key),
 				FOREIGN KEY(tenant_id,workspace_id,scope_id) REFERENCES ${this.scopes}(tenant_id,workspace_id,scope_id));
-				CREATE INDEX IF NOT EXISTS pizza_events_thread ON ${this.events}(tenant_id,workspace_id,scope_id,thread_id,sequence);
+				CREATE INDEX IF NOT EXISTS pizza_events_session ON ${this.events}(tenant_id,workspace_id,scope_id,session_id,sequence);
 				CREATE INDEX IF NOT EXISTS pizza_events_type ON ${this.events}(tenant_id,workspace_id,scope_id,type,sequence);
 				CREATE INDEX IF NOT EXISTS pizza_events_cause ON ${this.events}(tenant_id,workspace_id,scope_id,caused_by);`);
 			await this.connection.query("COMMIT");
@@ -162,7 +162,7 @@ export class PostgresEventStorage implements AsyncEventStorage {
 	private validate(event: EventBase) {
 		if (
 			event.workspace_id !== this.workspace_id ||
-			(this.options.threadId && event.thread_id && event.thread_id !== this.options.threadId)
+			(this.options.sessionId && event.session_id && event.session_id !== this.options.sessionId)
 		)
 			throw Error("Event scope mismatch");
 		if (!Number.isSafeInteger(event.sequence) || event.sequence < 1 || event.type === "AGENT_MESSAGE_CHUNK")
@@ -171,10 +171,10 @@ export class PostgresEventStorage implements AsyncEventStorage {
 	private validateIndex(index: SessionIndex) {
 		if (index.sessions.some((session) => session.source_ref))
 			throw Error("Postgres storage does not support cross-workspace source references");
-		for (const record of [...index.threads, ...index.sessions]) {
+		for (const record of index.sessions) {
 			if (
 				record.workspace_id !== this.workspace_id ||
-				(this.options.threadId && record.thread_id !== this.options.threadId)
+				(this.options.sessionId && record.session_id !== this.options.sessionId)
 			)
 				throw Error("Session scope mismatch");
 		}
@@ -227,14 +227,14 @@ export class PostgresEventStorage implements AsyncEventStorage {
 					sequence: event.sequence,
 					event_id: event.event_id,
 					type: event.type,
-					thread_id: event.thread_id ?? null,
+					session_id: event.session_id ?? null,
 					caused_by: event.caused_by ?? null,
 					idempotency_key: event.idempotency_key ?? null,
 					event_json: JSON.stringify(event),
 				}));
 				await this.connection.query(
-					`INSERT INTO ${this.events}(tenant_id,workspace_id,scope_id,sequence,event_id,type,thread_id,caused_by,idempotency_key,event_json)
-					SELECT $1,$2,$3,e.sequence,e.event_id,e.type,e.thread_id,e.caused_by,e.idempotency_key,e.event_json FROM jsonb_to_recordset($4::jsonb) AS e(sequence BIGINT,event_id TEXT,type TEXT,thread_id TEXT,caused_by TEXT,idempotency_key TEXT,event_json TEXT)`,
+					`INSERT INTO ${this.events}(tenant_id,workspace_id,scope_id,sequence,event_id,type,session_id,caused_by,idempotency_key,event_json)
+					SELECT $1,$2,$3,e.sequence,e.event_id,e.type,e.session_id,e.caused_by,e.idempotency_key,e.event_json FROM jsonb_to_recordset($4::jsonb) AS e(sequence BIGINT,event_id TEXT,type TEXT,session_id TEXT,caused_by TEXT,idempotency_key TEXT,event_json TEXT)`,
 					[...this.key, JSON.stringify(rows)],
 				);
 			}

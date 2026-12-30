@@ -46,7 +46,7 @@ describe("main agent initiative isolation", () => {
 		answerInteraction(main, "a", suggestion.id, { kind: "skip" });
 		const form = { ...card, initiative: false };
 		const user = (text: string) => main.append({
-			type: "USER_MESSAGE", actor_id: "user", thread_id: "b",
+			type: "USER_MESSAGE", actor_id: "user", session_id: "b",
 			payload: { content: text, interaction_origin: interactionOrigin(text) },
 		});
 		for (const text of ["请给我一张选择卡片", "show me another form"]) {

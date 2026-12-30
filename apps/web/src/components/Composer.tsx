@@ -312,14 +312,13 @@ export function Composer({
 	const [startingVoice, setStartingVoice] = useState(false);
 	const [canDictate, setCanDictate] = useState(true);
 	const sessionId = state?.sessionId;
-	const threadId = state?.threadId;
 	const providerId = state?.model?.provider;
 	const modelId = state?.model?.id;
 	const audioInput = state?.model?.audioInput;
 	const voiceTarget = useMemo(() => ({
-		workspace, sessionId, threadId, providerId, modelId,
-		native: audioInput && providerId && modelId && sessionId ? { provider: providerId, modelId, sessionId, threadId } : undefined,
-	}), [workspace, sessionId, threadId, providerId, modelId, audioInput]);
+		workspace, sessionId, providerId, modelId,
+		native: audioInput && providerId && modelId && sessionId ? { provider: providerId, modelId, sessionId } : undefined,
+	}), [workspace, sessionId, providerId, modelId, audioInput]);
 	const missingLocalModel = state !== null && !state.model && !isRemoteWorkspaceKey(workspace);
 	const voiceDestination = useRef({ target: voiceTarget, onSend, enabled: false });
 	voiceDestination.current = { target: voiceTarget, onSend, enabled: sidecarReady && !sendDisabled && !isRunning && !missingLocalModel };
@@ -810,13 +809,27 @@ export function Composer({
 	}, [onRefreshState]);
 
 	// Start a fresh conversation session (new context scope).
+	const creatingSessionRef = useRef(false);
 	const handleNewSession = useCallback(async () => {
 		setToolMenu(undefined);
-		const sessionId = await newSession();
-		if (sessionId) {
-			onRefreshState?.();
+		if (creatingSessionRef.current) return;
+		creatingSessionRef.current = true;
+		try {
+			const sessionId = await newSession();
+			if (sessionId) {
+				onRefreshState?.();
+			}
+		} catch (e) {
+			console.error("[composer] new_session failed", e);
+			void alertDialog({
+				title: t("common.error"),
+				message: e instanceof Error ? e.message : String(e),
+				danger: true,
+			});
+		} finally {
+			creatingSessionRef.current = false;
 		}
-	}, [onRefreshState]);
+	}, [onRefreshState, t]);
 
 	// Insert a skill invocation (slash command) into the input and focus it.
 	const handleInsertSkill = useCallback((command: string) => {

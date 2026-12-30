@@ -13,7 +13,7 @@ export type { ContextSelection };
 export type InspectorTab = "pins" | "recent" | "path";
 
 export interface InspectorEvent extends ContextEventInput {
-	thread_id?: string;
+	session_id?: string;
 }
 
 const MEMORY_KINDS: MemoryKind[] = ["constraint", "preference", "decision", "fact"];
@@ -43,14 +43,14 @@ export function toMemoryItems(rows: RpcContextMemory[]): PersonalMemoryItem[] {
  * but callers must fetch all USER_MESSAGE events for the pins tab (not just the
  * recent event page), otherwise early constraints would be invisible.
  */
-export function toInspectorEvents(rows: RpcForensicEvent[], threadId?: string): InspectorEvent[] {
+export function toInspectorEvents(rows: RpcForensicEvent[], sessionId?: string): InspectorEvent[] {
 	return rows
-		.filter((row) => !threadId || row.thread_id === threadId)
+		.filter((row) => !sessionId || row.session_id === sessionId)
 		.map((row, index) => ({
 			event_id: row.event_id,
 			type: row.type,
 			sequence: row.sequence ?? index + 1,
-			thread_id: row.thread_id,
+			session_id: row.session_id,
 			payload: row.payload,
 		}));
 }

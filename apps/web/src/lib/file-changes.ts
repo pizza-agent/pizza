@@ -172,13 +172,13 @@ export function mergeFileChanges(existing: FileChange[] | undefined, incoming: F
 	return out;
 }
 
-/** Select mutation events belonging to one thread before attaching them to history. */
-export function fileChangesForThread(
-	events: Array<{ thread_id?: string; payload: unknown }>,
-	threadId: string,
+/** Select mutation events belonging to one session before attaching them to history. */
+export function fileChangesForSession(
+	events: Array<{ session_id?: string; payload: unknown }>,
+	sessionId: string,
 ): FileChange[] {
 	return events
-		.filter((event) => event.thread_id === threadId)
+		.filter((event) => event.session_id === sessionId)
 		.map((event) => fileChangeFromMutationEvent(event.payload))
 		.filter((change): change is FileChange => change !== null);
 }

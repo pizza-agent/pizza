@@ -434,7 +434,7 @@ describe("gateway tell provenance", () => {
 			target.emit("USER_MESSAGE", { content: "another chat" });
 			target.emit("AGENT_MESSAGE_END", { content: [{ type: "text", text: "private" }] });
 		});
-		const origin = { workspaceId: "ws_main", threadId: "A", sessionId: "original" };
+		const origin = { workspaceId: "ws_main", sessionId: "original" };
 		server = createGatewayServer({
 			socketPath: uniqueSocketPath(),
 			agentDir: dir,
@@ -467,7 +467,7 @@ describe("gateway tell provenance", () => {
 		vi.spyOn(fake, "prompt").mockRejectedValue(new Error("unavailable"));
 		const result = JSON.parse(await sendAndWait(server!.socketPath, {
 			type: "tell", id: "rejected", to: "/target", message: "action", from: { kind: "agent", id: "/main" },
-			origin: { workspaceId: "main", threadId: "A", sessionId: "one" },
+			origin: { workspaceId: "main", sessionId: "one" },
 		}));
 		expect(result).toMatchObject({ ok: false, error: "unavailable" });
 		expect(fake.followUps).toEqual([]);

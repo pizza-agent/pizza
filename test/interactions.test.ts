@@ -156,7 +156,7 @@ describe("durable dynamic interactions", () => {
 			on: (name: string, handler: Function) => handlers.set(name, handler),
 		} as never);
 		const ctx = {
-			sessionManager: { eventStore: store, projection: { getDescriptor: () => ({ thread_id: "a" }) } },
+			sessionManager: { eventStore: store, projection: { getDescriptor: () => ({ session_id: "a" }) } },
 			ui: { surface: "rpc", input: vi.fn(), select: vi.fn() },
 		} as unknown as ExtensionContext;
 		const invoke = (id: string) =>

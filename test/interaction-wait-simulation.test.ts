@@ -103,7 +103,7 @@ describe("interaction wait simulation", () => {
 		runtime = new EventSourcedRuntime({
 			cwd,
 			agentDir: cwd,
-			threadId: "default",
+			sessionId: "default",
 			toolRegistry: createToolRegistry([cli]),
 			llmClient: client,
 			classifierConfig: { require_approval_unknown: false },
@@ -127,8 +127,8 @@ describe("interaction wait simulation", () => {
 		expect((runtime.store.query({ types: ["AGENT_TURN_COMPLETED"] })[0].payload as { reason: string }).reason).toBe(
 			"interaction_pending",
 		);
-		const threadId = runtime.getProjection().getDescriptor().thread_id;
-		const pending = listInteractions(runtime.store, threadId);
+		const sessionId = runtime.getProjection().getDescriptor().session_id;
+		const pending = listInteractions(runtime.store, sessionId);
 		expect(pending).toHaveLength(1);
 		expect(pending[0].status).toBe("pending");
 		const toolResult = JSON.stringify(runtime.store.query({ types: ["TOOL_EXECUTION_END"] })[0].payload);
@@ -143,14 +143,14 @@ describe("interaction wait simulation", () => {
 					return runtime.isRunning;
 				},
 				runtime,
-				prompt: (text: string, _images?: unknown, _files?: unknown, options?: { threadId?: string }) =>
-					runtime.prompt(text, undefined, undefined, options?.threadId),
+				prompt: (text: string, _images?: unknown, _files?: unknown, options?: { sessionId?: string }) =>
+					runtime.prompt(text, undefined, undefined, options?.sessionId),
 			} as unknown as SessionFacade,
 			failure,
 		);
 		answerInteraction(
 			runtime.store,
-			threadId,
+			sessionId,
 			pending[0].id,
 			{ kind: "submit", values: { choice: "a" } },
 			{ deliveryRequired: true },
@@ -163,7 +163,7 @@ describe("interaction wait simulation", () => {
 		expect((runtime.store.query({ types: ["AGENT_TURN_COMPLETED"] }).at(-1)!.payload as { reason: string }).reason).toBe(
 			"stop",
 		);
-		expect(listInteractions(runtime.store, runtime.getProjection().getDescriptor().thread_id)[0].status).toBe(
+		expect(listInteractions(runtime.store, runtime.getProjection().getDescriptor().session_id)[0].status).toBe(
 			"answered",
 		);
 		delivery.dispose();
@@ -183,7 +183,7 @@ describe("interaction wait simulation", () => {
 		expect((runtime.store.query({ types: ["AGENT_TURN_COMPLETED"] })[0].payload as { reason: string }).reason).toBe(
 			"stop",
 		);
-		expect(listInteractions(runtime.store, runtime.getProjection().getDescriptor().thread_id)[0]).toMatchObject({
+		expect(listInteractions(runtime.store, runtime.getProjection().getDescriptor().session_id)[0]).toMatchObject({
 			status: "answered",
 			answer: { kind: "submit", values: { choice: "a" } },
 		});

@@ -15,7 +15,6 @@ import {
 	GitFork,
 	LocateFixed,
 	LogIn,
-	MessageSquare,
 	MessageSquarePlus,
 	MoreHorizontal,
 	Pencil,
@@ -38,7 +37,7 @@ import { Button, ContextMenu, EmptyState, ErrorBanner, Spinner, type ContextMenu
 import { cn, samePath } from "@/lib/utils";
 
 type ViewMode = "tree" | "recent";
-type StatusFilter = "all" | "open" | "forked";
+type StatusFilter = "all" | "streaming" | "forked";
 
 interface ContextMenuState {
 	node: RpcHistoryTreeNode;
@@ -141,15 +140,6 @@ function nodeLabel(node: RpcHistoryTreeNode, untitled: string, t?: TFunction): s
 	return raw;
 }
 
-/** Secondary line: the first user message, hidden when it duplicates the title. */
-function nodeSubtitle(node: RpcHistoryTreeNode): string | undefined {
-	const snippet = node.snippet?.trim();
-	if (!snippet) return undefined;
-	const title = (node.name?.trim() || node.title?.trim() || "").replace(/…$/, "");
-	if (title && snippet.startsWith(title)) return undefined;
-	return snippet;
-}
-
 function formatTime(ts: number): string {
 	try {
 		return new Date(ts).toLocaleString(undefined, {
@@ -189,8 +179,8 @@ function timeBucketFor(ts: number): TimeBucket {
 	return "earlier";
 }
 
-function matchesFilter(node: RpcHistoryTreeNode, filter: StatusFilter): boolean {
-	if (filter === "open") return !node.closed;
+function matchesFilter(node: RpcHistoryTreeNode, filter: StatusFilter, streamingIds: ReadonlySet<string>): boolean {
+	if (filter === "streaming") return streamingIds.has(node.session_id);
 	if (filter === "forked") return node.child_count > 0 || node.depth > 0;
 	return true;
 }
@@ -222,6 +212,7 @@ function buildDisplayRows(
 	statusFilter: StatusFilter,
 	hasSearchQuery: boolean,
 	collapsedIds: Set<string>,
+	streamingIds: ReadonlySet<string>,
 ): DisplayRow[] {
 	const byId = new Map(rawNodes.map((n) => [n.session_id, n]));
 	const childrenMap = new Map<string, RpcHistoryTreeNode[]>();
@@ -243,7 +234,7 @@ function buildDisplayRows(
 
 	if (viewMode === "recent") {
 		return rawNodes
-			.filter((n) => matchesFilter(n, statusFilter))
+			.filter((n) => matchesFilter(n, statusFilter, streamingIds))
 			.sort(byActivityDesc)
 			.map((node) => ({
 				node,
@@ -263,7 +254,7 @@ function buildDisplayRows(
 	const visibleSet = new Set<string>();
 
 	for (const node of rawNodes) {
-		if (matchesFilter(node, statusFilter)) {
+		if (matchesFilter(node, statusFilter, streamingIds)) {
 			directMatches.add(node.session_id);
 			visibleSet.add(node.session_id);
 			if (isFiltering) {
@@ -370,6 +361,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 	const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => readCollapsedIds(workspace));
 	const [focusedId, setFocusedId] = useState<string | null>(null);
+	const [switchingId, setSwitchingId] = useState<string | null>(null);
+	const [streamingIds, setStreamingIds] = useState<Set<string>>(() => new Set());
 	const [menu, setMenu] = useState<ContextMenuState | null>(null);
 	const [renamingId, setRenamingId] = useState<string | null>(null);
 	const [renameDraft, setRenameDraft] = useState("");
@@ -382,7 +375,10 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 
 	const queryRef = useRef(query);
 	queryRef.current = query;
+	const nodesRef = useRef(nodes);
+	nodesRef.current = nodes;
 	const loadSeqRef = useRef(0);
+	const switchSeqRef = useRef(0);
 	const previewSeqRef = useRef(0);
 	const previewCacheRef = useRef<Map<string, RpcHistorySessionView>>(new Map());
 	const skipNextSearchEffectRef = useRef(true);
@@ -450,6 +446,7 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 			const list = await historyTreeList(q.trim() || undefined);
 			if (seq !== loadSeqRef.current) return;
 			setNodes(list);
+			setStreamingIds(new Set(list.filter((n) => n.is_streaming).map((n) => n.session_id)));
 			if (keepScrollRef.current) {
 				keepScrollRef.current = false;
 				requestAnimationFrame(restoreAnchor);
@@ -470,6 +467,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 		setLoading(true);
 		setNodes([]);
 		setFocusedId(null);
+		setSwitchingId(null);
+		setStreamingIds(new Set());
 		setRenamingId(null);
 		setMenu(null);
 		setPreviewSessionId(null);
@@ -491,23 +490,43 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 		return () => clearTimeout(timer);
 	}, [query, load]);
 
-	// Auto-refresh when the session tree changes, keeping scroll anchored.
+	// Auto-refresh when the session tree changes or turns start/complete,
+	// keeping scroll anchored and live streaming badges up to date.
 	useEffect(() => {
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
+		const scheduleRefresh = (delayMs = 200) => {
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(() => {
+				if (cancelled) return;
+				void load({ preserveScroll: true });
+			}, delayMs);
+		};
 		const unlistenP = subscribeEvents((event) => {
-			const typed = event as { type?: string; _cwd?: string };
+			const typed = event as { type?: string; _cwd?: string; session_id?: string };
 			if (typed._cwd && workspace && !samePath(typed._cwd, workspace)) return;
 			if (
 				typed.type === "SESSION_CREATED" ||
 				typed.type === "SESSION_FORKED" ||
 				typed.type === "SESSION_JUMPED"
 			) {
-				if (timer) clearTimeout(timer);
-				timer = setTimeout(() => {
-					if (cancelled) return;
-					void load({ preserveScroll: true });
-				}, 250);
+				scheduleRefresh(150);
+			} else if (typed.type === "AGENT_TURN_START" || typed.type === "AGENT_TURN_COMPLETED") {
+				const isStart = typed.type === "AGENT_TURN_START";
+				if (typed.session_id) {
+					const matched = nodesRef.current.filter((n) => n.session_id === typed.session_id);
+					if (matched.length > 0) {
+						setStreamingIds((prev) => {
+							const next = new Set(prev);
+							for (const m of matched) {
+								if (isStart) next.add(m.session_id);
+								else next.delete(m.session_id);
+							}
+							return next;
+						});
+					}
+				}
+				scheduleRefresh(isStart ? 300 : 250);
 			}
 		});
 		return () => {
@@ -576,36 +595,67 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 
 	const switchToNode = useCallback(async (node: RpcHistoryTreeNode, reason: string) => {
 		setMenu(null);
+		setError("");
 		setFocusedId(node.session_id);
 		if (node.is_active) return;
+		const seq = ++switchSeqRef.current;
+		setSwitchingId(node.session_id);
 		try {
 			const result = await historyTreeSwitch(node.session_id, reason);
+			if (seq !== switchSeqRef.current) return;
 			setFocusedId(result.session_id);
+			setNodes((prev) => prev.map((n) => ({ ...n, is_active: n.session_id === node.session_id || n.session_id === result.session_id })));
 			await load({ preserveScroll: true });
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (seq === switchSeqRef.current) {
+				setError(e instanceof Error ? e.message : String(e));
+			}
+		} finally {
+			if (seq === switchSeqRef.current) {
+				setSwitchingId(null);
+			}
 		}
 	}, [load]);
 
 	const onFork = useCallback(async (node: RpcHistoryTreeNode) => {
 		setMenu(null);
+		setError("");
+		const seq = ++switchSeqRef.current;
+		setSwitchingId(node.session_id);
 		try {
 			const result = await historyTreeFork(node.session_id);
+			if (seq !== switchSeqRef.current) return;
 			setFocusedId(result.session_id);
 			await load({ preserveScroll: true });
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (seq === switchSeqRef.current) {
+				setError(e instanceof Error ? e.message : String(e));
+			}
+		} finally {
+			if (seq === switchSeqRef.current) {
+				setSwitchingId(null);
+			}
 		}
 	}, [load]);
 
 	const onJump = useCallback(async (node: RpcHistoryTreeNode) => {
 		setMenu(null);
+		setError("");
+		const seq = ++switchSeqRef.current;
+		setSwitchingId(node.session_id);
 		try {
 			const result = await historyTreeJump(node.session_id);
+			if (seq !== switchSeqRef.current) return;
 			setFocusedId(result.session_id);
 			await load({ preserveScroll: true });
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (seq === switchSeqRef.current) {
+				setError(e instanceof Error ? e.message : String(e));
+			}
+		} finally {
+			if (seq === switchSeqRef.current) {
+				setSwitchingId(null);
+			}
 		}
 	}, [load]);
 
@@ -698,12 +748,13 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 
 	const hasActiveFilters = query.trim().length > 0 || statusFilter !== "all";
 	const displayRows = useMemo(
-		() => buildDisplayRows(nodes, viewMode, statusFilter, query.trim().length > 0, collapsedIds),
-		[nodes, viewMode, statusFilter, query, collapsedIds],
+		() => buildDisplayRows(nodes, viewMode, statusFilter, query.trim().length > 0, collapsedIds, streamingIds),
+		[nodes, viewMode, statusFilter, query, collapsedIds, streamingIds],
 	);
 
-	const openCount = useMemo(() => nodes.filter((n) => !n.closed).length, [nodes]);
+	const streamingCount = useMemo(() => nodes.filter((n) => streamingIds.has(n.session_id)).length, [nodes, streamingIds]);
 	const forkedCount = useMemo(() => nodes.filter((n) => n.child_count > 0 || n.depth > 0).length, [nodes]);
+	const showFilterPills = statusFilter !== "all" || streamingCount > 0 || forkedCount > 0;
 	const collapsibleIds = useMemo(() => {
 		const ids = new Set<string>();
 		const byId = new Set(nodes.map((n) => n.session_id));
@@ -719,6 +770,7 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 	const [creatingSession, setCreatingSession] = useState(false);
 	const handleNewSession = useCallback(async () => {
 		if (creatingSession) return;
+		setError("");
 		setCreatingSession(true);
 		try {
 			const createdId = await newSession();
@@ -895,30 +947,38 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 						</button>
 					</div>
 
-					<div className="flex items-center gap-1 text-[11px]">
-						{([
-							{ id: "all" as const, label: t("history.filterAll"), count: undefined },
-							{ id: "open" as const, label: t("history.filterOpen"), count: openCount },
-							{ id: "forked" as const, label: t("history.filterForked"), count: forkedCount },
-						]).map((item) => (
-							<button
-								key={item.id}
-								type="button"
-								onClick={() => setStatusFilter(item.id)}
-								className={cn(
-									"inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors",
-									statusFilter === item.id
-										? "bg-accent/12 font-medium text-accent"
-										: "text-muted hover:bg-surface-2 hover:text-fg",
-								)}
-							>
-								<span>{item.label}</span>
-								{item.count !== undefined && item.count > 0 && (
-									<span className="font-mono text-[10px] opacity-70">{item.count}</span>
-								)}
-							</button>
-						))}
-					</div>
+					{showFilterPills ? (
+						<div className="flex items-center gap-1 text-[11px]">
+							{([
+								{ id: "all" as const, label: t("history.filterAll"), count: undefined, show: true },
+								{ id: "streaming" as const, label: t("history.filterStreaming"), count: streamingCount, show: streamingCount > 0 || statusFilter === "streaming" },
+								{ id: "forked" as const, label: t("history.filterForked"), count: forkedCount, show: forkedCount > 0 || statusFilter === "forked" },
+							]).filter((item) => item.show).map((item) => (
+								<button
+									key={item.id}
+									type="button"
+									onClick={() => setStatusFilter(item.id)}
+									className={cn(
+										"inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors",
+										statusFilter === item.id
+											? "bg-accent/12 font-medium text-accent"
+											: "text-muted hover:bg-surface-2 hover:text-fg",
+									)}
+								>
+									<span>{item.label}</span>
+									{item.count !== undefined && item.count > 0 && (
+										<span className="font-mono text-[10px] opacity-70">{item.count}</span>
+									)}
+								</button>
+							))}
+						</div>
+					) : nodes.length > 0 ? (
+						<span className="font-mono text-[10px] text-muted/80">
+							{hasActiveFilters
+								? `${displayRows.length}/${nodes.length}`
+								: t("history.countSummary", { count: nodes.length })}
+						</span>
+					) : null}
 				</div>
 			</div>
 
@@ -950,7 +1010,7 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 						/>
 					</div>
 				) : (
-					<ul>
+					<ul className="space-y-0.5 px-1.5">
 						{displayRows.map((row, idx) => {
 							const bucket = viewMode === "recent" ? timeBucketFor(nodeActivity(row.node)) : null;
 							const prevBucket = viewMode === "recent" && idx > 0 ? timeBucketFor(nodeActivity(displayRows[idx - 1].node)) : null;
@@ -965,7 +1025,7 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 							return (
 								<div key={row.node.session_id}>
 									{showBucketHeader && (
-										<li role="presentation" className="sticky top-0 z-10 bg-surface/95 px-3 py-1 text-[10px] font-medium text-muted backdrop-blur-xs">
+										<li role="presentation" className="sticky top-0 z-10 bg-surface/95 px-2 py-1 text-[10px] font-medium text-muted backdrop-blur-xs">
 											{bucketLabel}
 										</li>
 									)}
@@ -973,6 +1033,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 										row={row}
 										viewMode={viewMode}
 										selected={focusedId === row.node.session_id && !row.node.is_active}
+										isStreaming={streamingIds.has(row.node.session_id)}
+										isSwitching={switchingId === row.node.session_id}
 										isRenaming={renamingId === row.node.session_id}
 										renameDraft={renameDraft}
 										renameInputRef={renameInputRef}
@@ -986,8 +1048,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 										}}
 										onToggleCollapse={() => toggleCollapse(row.node.session_id)}
 										onSelect={() => void switchToNode(row.node, "history tree row click")}
+										onStartRename={() => startRename(row.node)}
 										onPreview={() => void togglePreview(row.node)}
-										onFork={() => void onFork(row.node)}
 										onOpenMenu={(x, y) => setMenu({ node: row.node, x, y })}
 									/>
 								</div>
@@ -1092,37 +1154,33 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 				</div>
 			)}
 
-			{/* Clickable ancestor breadcrumb + count */}
-			{nodes.length > 0 && (
+			{/* Clickable ancestor breadcrumb — shown only when inside a branched session (depth > 0) */}
+			{ancestorChain.length > 1 && (
 				<div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-1.5 text-[11px] text-muted">
 					<div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-						{ancestorChain.length > 0 ? (
-							ancestorChain.map((item, idx) => {
-								const isCurrent = idx === ancestorChain.length - 1;
-								const label = nodeLabel(item, t("history.untitled"), t);
-								return (
-									<div key={item.session_id} className="flex min-w-0 items-center gap-0.5">
-										{idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />}
-										<button
-											type="button"
-											disabled={isCurrent}
-											onClick={() => void switchToNode(item, "history breadcrumb")}
-											title={label}
-											className={cn(
-												"max-w-[110px] truncate rounded px-1 py-0.5 transition-colors",
-												isCurrent
-													? "cursor-default font-medium text-fg"
-													: "text-muted hover:bg-surface-2 hover:text-fg",
-											)}
-										>
-											{label}
-										</button>
-									</div>
-								);
-							})
-						) : (
-							<span className="truncate">{t("history.noActiveSession")}</span>
-						)}
+						{ancestorChain.map((item, idx) => {
+							const isCurrent = idx === ancestorChain.length - 1;
+							const label = nodeLabel(item, t("history.untitled"), t);
+							return (
+								<div key={item.session_id} className="flex min-w-0 items-center gap-0.5">
+									{idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />}
+									<button
+										type="button"
+										disabled={isCurrent}
+										onClick={() => void switchToNode(item, "history breadcrumb")}
+										title={label}
+										className={cn(
+											"max-w-[110px] truncate rounded px-1 py-0.5 transition-colors",
+											isCurrent
+												? "cursor-default font-medium text-fg"
+												: "text-muted hover:bg-surface-2 hover:text-fg",
+										)}
+									>
+										{label}
+									</button>
+								</div>
+							);
+						})}
 					</div>
 					<span className="shrink-0 font-mono text-[10px] text-muted/80">
 						{hasActiveFilters
@@ -1166,18 +1224,14 @@ function buildHistoryMenuItems(
 		{
 			icon: LogIn,
 			label: t("history.switchHere"),
-			hint: node.closed ? t("history.switchClosedHint") : t("history.switchOpenHint"),
+			hint: t("history.switchOpenHint"),
 			disabled: node.is_active,
 			onClick: handlers.onSwitch,
 		},
 		{
 			icon: CornerUpRight,
 			label: t("history.jumpHere"),
-			hint: node.is_active
-				? undefined
-				: node.closed
-					? t("history.jumpClosedHint")
-					: t("history.jumpOpenHint"),
+			hint: node.is_active ? undefined : t("history.jumpOpenHint"),
 			disabled: node.is_active,
 			onClick: handlers.onJump,
 		},
@@ -1205,6 +1259,8 @@ function TreeRow({
 	row,
 	viewMode,
 	selected,
+	isStreaming,
+	isSwitching,
 	isRenaming,
 	renameDraft,
 	renameInputRef,
@@ -1215,13 +1271,15 @@ function TreeRow({
 	onCancelRename,
 	onToggleCollapse,
 	onSelect,
+	onStartRename,
 	onPreview,
-	onFork,
 	onOpenMenu,
 }: {
 	row: DisplayRow;
 	viewMode: ViewMode;
 	selected: boolean;
+	isStreaming: boolean;
+	isSwitching: boolean;
 	isRenaming: boolean;
 	renameDraft: string;
 	renameInputRef: React.RefObject<HTMLInputElement>;
@@ -1232,27 +1290,40 @@ function TreeRow({
 	onCancelRename: () => void;
 	onToggleCollapse: () => void;
 	onSelect: () => void;
+	onStartRename: () => void;
 	onPreview: () => void;
-	onFork: () => void;
 	onOpenMenu: (x: number, y: number) => void;
 }) {
 	const { t } = useTranslation();
 	const { node, visualDepth, guideColumns, isLastSibling, hasChildren, canCollapse, isCollapsed, hiddenCount, isContextAncestor } = row;
 	const label = nodeLabel(node, t("history.untitled"), t);
-	const subtitle = nodeSubtitle(node);
 	const activityAt = nodeActivity(node);
 	const cappedDepth = viewMode === "tree" ? Math.min(visualDepth, MAX_VISUAL_INDENT_DEPTH) : 0;
 	const showDepthBadge = viewMode === "tree" && visualDepth > MAX_VISUAL_INDENT_DEPTH;
+	const tooltipParts = [
+		label,
+		[
+			formatTime(activityAt),
+			node.message_count ? t("history.previewCount", { count: node.message_count }) : null,
+			shortId(node.session_id),
+		].filter(Boolean).join(" · "),
+		node.snippet && !node.snippet.startsWith(label.replace(/…$/, "")) ? node.snippet : null,
+	].filter(Boolean);
 
 	return (
 		<li role={viewMode === "tree" ? "treeitem" : "listitem"} aria-selected={node.is_active || selected} aria-expanded={viewMode === "tree" && hasChildren ? !isCollapsed : undefined}>
 			<div
 				data-session-row={node.session_id}
 				onClick={() => { if (!isRenaming) onSelect(); }}
+				onDoubleClick={(e) => {
+					if (isRenaming) return;
+					e.stopPropagation();
+					onStartRename();
+				}}
 				onContextMenu={(e) => { e.preventDefault(); onOpenMenu(e.clientX, e.clientY); }}
-				title={`${label}\n${node.session_id}\n${formatTime(node.created_at)}${node.snippet ? `\n\n${node.snippet}` : ""}`}
+				title={tooltipParts.join("\n")}
 				className={cn(
-					"group relative flex cursor-pointer items-stretch px-2.5 transition-colors",
+					"group relative flex cursor-pointer items-center rounded-lg px-2 py-1.5 transition-colors",
 					node.is_active
 						? "bg-accent/10"
 						: selected
@@ -1261,205 +1332,175 @@ function TreeRow({
 					isContextAncestor && "opacity-75",
 				)}
 			>
+				{/* Active left accent bar */}
+				{node.is_active && (
+					<span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[2px] rounded-full bg-accent" />
+				)}
+
 				{/* Tree guide lines */}
 				{viewMode === "tree" && cappedDepth > 0 && (
-					<div className="flex shrink-0" aria-hidden="true">
+					<div className="flex shrink-0 self-stretch" aria-hidden="true">
 						{guideColumns.slice(0, Math.max(0, cappedDepth - 1)).map((drawLine, idx) => (
 							<div key={idx} className="relative" style={{ width: INDENT_STEP_PX }}>
-								{drawLine && <span className="absolute inset-y-0 left-[6px] w-px bg-border" />}
+								{drawLine && <span className="absolute -inset-y-1.5 left-[6px] w-px bg-border" />}
 							</div>
 						))}
 						{/* Connector elbow for current node */}
 						<div className="relative" style={{ width: INDENT_STEP_PX }}>
 							<span
 								className={cn(
-									"absolute left-[6px] top-0 w-px bg-border",
-									isLastSibling ? "h-[15px]" : "bottom-0",
+									"absolute left-[6px] -top-1.5 w-px bg-border",
+									isLastSibling ? "h-[calc(50%+6px)]" : "-bottom-1.5",
 								)}
 							/>
-							<span className="absolute left-[6px] top-[15px] h-px w-[7px] bg-border" />
+							<span className="absolute left-[6px] top-1/2 h-px w-[7px] bg-border" />
 						</div>
 					</div>
 				)}
 
-				{/* Collapse toggle / Graph dot */}
-				<div className="flex shrink-0 items-start pt-[9px]">
-					{viewMode === "tree" && canCollapse ? (
-						<button
-							type="button"
-							onClick={(e) => {
-								e.stopPropagation();
-								onToggleCollapse();
+				{/* Leading slot: collapse toggle (when tree branch) or streaming/active dot */}
+				{(viewMode === "tree" && canCollapse) ? (
+					<button
+						type="button"
+						onClick={(e) => {
+							e.stopPropagation();
+							onToggleCollapse();
+						}}
+						aria-label={isCollapsed ? t("history.expandBranch") : t("history.collapseBranch")}
+						title={isCollapsed ? t("history.expandBranch") : t("history.collapseBranch")}
+						className={cn(
+							"mr-1 flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors hover:bg-surface-2 hover:text-fg",
+							isStreaming ? "text-accent" : "text-muted",
+						)}
+					>
+						{isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+					</button>
+				) : isStreaming ? (
+					<span className="mr-1.5 flex h-3 w-3 shrink-0 items-center justify-center" aria-hidden="true">
+						<span className="inline-block h-1.5 w-1.5 rounded-full bg-accent ring-2 ring-accent/30 animate-pulse motion-reduce:animate-none" />
+					</span>
+				) : null}
+
+				{/* Main single-line title + minimal structural counters */}
+				<div className="flex min-w-0 flex-1 items-center gap-1.5">
+					{isRenaming ? (
+						<input
+							ref={renameInputRef}
+							type="text"
+							value={renameDraft}
+							placeholder={t("history.renamePlaceholder")}
+							onClick={(e) => e.stopPropagation()}
+							onChange={(e) => onRenameDraftChange(e.target.value)}
+							onBlur={onCommitRename}
+							onKeyDown={(e) => {
+								if (e.key === "Enter") {
+									e.preventDefault();
+									e.currentTarget.blur();
+								} else if (e.key === "Escape") {
+									e.preventDefault();
+									onCancelRename();
+								}
 							}}
-							aria-label={isCollapsed ? t("history.expandBranch") : t("history.collapseBranch")}
-							title={isCollapsed ? t("history.expandBranch") : t("history.collapseBranch")}
-							className="mr-1 flex h-4 w-4 items-center justify-center rounded text-muted transition-colors hover:bg-surface-2 hover:text-fg"
-						>
-							{isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-						</button>
+							className="min-w-0 flex-1 rounded border border-accent bg-surface px-1.5 py-0.5 text-[13px] text-fg focus:outline-none"
+						/>
 					) : (
-						<span className="mr-1 flex h-4 w-4 items-center justify-center">
+						<>
 							<span
 								className={cn(
-									"inline-block h-2 w-2 rounded-full",
-									node.is_active
-										? "bg-accent ring-2 ring-accent/30"
-										: node.closed
-											? "border border-muted/80 bg-transparent"
-											: "bg-success",
+									"truncate text-[13px] leading-snug",
+									node.is_active ? "font-medium text-accent" : "text-fg/90",
+									!node.name?.trim() && !node.title?.trim() && "text-muted",
 								)}
-							/>
-						</span>
-					)}
-				</div>
-
-				{/* Main row body */}
-				<div className="min-w-0 flex-1 py-1.5 pr-1">
-					<div className="flex items-center gap-1.5">
-						{isRenaming ? (
-							<input
-								ref={renameInputRef}
-								type="text"
-								value={renameDraft}
-								placeholder={t("history.renamePlaceholder")}
-								onClick={(e) => e.stopPropagation()}
-								onChange={(e) => onRenameDraftChange(e.target.value)}
-								onBlur={onCommitRename}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") {
-										e.preventDefault();
-										e.currentTarget.blur();
-									} else if (e.key === "Escape") {
-										e.preventDefault();
-										onCancelRename();
-									}
-								}}
-								className="min-w-0 flex-1 rounded border border-accent bg-surface px-1.5 py-0.5 text-[13px] text-fg focus:outline-none"
-							/>
-						) : (
-							<>
-								<span
-									className={cn(
-										"truncate text-[13px] leading-snug",
-										node.is_active ? "font-semibold text-accent" : "font-medium text-fg/95",
-										!node.name?.trim() && !node.title?.trim() && "font-normal text-muted",
-									)}
-								>
-									{label}
-								</span>
-								{node.is_active && (
-									<span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent">
-										{t("history.badgeActive")}
-									</span>
-								)}
-								{!node.is_active && !node.closed && (
-									<span className="shrink-0 rounded bg-success/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-success">
-										{t("history.badgeOpen")}
-									</span>
-								)}
-								{showDepthBadge && (
-									<span className="shrink-0 rounded bg-surface-2 px-1 py-0.5 font-mono text-[9px] leading-none text-muted">
-										d{visualDepth}
-									</span>
-								)}
-								{isCollapsed && hiddenCount > 0 && (
-									<span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted">
-										+{hiddenCount}
-									</span>
-								)}
-							</>
-						)}
-
-						{/* Right slot: timestamp normally, quick actions on hover */}
-						{!isRenaming && (
-							<div className="ml-auto flex shrink-0 items-center">
-								{copied ? (
-									<span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-success">
-										<Check className="h-3 w-3" />
-										{t("history.copied")}
-									</span>
-								) : (
-									<>
-										<span
-											className="font-mono text-[10px] text-muted group-hover:hidden"
-											title={formatTime(activityAt)}
-										>
-											{formatRelative(activityAt, t)}
-										</span>
-										<div className="hidden items-center gap-0.5 group-hover:flex">
-											<button
-												type="button"
-												onClick={(e) => {
-													e.stopPropagation();
-													onPreview();
-												}}
-												title={t("history.preview")}
-												aria-label={t("history.preview")}
-												className={cn(
-													"flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-surface hover:text-fg",
-													previewing ? "text-accent" : "text-muted",
-												)}
-											>
-												<Eye className="h-3 w-3" />
-											</button>
-											<button
-												type="button"
-												onClick={(e) => {
-													e.stopPropagation();
-													onFork();
-												}}
-												title={t("history.forkFromHere")}
-												aria-label={t("history.forkFromHere")}
-												className="flex h-5 w-5 items-center justify-center rounded text-muted transition-colors hover:bg-surface hover:text-fg"
-											>
-												<GitFork className="h-3 w-3" />
-											</button>
-											<button
-												type="button"
-												onClick={(e) => {
-													e.stopPropagation();
-													const rect = e.currentTarget.getBoundingClientRect();
-													onOpenMenu(rect.right, rect.bottom + 4);
-												}}
-												title={t("history.moreActions")}
-												aria-label={t("history.moreActions")}
-												className="flex h-5 w-5 items-center justify-center rounded text-muted transition-colors hover:bg-surface hover:text-fg"
-											>
-												<MoreHorizontal className="h-3.5 w-3.5" />
-											</button>
-										</div>
-									</>
-								)}
-							</div>
-						)}
-					</div>
-
-					{subtitle && !isRenaming && (
-						<div className="mt-0.5 truncate text-[11px] leading-snug text-muted">
-							{subtitle}
-						</div>
-					)}
-
-					{!isRenaming && (
-						<div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-muted/75">
-							{!!node.message_count && (
-								<span className="inline-flex items-center gap-0.5">
-									<MessageSquare className="h-2.5 w-2.5" />
-									{node.message_count}
+							>
+								{label}
+							</span>
+							{isCollapsed && hiddenCount > 0 && (
+								<span className="shrink-0 rounded bg-surface-2 px-1 py-0.5 font-mono text-[10px] leading-none text-muted">
+									+{hiddenCount}
 								</span>
 							)}
-							{node.child_count > 0 && (
-								<span className="inline-flex items-center gap-0.5">
+							{viewMode === "recent" && node.child_count > 0 && (
+								<span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-muted/75">
 									<GitBranch className="h-2.5 w-2.5" />
 									{node.child_count}
 								</span>
 							)}
-							<span className="truncate opacity-0 transition-opacity group-hover:opacity-80">
-								{shortId(node.session_id)}
-							</span>
-						</div>
+							{showDepthBadge && (
+								<span className="shrink-0 rounded bg-surface-2 px-1 py-0.5 font-mono text-[9px] leading-none text-muted">
+									d{visualDepth}
+								</span>
+							)}
+						</>
 					)}
 				</div>
+
+				{/* Right slot: streaming status or compact relative time */}
+				{!isRenaming && (
+					<div className="ml-2 flex shrink-0 items-center">
+						{copied ? (
+							<span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-success">
+								<Check className="h-3 w-3" />
+								{t("history.copied")}
+							</span>
+						) : isSwitching ? (
+							<span aria-hidden="true" className="text-accent">
+								<Spinner />
+							</span>
+						) : isStreaming ? (
+							<span className="text-[11px] font-medium text-accent group-hover:opacity-0">
+								{t("history.badgeStreaming")}
+							</span>
+						) : (
+							<span
+								className="font-mono text-[10px] tabular-nums text-muted/75 group-hover:opacity-0"
+								title={formatTime(activityAt)}
+							>
+								{formatRelative(activityAt, t)}
+							</span>
+						)}
+					</div>
+				)}
+
+				{/* Floating hover actions — overlaid on the right so hovering never reflows the title */}
+				{!isRenaming && !copied && (
+					<div
+						className={cn(
+							"pointer-events-none absolute inset-y-0 right-1 flex items-center gap-0.5 rounded-r-lg pl-5 pr-0.5 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100",
+							node.is_active
+								? "bg-gradient-to-l from-surface via-surface/95 to-transparent"
+								: "bg-gradient-to-l from-surface-2 via-surface-2/95 to-transparent",
+						)}
+					>
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								onPreview();
+							}}
+							title={t("history.preview")}
+							aria-label={t("history.preview")}
+							className={cn(
+								"flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-surface hover:text-fg",
+								previewing ? "text-accent" : "text-muted",
+							)}
+						>
+							<Eye className="h-3.5 w-3.5" />
+						</button>
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								const rect = e.currentTarget.getBoundingClientRect();
+								onOpenMenu(rect.right, rect.bottom + 4);
+							}}
+							title={t("history.moreActions")}
+							aria-label={t("history.moreActions")}
+							className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface hover:text-fg"
+						>
+							<MoreHorizontal className="h-3.5 w-3.5" />
+						</button>
+					</div>
+				)}
 			</div>
 		</li>
 	);

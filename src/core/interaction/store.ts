@@ -6,10 +6,10 @@ import type { EventStore } from "../event-store/store.js";
 import { interactionCardSchema, validateInteractionAnswer } from "./schema.js";
 import { listInteractionCapabilities } from "./capabilities.js";
 
-export function listInteractions(store: EventStore, threadId: string, now = Date.now()): InteractionRecord[] {
+export function listInteractions(store: EventStore, sessionId: string, now = Date.now()): InteractionRecord[] {
 	const projection = interactionProjection(store);
 	return [...projection.records.values()]
-		.filter((entry) => entry.threadId === threadId)
+		.filter((entry) => entry.sessionId === sessionId)
 		.map(({ record }) =>
 			structuredClone({
 				...record,
@@ -22,7 +22,7 @@ export function listInteractions(store: EventStore, threadId: string, now = Date
 }
 export function createInteraction(
 	store: EventStore,
-	threadId: string,
+	sessionId: string,
 	toolCallId: string,
 	input: unknown,
 	mode: "show" | "clarify" = "show",
@@ -32,8 +32,8 @@ export function createInteraction(
 	if (clarify && (card.initiative || card.actions?.length || card.fields?.length !== 1 || !card.allowSkip)) {
 		throw Error("Clarify requires one skippable question without actions or suggestions");
 	}
-	if (isProactiveCard(store, threadId, clarify)) card.initiative = true;
-	const records = listInteractions(store, threadId);
+	if (isProactiveCard(store, sessionId, clarify)) card.initiative = true;
+	const records = listInteractions(store, sessionId);
 	const existing = records.find((r) => r.toolCallId === toolCallId);
 	if (existing) return existing;
 	if (records.some((r) => r.status === "pending"))
@@ -53,19 +53,19 @@ export function createInteraction(
 	const event = store.append({
 		type: "INTERACTION_REQUESTED",
 		actor_id: "agent",
-		thread_id: threadId,
+		session_id: sessionId,
 		payload: { card, toolCallId, capabilities, expiresAt: Date.now() + card.expiresInMinutes * 60000 },
 	});
-	return listInteractions(store, threadId).find((r) => r.id === event.event_id)!;
+	return listInteractions(store, sessionId).find((r) => r.id === event.event_id)!;
 }
 export function answerInteraction(
 	store: EventStore,
-	threadId: string,
+	sessionId: string,
 	requestId: string,
 	input: unknown,
 	options?: { deliveryRequired?: boolean },
 ): { record: InteractionRecord; duplicate: boolean } {
-	const record = listInteractions(store, threadId).find((r) => r.id === requestId);
+	const record = listInteractions(store, sessionId).find((r) => r.id === requestId);
 	if (!record) throw Error("Interaction is not in this conversation");
 	const answer = validateInteractionAnswer(record.card, input);
 	if (record.answer) {
@@ -76,11 +76,11 @@ export function answerInteraction(
 	store.append({
 		type: "INTERACTION_ANSWERED",
 		actor_id: "user",
-		thread_id: threadId,
+		session_id: sessionId,
 		caused_by: requestId,
 		payload: { requestId, answer, ...(options?.deliveryRequired ? { deliveryRequired: true } : {}) },
 	});
-	return { record: listInteractions(store, threadId).find((r) => r.id === requestId)!, duplicate: false };
+	return { record: listInteractions(store, sessionId).find((r) => r.id === requestId)!, duplicate: false };
 }
 export function interactionReplyMessage(record: InteractionRecord): string {
 	const answer = record.answer;

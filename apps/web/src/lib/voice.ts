@@ -96,7 +96,6 @@ export interface AudioTarget {
 	provider: string;
 	modelId: string;
 	sessionId: string;
-	threadId?: string;
 }
 
 // Only the explicit send arrow can supply a native audio target. Never retry

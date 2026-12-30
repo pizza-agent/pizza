@@ -87,7 +87,7 @@ describe("agent-desktop simulated CLI", () => {
 					},
 				},
 				projection: {
-					getDescriptor: () => ({ thread_id: threadId, session_id: "sess", workspace_id: "ws" }),
+					getDescriptor: () => ({ session_id: threadId, workspace_id: "ws" }),
 				},
 			},
 		} as unknown as ExtensionContext;

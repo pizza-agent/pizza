@@ -31,9 +31,9 @@ export function interactionOrigin(text: string, source: InputSource = "interacti
 	return "direct";
 }
 
-export function isProactiveCard(store: EventStore, threadId: string, clarification: boolean): boolean {
+export function isProactiveCard(store: EventStore, sessionId: string, clarification: boolean): boolean {
 	if (!mainStores.has(store)) return false;
-	const origin = interactionProjection(store).origins.get(threadId);
+	const origin = interactionProjection(store).origins.get(sessionId);
 	if (clarification && origin !== "direct" && origin !== "requested") {
 		throw Error("Clarifications require an active user request");
 	}
