@@ -338,6 +338,9 @@ export async function createSessionFacade(
 	// result. Until then getEngine() returns undefined and `_cron` degrades
 	// gracefully.
 	let radarSlot: import("../radar/engine.js").RadarEngine | undefined;
+	if (isMainAgent && shell && !shell.operations && !shell.policy) {
+		shell.agentCommandObserver = command => radarSlot?.commandObserver(cwd, sessionManager.getActiveSessionId(), command);
+	}
 	let schedulerEngineSlot: SchedulerEngine | undefined;
 	const builtinCommands = createBuiltinCliCommands(cwd, {
 		processes,
@@ -345,7 +348,7 @@ export async function createSessionFacade(
 		// `_skill` is available while any skill is enabled; read live so skills
 		// toggled mid-session are picked up without a restart.
 		skill: { getSkills: () => resourceLoader.getSkills().skills },
-		radar: isMainAgent ? undefined : () => radarSlot,
+		radar: () => radarSlot,
 		cron: {
 			getEngine: () => schedulerEngineSlot,
 			scope: isMainAgent ? "main" : "workspace",

@@ -123,10 +123,6 @@ function shortId(id: string): string {
 	return id.length > 12 ? id.slice(0, 12) : id;
 }
 
-function nodeActivity(node: RpcHistoryTreeNode): number {
-	return node.last_activity_at ?? node.created_at;
-}
-
 /**
  * The label a user actually recognizes: the explicit branch name, else the
  * sidecar-derived title (cut from the first user message), else the short id.
@@ -201,10 +197,8 @@ function getAncestorChain(nodes: RpcHistoryTreeNode[], activeNode?: RpcHistoryTr
 }
 
 /**
- * Compute display rows for either:
- * - "tree": true parent-above-children DFS, siblings sorted by latest activity desc,
- *           with connector guides, collapsible subtrees, and ancestor context when filtering.
- * - "recent": flat list sorted strictly by latest activity desc.
+ * Order sessions by creation time, newest first. Tree mode keeps parents
+ * above their children and applies the same order within each sibling group.
  */
 function buildDisplayRows(
 	rawNodes: RpcHistoryTreeNode[],
@@ -214,11 +208,12 @@ function buildDisplayRows(
 	collapsedIds: Set<string>,
 	streamingIds: ReadonlySet<string>,
 ): DisplayRow[] {
+	const orderedNodes = [...rawNodes].sort((a, b) => b.created_at - a.created_at);
 	const byId = new Map(rawNodes.map((n) => [n.session_id, n]));
 	const childrenMap = new Map<string, RpcHistoryTreeNode[]>();
 	const roots: RpcHistoryTreeNode[] = [];
 
-	for (const node of rawNodes) {
+	for (const node of orderedNodes) {
 		const parentId = node.parent_session_id;
 		if (parentId && byId.has(parentId)) {
 			const list = childrenMap.get(parentId) ?? [];
@@ -229,13 +224,9 @@ function buildDisplayRows(
 		}
 	}
 
-	const byActivityDesc = (a: RpcHistoryTreeNode, b: RpcHistoryTreeNode) =>
-		nodeActivity(b) - nodeActivity(a) || b.created_at - a.created_at;
-
 	if (viewMode === "recent") {
-		return rawNodes
+		return orderedNodes
 			.filter((n) => matchesFilter(n, statusFilter, streamingIds))
-			.sort(byActivityDesc)
 			.map((node) => ({
 				node,
 				visualDepth: 0,
@@ -270,24 +261,6 @@ function buildDisplayRows(
 		}
 	}
 
-	// Compute subtree activity so active branches bubble their parent up cleanly.
-	const subtreeMaxActivity = new Map<string, number>();
-	const computeSubtreeActivity = (id: string, visiting: Set<string>): number => {
-		const cached = subtreeMaxActivity.get(id);
-		if (cached !== undefined) return cached;
-		const node = byId.get(id);
-		if (!node || visiting.has(id)) return 0;
-		visiting.add(id);
-		let max = nodeActivity(node);
-		for (const child of childrenMap.get(id) ?? []) {
-			if (!visibleSet.has(child.session_id)) continue;
-			max = Math.max(max, computeSubtreeActivity(child.session_id, visiting));
-		}
-		visiting.delete(id);
-		subtreeMaxActivity.set(id, max);
-		return max;
-	};
-
 	const countDescendants = (id: string, visiting: Set<string>): number => {
 		if (visiting.has(id)) return 0;
 		visiting.add(id);
@@ -300,10 +273,6 @@ function buildDisplayRows(
 		return total;
 	};
 
-	const sortBySubtreeActivity = (a: RpcHistoryTreeNode, b: RpcHistoryTreeNode) =>
-		computeSubtreeActivity(b.session_id, new Set()) - computeSubtreeActivity(a.session_id, new Set()) ||
-		byActivityDesc(a, b);
-
 	const rows: DisplayRow[] = [];
 	const visit = (
 		node: RpcHistoryTreeNode,
@@ -311,9 +280,7 @@ function buildDisplayRows(
 		guideColumns: boolean[],
 		isLastSibling: boolean,
 	) => {
-		const visibleChildren = (childrenMap.get(node.session_id) ?? [])
-			.filter((c) => visibleSet.has(c.session_id))
-			.sort(sortBySubtreeActivity);
+		const visibleChildren = (childrenMap.get(node.session_id) ?? []).filter((c) => visibleSet.has(c.session_id));
 		const hasChildren = visibleChildren.length > 0;
 		const isCollapsed = !isFiltering && hasChildren && collapsedIds.has(node.session_id);
 		const hiddenCount = isCollapsed ? countDescendants(node.session_id, new Set()) : 0;
@@ -338,7 +305,7 @@ function buildDisplayRows(
 		}
 	};
 
-	const visibleRoots = roots.filter((r) => visibleSet.has(r.session_id)).sort(sortBySubtreeActivity);
+	const visibleRoots = roots.filter((r) => visibleSet.has(r.session_id));
 	visibleRoots.forEach((root, index) => {
 		visit(root, 0, [], index === visibleRoots.length - 1);
 	});
@@ -1012,8 +979,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 				) : (
 					<ul className="space-y-0.5 px-1.5">
 						{displayRows.map((row, idx) => {
-							const bucket = viewMode === "recent" ? timeBucketFor(nodeActivity(row.node)) : null;
-							const prevBucket = viewMode === "recent" && idx > 0 ? timeBucketFor(nodeActivity(displayRows[idx - 1].node)) : null;
+							const bucket = viewMode === "recent" ? timeBucketFor(row.node.created_at) : null;
+							const prevBucket = viewMode === "recent" && idx > 0 ? timeBucketFor(displayRows[idx - 1].node.created_at) : null;
 							const showBucketHeader = bucket !== null && bucket !== prevBucket;
 							const bucketLabel = bucket === "today"
 								? t("history.groupToday")
@@ -1297,7 +1264,7 @@ function TreeRow({
 	const { t } = useTranslation();
 	const { node, visualDepth, guideColumns, isLastSibling, hasChildren, canCollapse, isCollapsed, hiddenCount, isContextAncestor } = row;
 	const label = nodeLabel(node, t("history.untitled"), t);
-	const activityAt = nodeActivity(node);
+	const activityAt = node.last_activity_at ?? node.created_at;
 	const cappedDepth = viewMode === "tree" ? Math.min(visualDepth, MAX_VISUAL_INDENT_DEPTH) : 0;
 	const showDepthBadge = viewMode === "tree" && visualDepth > MAX_VISUAL_INDENT_DEPTH;
 	const tooltipParts = [

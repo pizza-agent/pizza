@@ -76,6 +76,8 @@ export interface ShellPolicy {
 export interface ShellOptions {
 	/** Present only on interactive local workspace RPC sessions. */
 	processes?: import("../processes/manager.js").ProcessManager;
+	/** Capture the originating session before a foreground shell starts. */
+	agentCommandObserver?: (command: string) => ((output: () => string) => void) | undefined;
 	/** Remote/sandbox execution backend. Default: local shell. */
 	operations?: BashOperations;
 	/** Prepended to every shell command (default: settings shellCommandPrefix). */

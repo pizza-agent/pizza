@@ -733,11 +733,8 @@ export async function runRpcModeWithFacade(
 	// was launched in a non-main workspace). Engine is disposed during
 	// shutdown so no orphan timers fire after the sidecar exits.
 	// ----------------------------------------------------------------------
-	// The SessionDescriptor only carries a hashed workspace_id, so we can't
-	// tell from the descriptor alone whether this sidecar is the persistent
-	// main agent. The CLI surfaces "--main" via process.argv, so we detect
-	// that here. The desktop Tauri bridge also passes --main when spawning
-	// the sidecar for the main agent.
+	// Main has its own event store and workspace ID, but its scheduler
+	// lock and wake marker live in the dedicated main scope.
 	const descriptor = facade.getProjection().getDescriptor();
 	const isMain = Boolean(facade.mainAgent);
 	const schedulerScope: "main" | "workspace" = isMain ? "main" : "workspace";
@@ -927,12 +924,10 @@ export async function runRpcModeWithFacade(
 	});
 	scheduler.load();
 	facade.dreaming?.start(() => scheduler.canDispatch && foregroundPrompts.size === 0 && !foregroundSession);
-	// Hand the live engine to the facade's cli tool so the agent-facing
-	// `_cron` built-in command can list/create/pause/resume/delete/run the
-	// same tasks the UI manages via the schedule_* RPCs.
+	// The UI and the agent's _radar command share the attached event store.
 	let radar: RadarEngine | undefined;
-	const log = schedulerWorkspaceId && facade.runtime.getRadarLog?.();
-	if (log && schedulerWorkspaceId) {
+	const log = facade.runtime.getRadarLog?.();
+	if (log) {
 		try {
 			radar = new RadarEngine(
 				log,
@@ -1344,6 +1339,7 @@ export async function runRpcModeWithFacade(
 				recoverUnresolvedFacadeModel(facade, options);
 				return success(id, "get_state", {
 					...getFacadeSessionState(facade, displayedSession(), ptyServer?.port),
+					radarWorkspaceId: radar ? descriptor.workspace_id : undefined,
 					processWorkspaceId: processes ? schedulerWorkspaceId : undefined,
 					activeProcessCount: processes?.activeCount,
 				});
@@ -1856,8 +1852,12 @@ export async function runRpcModeWithFacade(
 				if (bash) return error(id, "bash", "A shell command is already running");
 				bash = { controller: new AbortController(), runId: command.runId };
 				try {
+					const observer = isMain && !processes
+						? radar?.commandObserver(facade.runtime.cwd, displayedSession().getDescriptor().session_id, command.command)
+						: undefined;
 					const operations = processes?.foreground(command.command, "user", 10000, command.runId) ?? createLocalBashOperations();
 					const result = await executeBashWithOperations(command.command, facade.runtime.cwd, operations, { signal: bash.controller.signal });
+					if (!result.cancelled && result.exitCode === 0) observer?.(() => result.output);
 					return success(id, "bash", result);
 				} finally {
 					bash = undefined;
@@ -2240,8 +2240,8 @@ export async function runRpcModeWithFacade(
 		}
 
 			case "radar": {
-				if (!radar || !schedulerWorkspaceId) return error(id, "radar", "Event watches require a local SQLite workspace");
-				if (!workspaceIdMatches(command.workspaceId, schedulerWorkspaceId)) return error(id, "radar", "Workspace mismatch");
+				if (!radar) return error(id, "radar", "Event watches require a local SQLite workspace");
+				if (!workspaceIdMatches(command.workspaceId, descriptor.workspace_id)) return error(id, "radar", "Workspace mismatch");
 				if (command.request.op === "suggest") return success(id, "radar", await radarSuggestions(facade.runtime.cwd));
 				return success(id, "radar", await radar.handle(command.request, displayedSession().getDescriptor().session_id));
 			}

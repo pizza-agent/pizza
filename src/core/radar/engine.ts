@@ -50,8 +50,9 @@ export interface RadarEngineOptions {
 	onDispatch?: WatchDispatcher;
 }
 
-export function radarMarker(workspaceId: string) {
-	return join(getSchedulerDir("workspace", workspaceId), "radar.active");
+/** Keep the wake marker beside the scheduler lock that owns polling. */
+export function radarMarker(workspaceId?: string) {
+	return join(getSchedulerDir(workspaceId === undefined ? "main" : "workspace", workspaceId), "radar.active");
 }
 
 function buildWatchDispatchPrompt(rule: WatchRule, incident: WatchIncident): string {
@@ -297,6 +298,14 @@ export class RadarEngine {
 	async observeCommand(cwd: string, sessionId: string, command: string, output: string) {
 		await this.pulls.observe(cwd, sessionId, command, output);
 		this.schedule();
+	}
+
+	/** Main runs foreground shells without a background process manager. */
+	commandObserver(cwd: string, sessionId: string | undefined, command: string) {
+		if (!sessionId || !/\b(?:git|gh)\s/.test(command)) return;
+		return (output: () => string) => {
+			void this.observeCommand(cwd, sessionId, command, output()).catch(() => console.error("Radar PR lookup failed"));
+		};
 	}
 
 	async handle(request: Exclude<RadarRequest, { op: "suggest" }>, sessionId = ""): Promise<RadarResponse> {

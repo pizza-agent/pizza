@@ -23,6 +23,8 @@ import { createSessionFacade } from "../src/core/session/session-facade-factory.
 import { SessionFacade } from "../src/core/session/session-facade.js";
 import { SettingsManager } from "../src/core/config/settings-manager.js";
 import { runRpcModeWithFacade } from "../packages/rpc/rpc-mode.js";
+import { RadarEngine, radarMarker } from "../src/core/radar/engine.js";
+import type { RadarSnapshot, WatchPreview } from "../packages/protocol/radar.js";
 
 const rpcIo = vi.hoisted(() => ({
 	outputLines: [] as string[],
@@ -154,6 +156,68 @@ describe("runRpcModeWithFacade", () => {
 			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "list", success: true, data: expect.objectContaining({ rules: [] }) }));
 			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "wrong", success: false }));
 		});
+	});
+
+	async function startMainWithRadar() {
+		const cwd = makeTempDir();
+		const { facade, runtime, processes, setRadarEngine } = await createSessionFacade({
+			cwd, agentDir: makeTempDir(), storagePath: ":memory:", isMainAgent: true, enableProcesses: true,
+			authStorage: AuthStorage.inMemory(), modelRegistry: RealModelRegistry.inMemory(AuthStorage.inMemory()),
+			settingsManager: SettingsManager.inMemory(),
+		});
+		openFacades.push(facade);
+		void runRpcModeWithFacade(facade, {
+			setRadarEngine: engine => {
+				setRadarEngine?.(engine);
+				facade.addDisposer(() => engine?.dispose());
+			},
+			setSchedulerEngine: engine => facade.addDisposer(() => engine?.dispose()),
+		});
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		return { facade, runtime, processes, cwd };
+	}
+
+	it("shares Main's watch drafts with its UI and rejects another workspace's requests", async () => {
+		const { runtime, cwd } = await startMainWithRadar();
+		const send = async (id: string, command: object) => {
+			rpcIo.lineHandler!(JSON.stringify({ ...command, id }));
+			return vi.waitUntil(() => parseOutputLines().find(line => line.id === id));
+		};
+		const workspaceId = runtime.store.workspace_id;
+		expect(await send("state", { type: "get_state" })).toMatchObject({ data: { isMainAgent: true, radarWorkspaceId: workspaceId } });
+		const list = { type: "radar", workspaceId, request: { op: "list" } };
+		expect(await send("other", { ...list, workspaceId: "/other" })).toMatchObject({ success: false, error: "Workspace mismatch" });
+
+		const draft = await runtime.runtimeAdapter.executeTool({
+			tool_call_id: "propose", tool_name: "cli", arguments: { command: '_radar propose-command "Main watch" "echo healthy"' },
+		});
+		expect(draft.is_error).toBe(false);
+		const snapshot = (await send("list", { ...list, workspaceId: cwd })).data as RadarSnapshot;
+		expect(snapshot).toMatchObject({ owner: true, watches: [], watchDraft: { name: "Main watch" } });
+		expect(existsSync(radarMarker())).toBe(false);
+
+		const preview = (await send("preview", { ...list, request: { op: "testWatch", spec: snapshot.watchDraft } })).data as WatchPreview;
+		expect(preview.probe.snippet).toContain("healthy");
+		const enabled = (await send("enable", { ...list, request: { op: "createWatch", ticket: preview.ticket } })).data as RadarSnapshot;
+		expect(enabled.watches).toMatchObject([{ name: "Main watch", enabled: true }]);
+		expect(existsSync(radarMarker())).toBe(true);
+		expect(existsSync(radarMarker(workspaceId))).toBe(false);
+		const { id: watchId, revision } = enabled.watches[0];
+		expect(await send("pause", { ...list, request: { op: "pauseWatch", watchId, revision } })).toMatchObject({ success: true });
+		expect(existsSync(radarMarker())).toBe(false);
+	});
+
+	it("observes successful Main shell commands for PR tracking without enabling background processes", async () => {
+		const { facade, runtime, processes, cwd } = await startMainWithRadar();
+		expect(processes).toBeUndefined();
+		const observed = vi.spyOn(RadarEngine.prototype, "observeCommand").mockResolvedValue(undefined);
+		process.env.PATH = originalEnv.PATH;
+		const sessionId = facade.getProjection().getDescriptor().session_id;
+		const command = "git --version";
+		await runtime.runtimeAdapter.executeTool({ tool_call_id: "git", tool_name: "cli", arguments: { command } });
+		expect(observed).toHaveBeenCalledWith(cwd, sessionId, command, expect.stringContaining("git version"));
+		rpcIo.lineHandler!(JSON.stringify({ id: "user-git", type: "bash", command }));
+		await vi.waitFor(() => expect(observed).toHaveBeenCalledTimes(2));
 	});
 
 	it("returns backend capabilities and preserves the request ID on unsupported commands", async () => {

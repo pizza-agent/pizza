@@ -39,7 +39,7 @@ export interface HistoryTreeNodeInfo {
 	snippet?: string;
 	/** Number of user messages in the session (conversation size at a glance). */
 	message_count?: number;
-	/** Timestamp of the last event in the session (recency ordering in UIs). */
+	/** Timestamp of the latest user message or completed model response. */
 	last_activity_at?: number;
 	/** Event id this branch was forked at (when forked). */
 	fork_at_event_id?: string;
@@ -218,7 +218,12 @@ export function summarizeSession(store: EventStore, session: SessionDescriptor):
 		}
 	}
 
-	const latest = store.query({ session_id: session.session_id, limit: 1, reverse: true })[0];
+	const latest = store.query({
+		session_id: session.session_id,
+		types: ["USER_MESSAGE", "AGENT_MESSAGE_END"],
+		limit: 1,
+		reverse: true,
+	})[0];
 	return { snippet, message_count, last_activity_at: latest?.timestamp };
 }
 

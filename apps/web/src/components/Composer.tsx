@@ -350,7 +350,8 @@ export function Composer({
 	const setScheduleMenuOpen = useCallback((open: boolean) => {
 		setToolMenu(current => open ? "schedule" : current === "schedule" ? undefined : current);
 	}, []);
-	const supportsTracking = !!workspace && !isRemoteWorkspaceKey(workspace) && resolveScheduleScope(workspace).scope === "workspace";
+	// Main can attach with a tilde path or no UI path at all in the web bridge.
+	const radarWorkspaceId = !isRemoteWorkspaceKey(workspace) && (state?.radarWorkspaceId ?? workspace);
 	useEffect(() => { setToolMenu(undefined); }, [workspace]);
 	const [skills, setSkills] = useState<SkillInfo[]>([]);
 	const navigate = useNavigate();
@@ -2034,7 +2035,7 @@ ${insert}`;
 												<span className="block text-[10px] text-muted">{t("composer.attachFilesHint")}</span>
 											</span>
 										</button>
-										{supportsTracking && <button
+										{radarWorkspaceId && <button
 											type="button"
 											onClick={() => {
 												setToolMenu("tracking");
@@ -2091,11 +2092,13 @@ ${insert}`;
 									</div>
 							)}
 							</div>
-							{supportsTracking && <RadarMenu key={workspace} workspace={workspace} sessionId={state?.sessionId} open={toolMenu === "tracking"} onOpenChange={setRadarMenuOpen}
+							{radarWorkspaceId && <RadarMenu key={radarWorkspaceId} workspaceId={radarWorkspaceId}
+								workspace={workspace} isMainAgent={state?.isMainAgent} sessionId={state?.sessionId}
+								open={toolMenu === "tracking"} onOpenChange={setRadarMenuOpen}
 								disabled={!sidecarReady} streaming={isRunning} onFeed={onRadarFeed}
 								analyze={text => {
 									const draft = draftStateRef.current;
-									if (prevWsRef.current !== workspace || draft.images.length || draft.files.length ||
+									if (prevWsRef.current !== (workspace ?? "") || draft.images.length || draft.files.length ||
 										(draft.input.trim() && draft.input !== text)) return false;
 									setInput(text);
 									textareaRef.current?.focus();

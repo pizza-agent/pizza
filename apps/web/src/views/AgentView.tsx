@@ -510,8 +510,9 @@ export default function AgentView({
 	const { t, i18n } = useTranslation();
 	const [items, setItems] = useState<TimelineItem[]>([]);
 	const [radarFeed, setRadarFeed] = useState<RadarFeed>();
-	const timeline = useMemo(() => pullTimeline(items, radarFeed?.workspace === workspace ? radarFeed : undefined, state?.sessionId),
-		[items, radarFeed, workspace, state?.sessionId]);
+	const radarWorkspaceId = state?.radarWorkspaceId ?? workspace;
+	const timeline = useMemo(() => pullTimeline(items, radarFeed?.workspace === radarWorkspaceId ? radarFeed : undefined, state?.sessionId),
+		[items, radarFeed, radarWorkspaceId, state?.sessionId]);
 	const [error, setError] = useState("");
 	const [contextInspectorOpen, setContextInspectorOpen] = useState(false);
 	const [fileDropActive, setFileDropActive] = useState(false);

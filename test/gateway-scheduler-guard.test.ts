@@ -146,6 +146,17 @@ describe("scheduledCwdsOnDisk", () => {
 		expect(scheduledCwdsOnDisk(agentDir).size).toBe(0);
 	});
 
+	it("keeps Main alive for its own watches without a workspace entry or scheduled prompt", () => {
+		const main = join(home, "main");
+		const marker = radarMarker();
+		mkdirSync(dirname(marker), { recursive: true });
+		writeFileSync(marker, "1");
+		expect(scheduledCwdsOnDisk(agentDir, main)).toEqual(new Set([normalizeCwd(main)]));
+		expect(scheduledCwdsOnDisk(agentDir).size).toBe(0);
+		rmSync(marker);
+		expect(scheduledCwdsOnDisk(agentDir, main).size).toBe(0);
+	});
+
 	it("wakes an initialized Main only on a pending dream night without creating a user cron job", () => {
 		const main = join(home, "main");
 		mkdirSync(main);
