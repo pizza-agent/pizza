@@ -753,6 +753,8 @@ export interface RpcSessionState {
 	model?: ModelInfo;
 	thinkingLevel: ThinkingLevel;
 	isStreaming: boolean;
+	/** Session IDs currently streaming in this workspace (visible history-tree IDs + active raw IDs). */
+	runningSessionIds?: string[];
 	isCompacting: boolean;
 	sessionFile?: string;
 	sessionId: string;
@@ -971,6 +973,8 @@ export interface RpcHistoryTreeNode {
 	is_active: boolean;
 	closed: boolean;
 	has_active_continuation?: boolean;
+	/** True while an agent turn is actively streaming in this session (or its active continuation). */
+	is_streaming?: boolean;
 	/** Human-meaningful label: explicit name, else derived from the first user message. */
 	title?: string;
 	/** True when `title` was derived from content instead of an explicit name. */

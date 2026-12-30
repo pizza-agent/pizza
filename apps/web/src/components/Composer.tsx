@@ -810,13 +810,27 @@ export function Composer({
 	}, [onRefreshState]);
 
 	// Start a fresh conversation session (new context scope).
+	const creatingSessionRef = useRef(false);
 	const handleNewSession = useCallback(async () => {
 		setToolMenu(undefined);
-		const sessionId = await newSession();
-		if (sessionId) {
-			onRefreshState?.();
+		if (creatingSessionRef.current) return;
+		creatingSessionRef.current = true;
+		try {
+			const sessionId = await newSession();
+			if (sessionId) {
+				onRefreshState?.();
+			}
+		} catch (e) {
+			console.error("[composer] new_session failed", e);
+			void alertDialog({
+				title: t("common.error"),
+				message: e instanceof Error ? e.message : String(e),
+				danger: true,
+			});
+		} finally {
+			creatingSessionRef.current = false;
 		}
-	}, [onRefreshState]);
+	}, [onRefreshState, t]);
 
 	// Insert a skill invocation (slash command) into the input and focus it.
 	const handleInsertSkill = useCallback((command: string) => {

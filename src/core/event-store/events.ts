@@ -411,6 +411,8 @@ export interface SessionForkedEvent extends EventBase {
 		created_at?: number;
 		/** Session whose end boundary was closed at this fork (absent when none). */
 		closes_session_id?: string;
+		/** When true, an in-flight reactor turn must keep its current projection rather than adopting this fork. */
+		preserve_running_turn?: boolean;
 		/** Cross-workspace fork provenance (zero-copy fork; see SessionDescriptor.source_ref). */
 		source_ref?: { workspace_id: string; session_id: string; fork_at_event_id: string };
 	};
@@ -427,6 +429,8 @@ export interface SessionJumpedEvent extends EventBase {
 		reason?: string;
 		direct?: boolean;
 		background?: boolean;
+		/** When true, an in-flight reactor turn must keep its current projection rather than adopting this jump. */
+		preserve_running_turn?: boolean;
 		/** Session whose end boundary was closed by this jump (absent when none). */
 		closes_session_id?: string;
 	};

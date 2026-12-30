@@ -39,6 +39,7 @@ describe("chat session event routing", () => {
 	});
 	it("updates mid-turn session boundaries without dropping the streaming bubble", () => {
 		expect(chatSessionTransition({ type: "SESSION_BOUNDARY_INFERRED", thread_id: current.threadId, payload: { new_session_id: "split" } }, current)).toEqual({ sessionId: "split", threadId: current.threadId, preserveHistory: true });
+		expect(chatSessionTransition({ type: "SESSION_BOUNDARY_INFERRED", thread_id: "thread-other", payload: { new_session_id: "bg-split" } }, current)).toBeUndefined();
 	});
 	it("keeps explicit session tags isolated even within the same thread", () => {
 		expect(chatEventMatchesSession({ type: "USER_MESSAGE", session_id: "elsewhere", thread_id: current.threadId }, current)).toBe(false);

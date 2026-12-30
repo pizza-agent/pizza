@@ -681,13 +681,15 @@ describe("runRpcModeWithFacade", () => {
 		facade.dispose();
 	});
 
-	it("new_session waits for the in-flight turn so the boundary does not steal the answer", async () => {
-		// Deferred LLM call: the turn stays in flight until we resolve it.
-		let resolveLlm: ((response: LLMResponse) => void) | undefined;
+	it("new_session switches immediately mid-turn on a fresh thread without stealing the in-flight answer", async () => {
+		// Deferred LLM calls keyed by prompt content so we can control completion order.
+		const resolvers = new Map<string, (response: LLMResponse) => void>();
 		const client: LLMClient = {
-			async complete(): Promise<LLMResponse> {
+			async complete(request): Promise<LLMResponse> {
+				const last = [...request.messages].reverse().find((m) => m.role === "user");
+				const text = typeof last?.content === "string" ? last.content : "";
 				return new Promise<LLMResponse>((resolve) => {
-					resolveLlm = resolve;
+					resolvers.set(text, resolve);
 				});
 			},
 		};
@@ -698,26 +700,14 @@ describe("runRpcModeWithFacade", () => {
 		const manager = facade.runtime.sessionManager!;
 		const sessionA = manager.getActiveSessionId()!;
 
-		// Start a turn; it streams until resolveLlm() is called.
+		// Start a turn in session A; it streams until we resolve it.
 		rpcIo.outputLines = [];
-		rpcIo.lineHandler!(JSON.stringify({ id: "p1", type: "prompt", message: "computer use protocol?" }));
-		await vi.waitFor(() => expect(resolveLlm).toBeDefined());
+		rpcIo.lineHandler!(JSON.stringify({ id: "p1", type: "prompt", message: "question in A" }));
+		await vi.waitFor(() => expect(resolvers.has("question in A")).toBe(true));
 		expect(facade.isRunning).toBe(true);
 
-		// Click "new session" mid-turn. Regression: the boundary used to land at
-		// the streaming answer start event, stealing the answer from the session
-		// where the user asked.
+		// Click "new session" mid-turn — must respond immediately on a fresh thread.
 		rpcIo.lineHandler!(JSON.stringify({ id: "new-1", type: "new_session" }));
-
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		// The command is still waiting for the turn to settle…
-		expect(parseOutputLines().filter((record) => record.id === "new-1")).toHaveLength(0);
-		// …and no session boundary was created mid-turn.
-		expect(manager.getActiveSessionId()).toBe(sessionA);
-
-		// The answer completes AFTER the click and must stay in session A.
-		resolveLlm!(makeTextResponse("the answer belongs to the session where it was asked"));
-
 		await vi.waitFor(() => {
 			expect(parseOutputLines()).toContainEqual(
 				expect.objectContaining({
@@ -731,14 +721,202 @@ describe("runRpcModeWithFacade", () => {
 
 		const sessionB = manager.getActiveSessionId()!;
 		expect(sessionB).not.toBe(sessionA);
+		expect(manager.getSession(sessionB)!.thread_id).not.toBe(manager.getSession(sessionA)!.thread_id);
+		// Session A must stay open so its streaming tail stays inside its range.
+		expect(manager.getSession(sessionA)!.event_range.end_event_id).toBe("HEAD");
+
+		// get_state for session B reports isStreaming: false while listing session A in runningSessionIds.
+		rpcIo.lineHandler!(JSON.stringify({ id: "state-b", type: "get_state" }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(
+				expect.objectContaining({
+					id: "state-b",
+					type: "response",
+					command: "get_state",
+					success: true,
+					data: expect.objectContaining({
+						sessionId: sessionB,
+						isStreaming: false,
+						runningSessionIds: [sessionA],
+					}),
+				}),
+			);
+		});
+
+		// history_tree list marks session A as is_streaming: true and session B as is_active: true.
+		rpcIo.lineHandler!(JSON.stringify({ id: "tree-1", type: "history_tree", action: "list" }));
+		await vi.waitFor(() => {
+			const resp = parseOutputLines().find((r) => r.id === "tree-1");
+			const nodes = (resp?.data as { nodes?: Array<{ session_id: string; is_active: boolean; is_streaming?: boolean }> } | undefined)?.nodes ?? [];
+			expect(nodes.find((n) => n.session_id === sessionA)).toMatchObject({ is_active: false, is_streaming: true });
+			expect(nodes.find((n) => n.session_id === sessionB)).toMatchObject({ is_active: true });
+			expect(nodes.find((n) => n.session_id === sessionB)?.is_streaming).toBeFalsy();
+		});
+
+		// Send a prompt in session B while session A is STILL streaming — must run concurrently!
+		rpcIo.lineHandler!(JSON.stringify({ id: "p2", type: "prompt", message: "question in B" }));
+		await vi.waitFor(() => expect(resolvers.has("question in B")).toBe(true));
+
+		// Finish session B first, then session A.
+		resolvers.get("question in B")!(makeTextResponse("answer exclusively for B"));
+		await vi.waitFor(() => {
+			expect(manager.getSessionProjection(sessionB)!.buildContext().messages.map((m) => m.role)).toEqual([
+				"user",
+				"assistant",
+			]);
+		});
+
+		resolvers.get("question in A")!(makeTextResponse("answer exclusively for A"));
+		await vi.waitFor(() => {
+			expect(manager.getSessionProjection(sessionA)!.buildContext().messages.map((m) => m.role)).toEqual([
+				"user",
+				"assistant",
+			]);
+		});
 
 		const contextA = manager.getSessionProjection(sessionA)!.buildContext();
-		expect(contextA.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-		expect(JSON.stringify(contextA.messages)).toContain("the answer belongs to the session where it was asked");
+		expect(JSON.stringify(contextA.messages)).toContain("answer exclusively for A");
+		expect(JSON.stringify(contextA.messages)).not.toContain("answer exclusively for B");
 
-		// The new session starts fresh: it must not contain the stolen turn.
 		const contextB = manager.getSessionProjection(sessionB)!.buildContext();
-		expect(contextB.messages).toHaveLength(0);
+		expect(JSON.stringify(contextB.messages)).toContain("answer exclusively for B");
+		expect(JSON.stringify(contextB.messages)).not.toContain("answer exclusively for A");
+
+		await facade.waitForIdle();
+		facade.dispose();
+	});
+
+	it("history_tree switch/fork/jump respond immediately mid-turn and preserve the running session", async () => {
+		const resolvers = new Map<string, (response: LLMResponse) => void>();
+		const client: LLMClient = {
+			async complete(request): Promise<LLMResponse> {
+				const last = [...request.messages].reverse().find((m) => m.role === "user");
+				const text = typeof last?.content === "string" ? last.content : "";
+				return new Promise<LLMResponse>((resolve) => {
+					resolvers.set(text, resolve);
+				});
+			},
+		};
+		const facade = createFacade(client);
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+
+		const manager = facade.runtime.sessionManager!;
+		const session1 = manager.getActiveSessionId()!;
+		// Complete one turn in session 1, then create session 2 (idle — shares thread_id, closes session 1).
+		const p1 = facade.prompt("first topic");
+		await vi.waitFor(() => expect(resolvers.has("first topic")).toBe(true));
+		resolvers.get("first topic")!(makeTextResponse("first reply"));
+		await p1;
+
+		const session2 = facade.runtime.createSession()!.session_id;
+		expect(manager.getSession(session1)!.thread_id).toBe(manager.getSession(session2)!.thread_id);
+		expect(manager.getSession(session1)!.event_range.end_event_id).not.toBe("HEAD");
+
+		// Start a streaming turn in session 2.
+		rpcIo.outputLines = [];
+		rpcIo.lineHandler!(JSON.stringify({ id: "p2", type: "prompt", message: "second topic" }));
+		await vi.waitFor(() => expect(resolvers.has("second topic")).toBe(true));
+
+		// Switch to closed session 1 (same thread!) while session 2 is streaming — must NOT block or close session 2.
+		rpcIo.lineHandler!(JSON.stringify({ id: "sw-1", type: "history_tree", action: "switch", sessionId: session1 }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(
+				expect.objectContaining({
+					id: "sw-1",
+					type: "response",
+					command: "history_tree",
+					success: true,
+					data: { action: "switch", session_id: session1 },
+				}),
+			);
+		});
+		expect(manager.getActiveSessionId()).toBe(session1);
+		expect(manager.getSession(session2)!.event_range.end_event_id).toBe("HEAD");
+
+		// get_state for session 1 reports isStreaming: false (even though session 2 shares its thread_id!).
+		rpcIo.lineHandler!(JSON.stringify({ id: "st-1", type: "get_state" }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(
+				expect.objectContaining({
+					id: "st-1",
+					data: expect.objectContaining({
+						sessionId: session1,
+						isStreaming: false,
+						runningSessionIds: [session2],
+					}),
+				}),
+			);
+		});
+
+		// Fork from session 1 while session 2 is streaming on the same thread — must isolate on a fresh thread.
+		rpcIo.lineHandler!(JSON.stringify({ id: "fk-1", type: "history_tree", action: "fork", sessionId: session1 }));
+		await vi.waitFor(() => {
+			expect(parseOutputLines()).toContainEqual(
+				expect.objectContaining({
+					id: "fk-1",
+					type: "response",
+					command: "history_tree",
+					success: true,
+				}),
+			);
+		});
+		const forkedId = (parseOutputLines().find((r) => r.id === "fk-1")?.data as { session_id?: string })?.session_id!;
+		expect(manager.getSession(forkedId)!.thread_id).not.toBe(manager.getSession(session2)!.thread_id);
+		expect(manager.getSession(session2)!.event_range.end_event_id).toBe("HEAD");
+
+		// Resolve session 2's turn — its events carry session_id: session2 and land exclusively in session 2!
+		resolvers.get("second topic")!(makeTextResponse("second reply intact"));
+		await facade.waitForIdle();
+
+		const endEvents = parseOutputLines().filter((r) => r.type === "AGENT_MESSAGE_END");
+		expect(endEvents.some((e) => (e as { session_id?: string }).session_id === session2)).toBe(true);
+
+		const ctx1 = manager.getSessionProjection(session1)!.buildContext();
+		const ctx2 = manager.getSessionProjection(session2)!.buildContext();
+		const ctxFork = manager.getSessionProjection(forkedId)!.buildContext();
+		expect(JSON.stringify(ctx1.messages)).toContain("first reply");
+		expect(JSON.stringify(ctx1.messages)).not.toContain("second reply intact");
+		expect(JSON.stringify(ctx2.messages)).toContain("second reply intact");
+		expect(JSON.stringify(ctxFork.messages)).not.toContain("second reply intact");
+
+		facade.dispose();
+	});
+
+	it("abort only interrupts the currently displayed session when multiple sessions stream concurrently", async () => {
+		const resolvers = new Map<string, { resolve: (response: LLMResponse) => void; signal?: AbortSignal }>();
+		const client: LLMClient = {
+			async complete(request): Promise<LLMResponse> {
+				const last = [...request.messages].reverse().find((m) => m.role === "user");
+				const text = typeof last?.content === "string" ? last.content : "";
+				return new Promise<LLMResponse>((resolve, reject) => {
+					resolvers.set(text, { resolve, signal: request.signal });
+					request.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+				});
+			},
+		};
+		const facade = createFacade(client);
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+
+		const manager = facade.runtime.sessionManager!;
+		const sessionA = manager.getActiveSessionId()!;
+		rpcIo.lineHandler!(JSON.stringify({ id: "pA", type: "prompt", message: "turn A" }));
+		await vi.waitFor(() => expect(resolvers.has("turn A")).toBe(true));
+
+		rpcIo.lineHandler!(JSON.stringify({ id: "newB", type: "new_session" }));
+		await vi.waitFor(() => expect(manager.getActiveSessionId()).not.toBe(sessionA));
+		rpcIo.lineHandler!(JSON.stringify({ id: "pB", type: "prompt", message: "turn B" }));
+		await vi.waitFor(() => expect(resolvers.has("turn B")).toBe(true));
+
+		// Abort while viewing session B: only turn B aborts; turn A stays alive!
+		rpcIo.lineHandler!(JSON.stringify({ id: "ab-B", type: "abort" }));
+		await vi.waitFor(() => expect(resolvers.get("turn B")?.signal?.aborted).toBe(true));
+		expect(resolvers.get("turn A")?.signal?.aborted).toBe(false);
+
+		resolvers.get("turn A")!.resolve(makeTextResponse("turn A survived"));
+		await facade.waitForIdle();
+		expect(JSON.stringify(manager.getSessionProjection(sessionA)!.buildContext().messages)).toContain("turn A survived");
 
 		facade.dispose();
 	});

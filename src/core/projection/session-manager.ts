@@ -42,6 +42,23 @@ export interface CreateProjectionSessionOptions {
 export interface SwitchToExistingSessionOptions {
 	closePrevious?: "same-thread" | "always" | "never";
 	background?: boolean;
+	/** Preserve any in-flight reactor turn's projection when switching from UI/RPC. */
+	preserveRunningTurn?: boolean;
+}
+
+export interface ForkFromSessionOptions {
+	preserveHistory?: boolean;
+	/** Create the forked session in a fresh thread (e.g., when source's thread is currently streaming). */
+	newThread?: boolean;
+	closePrevious?: "same-thread" | "always" | "never";
+	preserveRunningTurn?: boolean;
+}
+
+export interface JumpToSessionOptions {
+	closePrevious?: "same-thread" | "always" | "never";
+	preserveRunningTurn?: boolean;
+	/** Threads currently executing a turn; closed targets on these threads reopen in a fresh thread. */
+	busyThreadIds?: ReadonlySet<string>;
 }
 
 // ============================================================================
@@ -232,7 +249,7 @@ export class SessionManager {
 	 *   Use false when the source's history is large and would cause context
 	 *   overflow (e.g. forking from an old, long-running session).
 	 */
-	forkFromSession(session_id: string, options?: { preserveHistory?: boolean }): SessionDescriptor {
+	forkFromSession(session_id: string, options?: ForkFromSessionOptions): SessionDescriptor {
 		const source = this.sessions.get(session_id);
 		if (!source) {
 			throw new Error(`Session not found: ${session_id}`);
@@ -243,30 +260,50 @@ export class SessionManager {
 				: undefined;
 
 		const preserveHistory = options?.preserveHistory ?? true;
+		const useNewThread = options?.newThread === true;
 		const forkAtEventId =
 			source.event_range.end_event_id === "HEAD"
 				? this.store.head ?? source.event_range.start_event_id
 				: source.event_range.end_event_id;
-		if (source.event_range.end_event_id === "HEAD") {
-			this.activeSessionId = source.session_id;
-			this.activeThreadId = source.thread_id;
-			this._promoteThreadToActive(source.thread_id);
+		let targetThreadId = source.thread_id;
+		let contextParentSessionId: string | undefined;
+		let startEventId: string;
+		if (useNewThread) {
+			const freshThread = this._createThreadRecord(source.name, "active");
+			targetThreadId = freshThread.thread_id;
+			if (preserveHistory && source.event_range.end_event_id !== "HEAD") {
+				contextParentSessionId = source.session_id;
+				startEventId = this.store.head ?? source.event_range.end_event_id;
+			} else {
+				startEventId = this.store.head ?? forkAtEventId;
+			}
+		} else {
+			if (source.event_range.end_event_id === "HEAD") {
+				this.activeSessionId = source.session_id;
+				this.activeThreadId = source.thread_id;
+				this._promoteThreadToActive(source.thread_id);
+			}
+			startEventId = preserveHistory ? source.event_range.start_event_id : forkAtEventId;
 		}
 
 		const forked = this.createSession("fork", source.name, {
 			parentSessionId: source.session_id,
-			startEventId: preserveHistory ? source.event_range.start_event_id : forkAtEventId,
-			summaryEventId: source.summary_event_id,
-			threadId: source.thread_id,
+			contextParentSessionId,
+			startEventId,
+			summaryEventId: useNewThread ? undefined : source.summary_event_id,
+			threadId: targetThreadId,
+			closeActive: options?.closePrevious === "never" ? false : !useNewThread,
 		});
 
 		// Only close the previously active session when it lives in the SAME thread as
 		// the fork. Threads are the isolation unit: forking/jumping into another
 		// thread must leave that thread's open session alive, otherwise history
 		// navigation silently destroys the conversation the user was in.
+		const closePrevious = options?.closePrevious ?? "same-thread";
 		const closesPrevious =
-			previousActive?.thread_id === forked.thread_id &&
-			previousActive.event_range.end_event_id === "HEAD";
+			previousActive?.event_range.end_event_id === "HEAD" &&
+			(closePrevious === "always" ||
+				(closePrevious === "same-thread" && previousActive.thread_id === forked.thread_id));
 		const forkedEvent = this.store.append({
 			actor_id: "runtime",
 			type: "SESSION_FORKED",
@@ -280,6 +317,7 @@ export class SessionManager {
 				context_parent_session_id: forked.context_parent_session_id,
 				created_at: forked.created_at,
 				closes_session_id: closesPrevious ? previousActive!.session_id : undefined,
+				...(options?.preserveRunningTurn ? { preserve_running_turn: true } : {}),
 			},
 			thread_id: forked.thread_id,
 		});
@@ -383,7 +421,11 @@ export class SessionManager {
 	 *
 	 * Emits SESSION_JUMPED so the reactor can refresh its projection.
 	 */
-	jumpToSession(session_id: string, reason?: string): { descriptor: SessionDescriptor; reopened: boolean } {
+	jumpToSession(
+		session_id: string,
+		reason?: string,
+		options?: JumpToSessionOptions,
+	): { descriptor: SessionDescriptor; reopened: boolean } {
 		const target = this.sessions.get(session_id);
 		if (!target) {
 			throw new Error(`Session not found: ${session_id}`);
@@ -393,15 +435,30 @@ export class SessionManager {
 		}
 
 		if (target.event_range.end_event_id === "HEAD") {
-			this.switchToExistingSession(target.session_id, reason);
+			this.switchToExistingSession(target.session_id, reason, {
+				closePrevious: options?.closePrevious,
+				preserveRunningTurn: options?.preserveRunningTurn,
+			});
 			return { descriptor: target, reopened: false };
 		}
 
-		const reopened = this.forkFromSession(session_id);
+		const needsNewThread = Boolean(options?.busyThreadIds?.has(target.thread_id));
+		const reopened = this.forkFromSession(session_id, {
+			preserveHistory: true,
+			newThread: needsNewThread,
+			closePrevious: options?.closePrevious,
+			preserveRunningTurn: options?.preserveRunningTurn,
+		});
 		this.store.append({
 			actor_id: "runtime",
 			type: "SESSION_JUMPED",
-			payload: { target_session_id: session_id, reopened_as: reopened.session_id, reason },
+			payload: {
+				target_session_id: session_id,
+				reopened_as: reopened.session_id,
+				context_parent_session_id: reopened.context_parent_session_id,
+				reason,
+				...(options?.preserveRunningTurn ? { preserve_running_turn: true } : {}),
+			},
 			thread_id: reopened.thread_id,
 		});
 		return { descriptor: reopened, reopened: true };
@@ -481,6 +538,7 @@ export class SessionManager {
 				reason,
 				direct: true,
 				background: options.background,
+				...(options.preserveRunningTurn ? { preserve_running_turn: true } : {}),
 				closes_session_id: closesTarget?.session_id,
 			},
 			thread_id: target.thread_id,

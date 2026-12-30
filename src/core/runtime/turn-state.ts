@@ -90,7 +90,7 @@ export class TurnState {
 	/** IntentClassification categories the user approved for the whole
 	 * session ("Always allow" in the approval dialog). Session-scoped by
 	 * design: held in memory, never persisted, cleared on restart. */
-	readonly allowedCategories = new Set<string>();
+	readonly allowedCategories: Set<string>;
 	/** Stable log boundary for this run, including across replay pages. */
 	private replayRunStartSequence: number | undefined;
 
@@ -106,7 +106,9 @@ export class TurnState {
 	/** Hard abort was requested; suppress follow-up drain. */
 	abortedByUser = false;
 
-	constructor(readonly runId: string) {}
+	constructor(readonly runId: string, allowedCategories?: Set<string>) {
+		this.allowedCategories = allowedCategories ?? new Set<string>();
+	}
 
 	// ── follow-up queue ─────────────────────────────────────────────────────
 
@@ -262,7 +264,7 @@ export class TurnState {
 	 * compensation — safe to call at any reactor start, including with
 	 * concurrent processes on the same workspace).
 	 */
-	replayFollowUpsFromLog(store: EventStore): FollowUpEntry[] {
+	replayFollowUpsFromLog(store: EventStore, threadId?: string): FollowUpEntry[] {
 		// Only this run's events can carry a live follow-up buffer: entries
 		// queued before OUR run's RUNTIME_STARTED belong to a dead process run.
 		// Scope every scan to events after it — a long-lived workspace log
@@ -305,8 +307,13 @@ export class TurnState {
 			for (const id of p.dropped_event_ids ?? []) droppedIds.add(id);
 		}
 
+		const existingIds = new Set(
+			this.followUpQueue.map((e) => e.sourceEventId).filter((id): id is string => typeof id === "string"),
+		);
 		const recovered: FollowUpEntry[] = [];
 		for (const f of followups) {
+			if (threadId && f.thread_id && f.thread_id !== threadId) continue;
+			if (existingIds.has(f.event_id)) continue;
 			if (deliveredCausedBy.has(f.event_id)) continue;
 			if (droppedIds.has(f.event_id)) continue;
 			const p = f.payload as {

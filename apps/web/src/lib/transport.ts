@@ -711,16 +711,19 @@ export async function historyTreeView(sessionId: string, maxMessages?: number): 
 
 export async function historyTreeSwitch(sessionId: string, reason?: string): Promise<{ session_id: string }> {
 	const r = await sendCommandAwait<{ action: "switch"; session_id: string }>({ type: "history_tree", action: "switch", sessionId, reason });
+	if (!r.success) throw new Error(r.error ?? "Failed to switch session");
 	return { session_id: r.data?.session_id ?? sessionId };
 }
 
 export async function historyTreeJump(sessionId: string, reason?: string): Promise<{ session_id: string; reopened: boolean }> {
 	const r = await sendCommandAwait<{ action: "jump"; session_id: string; reopened: boolean }>({ type: "history_tree", action: "jump", sessionId, reason });
+	if (!r.success) throw new Error(r.error ?? "Failed to jump to session");
 	return { session_id: r.data?.session_id ?? sessionId, reopened: r.data?.reopened ?? false };
 }
 
 export async function historyTreeFork(sessionId: string): Promise<{ session_id: string }> {
 	const r = await sendCommandAwait<{ action: "fork"; session_id: string }>({ type: "history_tree", action: "fork", sessionId });
+	if (!r.success) throw new Error(r.error ?? "Failed to fork session");
 	return { session_id: r.data?.session_id ?? sessionId };
 }
 
@@ -827,13 +830,9 @@ export interface SkillInfo {
 
 /** Start a new conversation session (clears context for a fresh task). */
 export async function newSession(): Promise<string | null> {
-	try {
-		const r = await sendCommandAwait<{ sessionId: string }>({ type: "new_session" }, 5000);
-		return r.data?.sessionId ?? null;
-	} catch (e) {
-		console.error("[composer] new_session failed", e);
-		return null;
-	}
+	const r = await sendCommandAwait<{ sessionId: string }>({ type: "new_session" }, 15000);
+	if (!r.success) throw new Error(r.error ?? "Failed to create new session");
+	return r.data?.sessionId ?? null;
 }
 
 /** A slash command invocable from the composer (extension / prompt template / skill). */

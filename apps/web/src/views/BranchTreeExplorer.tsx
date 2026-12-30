@@ -370,6 +370,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 	const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => readCollapsedIds(workspace));
 	const [focusedId, setFocusedId] = useState<string | null>(null);
+	const [switchingId, setSwitchingId] = useState<string | null>(null);
+	const [streamingIds, setStreamingIds] = useState<Set<string>>(() => new Set());
 	const [menu, setMenu] = useState<ContextMenuState | null>(null);
 	const [renamingId, setRenamingId] = useState<string | null>(null);
 	const [renameDraft, setRenameDraft] = useState("");
@@ -382,7 +384,10 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 
 	const queryRef = useRef(query);
 	queryRef.current = query;
+	const nodesRef = useRef(nodes);
+	nodesRef.current = nodes;
 	const loadSeqRef = useRef(0);
+	const switchSeqRef = useRef(0);
 	const previewSeqRef = useRef(0);
 	const previewCacheRef = useRef<Map<string, RpcHistorySessionView>>(new Map());
 	const skipNextSearchEffectRef = useRef(true);
@@ -450,6 +455,7 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 			const list = await historyTreeList(q.trim() || undefined);
 			if (seq !== loadSeqRef.current) return;
 			setNodes(list);
+			setStreamingIds(new Set(list.filter((n) => n.is_streaming).map((n) => n.session_id)));
 			if (keepScrollRef.current) {
 				keepScrollRef.current = false;
 				requestAnimationFrame(restoreAnchor);
@@ -470,6 +476,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 		setLoading(true);
 		setNodes([]);
 		setFocusedId(null);
+		setSwitchingId(null);
+		setStreamingIds(new Set());
 		setRenamingId(null);
 		setMenu(null);
 		setPreviewSessionId(null);
@@ -491,23 +499,49 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 		return () => clearTimeout(timer);
 	}, [query, load]);
 
-	// Auto-refresh when the session tree changes, keeping scroll anchored.
+	// Auto-refresh when the session tree changes or turns start/complete,
+	// keeping scroll anchored and live streaming badges up to date.
 	useEffect(() => {
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
+		const scheduleRefresh = (delayMs = 200) => {
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(() => {
+				if (cancelled) return;
+				void load({ preserveScroll: true });
+			}, delayMs);
+		};
 		const unlistenP = subscribeEvents((event) => {
-			const typed = event as { type?: string; _cwd?: string };
+			const typed = event as { type?: string; _cwd?: string; session_id?: string; thread_id?: string };
 			if (typed._cwd && workspace && !samePath(typed._cwd, workspace)) return;
 			if (
 				typed.type === "SESSION_CREATED" ||
 				typed.type === "SESSION_FORKED" ||
 				typed.type === "SESSION_JUMPED"
 			) {
-				if (timer) clearTimeout(timer);
-				timer = setTimeout(() => {
-					if (cancelled) return;
-					void load({ preserveScroll: true });
-				}, 250);
+				scheduleRefresh(150);
+			} else if (typed.type === "AGENT_TURN_START" || typed.type === "AGENT_TURN_COMPLETED") {
+				const isStart = typed.type === "AGENT_TURN_START";
+				if (typed.session_id || typed.thread_id) {
+					const matched = nodesRef.current.filter(
+						(n) =>
+							(typed.session_id && n.session_id === typed.session_id) ||
+							(!typed.session_id && typed.thread_id && n.thread_id === typed.thread_id && !n.closed),
+					);
+					if (matched.length > 0) {
+						setStreamingIds((prev) => {
+							const next = new Set(prev);
+							for (const m of matched) {
+								if (isStart) next.add(m.session_id);
+								else next.delete(m.session_id);
+							}
+							return next;
+						});
+					}
+				}
+				// Refresh tree metadata so derived titles, message counts, and
+				// continuation-mapped streaming states stay accurate.
+				scheduleRefresh(isStart ? 300 : 250);
 			}
 		});
 		return () => {
@@ -576,36 +610,67 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 
 	const switchToNode = useCallback(async (node: RpcHistoryTreeNode, reason: string) => {
 		setMenu(null);
+		setError("");
 		setFocusedId(node.session_id);
 		if (node.is_active) return;
+		const seq = ++switchSeqRef.current;
+		setSwitchingId(node.session_id);
 		try {
 			const result = await historyTreeSwitch(node.session_id, reason);
+			if (seq !== switchSeqRef.current) return;
 			setFocusedId(result.session_id);
+			setNodes((prev) => prev.map((n) => ({ ...n, is_active: n.session_id === node.session_id || n.session_id === result.session_id })));
 			await load({ preserveScroll: true });
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (seq === switchSeqRef.current) {
+				setError(e instanceof Error ? e.message : String(e));
+			}
+		} finally {
+			if (seq === switchSeqRef.current) {
+				setSwitchingId(null);
+			}
 		}
 	}, [load]);
 
 	const onFork = useCallback(async (node: RpcHistoryTreeNode) => {
 		setMenu(null);
+		setError("");
+		const seq = ++switchSeqRef.current;
+		setSwitchingId(node.session_id);
 		try {
 			const result = await historyTreeFork(node.session_id);
+			if (seq !== switchSeqRef.current) return;
 			setFocusedId(result.session_id);
 			await load({ preserveScroll: true });
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (seq === switchSeqRef.current) {
+				setError(e instanceof Error ? e.message : String(e));
+			}
+		} finally {
+			if (seq === switchSeqRef.current) {
+				setSwitchingId(null);
+			}
 		}
 	}, [load]);
 
 	const onJump = useCallback(async (node: RpcHistoryTreeNode) => {
 		setMenu(null);
+		setError("");
+		const seq = ++switchSeqRef.current;
+		setSwitchingId(node.session_id);
 		try {
 			const result = await historyTreeJump(node.session_id);
+			if (seq !== switchSeqRef.current) return;
 			setFocusedId(result.session_id);
 			await load({ preserveScroll: true });
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (seq === switchSeqRef.current) {
+				setError(e instanceof Error ? e.message : String(e));
+			}
+		} finally {
+			if (seq === switchSeqRef.current) {
+				setSwitchingId(null);
+			}
 		}
 	}, [load]);
 
@@ -719,6 +784,7 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 	const [creatingSession, setCreatingSession] = useState(false);
 	const handleNewSession = useCallback(async () => {
 		if (creatingSession) return;
+		setError("");
 		setCreatingSession(true);
 		try {
 			const createdId = await newSession();
@@ -973,6 +1039,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 										row={row}
 										viewMode={viewMode}
 										selected={focusedId === row.node.session_id && !row.node.is_active}
+										isStreaming={streamingIds.has(row.node.session_id)}
+										isSwitching={switchingId === row.node.session_id}
 										isRenaming={renamingId === row.node.session_id}
 										renameDraft={renameDraft}
 										renameInputRef={renameInputRef}
@@ -1205,6 +1273,8 @@ function TreeRow({
 	row,
 	viewMode,
 	selected,
+	isStreaming,
+	isSwitching,
 	isRenaming,
 	renameDraft,
 	renameInputRef,
@@ -1222,6 +1292,8 @@ function TreeRow({
 	row: DisplayRow;
 	viewMode: ViewMode;
 	selected: boolean;
+	isStreaming: boolean;
+	isSwitching: boolean;
 	isRenaming: boolean;
 	renameDraft: string;
 	renameInputRef: React.RefObject<HTMLInputElement>;
@@ -1302,11 +1374,13 @@ function TreeRow({
 							<span
 								className={cn(
 									"inline-block h-2 w-2 rounded-full",
-									node.is_active
-										? "bg-accent ring-2 ring-accent/30"
-										: node.closed
-											? "border border-muted/80 bg-transparent"
-											: "bg-success",
+									isStreaming
+										? "bg-accent ring-2 ring-accent/30 animate-pulse motion-reduce:animate-none"
+										: node.is_active
+											? "bg-accent ring-2 ring-accent/30"
+											: node.closed
+												? "border border-muted/80 bg-transparent"
+												: "bg-success",
 								)}
 							/>
 						</span>
@@ -1347,14 +1421,25 @@ function TreeRow({
 								>
 									{label}
 								</span>
+								{isStreaming && (
+									<span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent">
+										<span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse motion-reduce:animate-none" />
+										{t("history.badgeStreaming")}
+									</span>
+								)}
 								{node.is_active && (
 									<span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent">
 										{t("history.badgeActive")}
 									</span>
 								)}
-								{!node.is_active && !node.closed && (
+								{!node.is_active && !isStreaming && !node.closed && (
 									<span className="shrink-0 rounded bg-success/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-success">
 										{t("history.badgeOpen")}
+									</span>
+								)}
+								{isSwitching && (
+									<span aria-hidden="true" className="shrink-0 text-accent">
+										<Spinner />
 									</span>
 								)}
 								{showDepthBadge && (

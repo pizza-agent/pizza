@@ -32,6 +32,7 @@ export default function WorkspacePane({
 	children,
 	isMain = false,
 	running = false,
+	hasBackgroundStreaming = false,
 	connected = false,
 }: {
 	workspace?: string | null;
@@ -40,6 +41,7 @@ export default function WorkspacePane({
 	children: ReactNode;
 	isMain?: boolean;
 	running?: boolean;
+	hasBackgroundStreaming?: boolean;
 	connected?: boolean;
 }) {
 	const { t } = useTranslation();
@@ -130,12 +132,18 @@ export default function WorkspacePane({
 				requestAnimationFrame(() => toggle.current?.focus());
 			}}
 			className={cn(
-				"flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent",
+				"relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent",
 				rightOpen ? "text-accent" : "text-muted/60 hover:text-muted",
 			)}
 			title={t(rightOpen ? "dock.closeRight" : "dock.openRight")}
 		>
 			<PanelRight className="h-4 w-4" />
+			{hasBackgroundStreaming && !rightOpen && (
+				<span
+					aria-hidden="true"
+					className="absolute right-1 top-1 size-1.5 rounded-full bg-accent animate-pulse motion-reduce:animate-none"
+				/>
+			)}
 		</button>
 	</>;
 

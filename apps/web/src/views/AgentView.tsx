@@ -56,6 +56,26 @@ interface QueuedMsg {
 	images?: string[];
 }
 
+/** Per-session live timeline cache so switching away from a streaming session
+ *  and back restores every chunk, tool card, and queued item instantaneously. */
+interface SessionCacheEntry {
+	key: string;
+	workspace: string;
+	sessionId: string;
+	threadId?: string;
+	items: TimelineItem[];
+	pageState: { start: number; token: string };
+	seenIds: Set<string>;
+	activeAssistant: string | null;
+	queuedMsgs: QueuedMsg[];
+}
+
+const MAX_CACHED_SESSIONS = 24;
+
+function sessionScopeKey(ws: string, sessionId?: string): string {
+	return sessionId ? `${ws}\0${sessionId}` : ws;
+}
+
 const CHAT_RENDER_EVENT_TYPES = new Set<string>([
 	"USER_MESSAGE",
 	"USER_FOLLOWUP_QUEUED",
@@ -555,6 +575,9 @@ export default function AgentView({
 	// visual feedback that data is loading, which is especially important on
 	// first visit to a workspace with a long conversation history.
 	const [loadingHistory, setLoadingHistory] = useState(false);
+	const loadingHistoryRef = useRef(false);
+	loadingHistoryRef.current = loadingHistory;
+	const sessionLoadedRef = useRef(false);
 	const activeAssistantRef = useRef<string | null>(null);
 	const seenIdsRef = useRef<Set<string>>(new Set());
 	const scrollRef = useRef<HTMLDivElement>(null);
@@ -571,17 +594,28 @@ export default function AgentView({
 	// Build the timeline from a get_messages response window and adopt the
 	// pagination metadata it carries. Shared by both history-load paths and
 	// the structural-reset branch of loadEarlierHistory.
-	const adoptHistoryWindow = useCallback(async (data: Record<string, unknown> | undefined, inflightKey: string): Promise<TimelineItem[]> => {
+	const adoptHistoryWindow = useCallback(async (
+		data: Record<string, unknown> | undefined,
+		inflightKey: string,
+		targetSessionId?: string,
+	): Promise<TimelineItem[]> => {
 		const messages = (data?.messages as Array<Record<string, unknown>> | undefined) ?? [];
 		const start = typeof data?.start === "number" ? data.start : 0;
 		const token = typeof data?.structureToken === "string" ? data.structureToken : "";
 		let history = buildTimelineFromMessages(messages, tRef.current, start);
-		const historicalChanges = await loadHistoricalFileChanges(stateRef.current?.threadId);
+		const historicalChanges = await loadHistoricalFileChanges(sessionRef.current.threadId ?? stateRef.current?.threadId);
 		if (historicalChanges.length > 0) history = attachFileChanges(history, historicalChanges, { deferUnmatched: start > 0 });
 		// Mid-turn load: persisted history has no trace of an in-flight
-		// message, so append a streaming placeholder when the agent is still
-		// running — chunks adopt it, turn-end finalizes it.
-		if (stateRef.current?.isStreaming && !history.some((it) => it.streaming)) {
+		// message, so append a streaming placeholder ONLY when this specific
+		// session is still streaming — chunks adopt it, turn-end finalizes it.
+		const effectiveSessionId = targetSessionId ?? sessionRef.current.sessionId ?? stateRef.current?.sessionId;
+		const isTargetStreaming = effectiveSessionId
+			? Boolean(
+				stateRef.current?.runningSessionIds?.includes(effectiveSessionId) ||
+				(stateRef.current?.sessionId === effectiveSessionId && stateRef.current?.isStreaming),
+			)
+			: Boolean(stateRef.current?.isStreaming);
+		if (isTargetStreaming && !history.some((it) => it.streaming)) {
 			history = [...history, { id: inflightKey, role: "assistant" as const, title: tRef.current("common.pizza"), text: "", status: "STREAMING", streaming: true, timestamp: Date.now() }];
 			activeAssistantRef.current = inflightKey;
 		}
@@ -656,11 +690,12 @@ export default function AgentView({
 	loadEarlierRef.current = () => { void loadEarlierHistory(); };
 	const lastAutoLoadAtRef = useRef(0);
 
-	// Per-workspace conversation persistence.
+	// Per-workspace and per-session conversation persistence.
 	const itemsByWs = useRef<Map<string, TimelineItem[]>>(new Map());
 	const seenIdsByWs = useRef<Map<string, Set<string>>>(new Map());
 	const activeAssistantByWs = useRef<Map<string, string | null>>(new Map());
 	const queuedMsgsByWs = useRef<Map<string, QueuedMsg[]>>(new Map());
+	const sessionCacheRef = useRef<Map<string, SessionCacheEntry>>(new Map());
 	const queuedMsgsRef = useRef<QueuedMsg[]>([]);
 	const itemsRef = useRef<TimelineItem[]>([]);
 	const stateRef = useRef<RpcSessionState | null>(state);
@@ -676,11 +711,68 @@ export default function AgentView({
 	stateRef.current = state;
 	queuedMsgsRef.current = queuedMsgs;
 	const prevWsRef = useRef<string | null>(null);
+	const activeScopeRef = useRef<string>(sessionScopeKey(workspace ?? "", sessionRef.current.sessionId));
+	activeScopeRef.current = sessionScopeKey(workspace ?? "", sessionRef.current.sessionId);
+
+	const saveSessionToCache = useCallback((ws: string, sessionId: string | undefined, threadId: string | undefined) => {
+		if (!sessionId) return;
+		// Never cache an unloaded / mid-load empty view — returning to it later
+		// would restore a blank screen instead of fetching persisted history.
+		if ((loadingHistoryRef.current || !sessionLoadedRef.current) && itemsRef.current.length === 0) return;
+		const key = sessionScopeKey(ws, sessionId);
+		const cache = sessionCacheRef.current;
+		cache.delete(key);
+		cache.set(key, {
+			key,
+			workspace: ws,
+			sessionId,
+			threadId,
+			items: itemsRef.current,
+			pageState: { ...pageStateRef.current },
+			seenIds: new Set(seenIdsRef.current),
+			activeAssistant: activeAssistantRef.current,
+			queuedMsgs: queuedMsgsRef.current,
+		});
+		while (cache.size > MAX_CACHED_SESSIONS) {
+			const oldestKey = cache.keys().next().value;
+			if (!oldestKey) break;
+			cache.delete(oldestKey);
+		}
+	}, []);
+
+	const findCachedSession = useCallback((ws: string, sessionId?: string, threadId?: string): SessionCacheEntry | undefined => {
+		const cache = sessionCacheRef.current;
+		if (sessionId) {
+			const exact = cache.get(sessionScopeKey(ws, sessionId));
+			if (exact) return exact;
+		}
+		if (!sessionId && threadId) {
+			let match: SessionCacheEntry | undefined;
+			for (const entry of cache.values()) {
+				if (samePath(entry.workspace, ws) && entry.threadId === threadId) {
+					if (match) return undefined; // ambiguous: multiple cached sessions share this thread
+					match = entry;
+				}
+			}
+			return match;
+		}
+		return undefined;
+	}, []);
+
 	const deltaBufferRef = useRef<StreamDeltaBuffer<TimelineItem> | null>(null);
 	if (!deltaBufferRef.current) {
-		deltaBufferRef.current = new StreamDeltaBuffer((ws, update) => {
-			if (samePath(ws, prevWsRef.current ?? "")) setItems(update);
-			else itemsByWs.current.set(ws, update(itemsByWs.current.get(ws) ?? []));
+		deltaBufferRef.current = new StreamDeltaBuffer((scope, update) => {
+			if (scope === activeScopeRef.current) {
+				setItems(update);
+				return;
+			}
+			const cachedSession = sessionCacheRef.current.get(scope);
+			if (cachedSession) {
+				cachedSession.items = update(cachedSession.items);
+				return;
+			}
+			if (samePath(scope, prevWsRef.current ?? "")) setItems(update);
+			else itemsByWs.current.set(scope, update(itemsByWs.current.get(scope) ?? []));
 		});
 	}
 	useEffect(() => () => deltaBufferRef.current?.clear(), []);
@@ -718,12 +810,12 @@ export default function AgentView({
 	// separately below (a lightweight trim, not a full reload, so an
 	// in-flight streaming turn isn't interrupted).
 	const sessionSwitchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const reloadForSessionSwitch = useCallback(() => {
+	const reloadForSessionSwitch = useCallback((targetSessionId?: string) => {
 		const generation = ++historyGenerationRef.current;
 		const ws = workspace ?? "";
-		deltaBufferRef.current?.discard(ws);
-		// Clear the per-workspace cache so a later workspace switch doesn't
-		// restore the stale (pre-switch) conversation.
+		const effectiveSessionId = targetSessionId ?? sessionRef.current.sessionId;
+		// Clear only the workspace-level fallback cache (keep per-session cache entries
+		// intact so switching back to a still-streaming session restores its live state).
 		itemsByWs.current.delete(ws);
 		pageStateByWs.current.delete(ws);
 		seenIdsByWs.current.delete(ws);
@@ -731,6 +823,8 @@ export default function AgentView({
 		queuedMsgsByWs.current.delete(ws);
 		// Reset current state — the new active session's messages will
 		// replace whatever we were showing.
+		sessionLoadedRef.current = false;
+		itemsRef.current = [];
 		setItems([]);
 		seenIdsRef.current = new Set();
 		activeAssistantRef.current = null;
@@ -744,8 +838,11 @@ export default function AgentView({
 				const r = await sendCommandAwait({ type: "get_messages", limit: HISTORY_PAGE_SIZE }, 30000);
 				if (!isCurrent()) return;
 				const data = (r as unknown as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
-				const history = await adoptHistoryWindow(data, `inflight-${ws}`);
+				const inflightKey = effectiveSessionId ? `inflight-${ws}-${effectiveSessionId}` : `inflight-${ws}`;
+				const history = await adoptHistoryWindow(data, inflightKey, effectiveSessionId);
 				if (!isCurrent()) return;
+				sessionLoadedRef.current = true;
+				itemsRef.current = history;
 				setItems(history);
 				void refreshQueued();
 				onRefreshState?.();
@@ -765,8 +862,9 @@ export default function AgentView({
 			++historyGenerationRef.current;
 			if (sessionSwitchTimer.current) clearTimeout(sessionSwitchTimer.current);
 			setLoadingHistory(false);
-			// Save current conversation under the old workspace.
-			if (prevWs) {
+			// Save current conversation under the old workspace (and its session cache).
+			if (prevWs !== null) {
+				saveSessionToCache(prevWs, sessionRef.current.sessionId, sessionRef.current.threadId);
 				itemsByWs.current.set(prevWs, itemsRef.current);
 				pageStateByWs.current.set(prevWs, pageStateRef.current);
 				seenIdsByWs.current.set(prevWs, seenIdsRef.current);
@@ -774,15 +872,18 @@ export default function AgentView({
 				queuedMsgsByWs.current.set(prevWs, queuedMsgsRef.current);
 			}
 			// Restore conversation for the new workspace.
+			const restoredItems = itemsByWs.current.get(newWs) ?? [];
 			pageStateRef.current = pageStateByWs.current.get(newWs) ?? { start: 0, token: "" };
-			setItems(itemsByWs.current.get(newWs) ?? []);
+			itemsRef.current = restoredItems;
+			sessionLoadedRef.current = restoredItems.length > 0;
+			setItems(restoredItems);
 			seenIdsRef.current = seenIdsByWs.current.get(newWs) ?? new Set();
 			activeAssistantRef.current = activeAssistantByWs.current.get(newWs) ?? null;
 			setQueuedMsgs(queuedMsgsByWs.current.get(newWs) ?? []);
 			setError("");
 			prevWsRef.current = newWs;
 		}
-	}, [workspace]);
+	}, [workspace, saveSessionToCache]);
 
 	// Load history from sidecar when sidecar becomes ready or workspace changes.
 	// Keyed on switchEpoch (bumped once per completed switch) rather than
@@ -810,7 +911,9 @@ export default function AgentView({
 				const data = (r as unknown as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
 				const history = await adoptHistoryWindow(data, `inflight-${workspace}`);
 				if (cancelled || generation !== historyGenerationRef.current) return;
+				sessionLoadedRef.current = true;
 				if (!cancelled && history.length > 0) {
+					itemsRef.current = history;
 					setItems(history);
 				}
 				if (!cancelled) void refreshQueued();
@@ -856,14 +959,23 @@ export default function AgentView({
 		const eventCwd = event._cwd ?? "";
 		const currentWs = workspace ?? "";
 		const isForCurrent = samePath(eventCwd, currentWs);
-		const seenRef = isForCurrent ? seenIdsRef : { current: seenIdsByWs.current.get(eventCwd) ?? new Set<string>() };
-		if (seenRef.current.has(event.event_id)) return;
-		const transition = isForCurrent ? chatSessionTransition(event, sessionRef.current) : undefined;
-		if (transition) sessionRef.current = transition;
+		const prevSession = sessionRef.current;
+		const transition = isForCurrent ? chatSessionTransition(event, prevSession) : undefined;
+		if (transition) {
+			sessionRef.current = transition;
+			if (transition.preserveHistory && prevSession.sessionId && prevSession.sessionId !== transition.sessionId) {
+				// Internal continuation adopted the same visible chat: keep its scope key aligned.
+				const oldScope = sessionScopeKey(currentWs, prevSession.sessionId);
+				const newScope = sessionScopeKey(currentWs, transition.sessionId);
+				deltaBufferRef.current?.flush(oldScope);
+				activeScopeRef.current = newScope;
+			}
+		}
 		const activeState = sessionRef.current;
 		const payloadSessionId = typeof (event.payload as Record<string, unknown> | undefined)?.sessionId === "string"
 			? (event.payload as Record<string, unknown>).sessionId as string
 			: undefined;
+		const eventSessionId = (event as { session_id?: string }).session_id ?? payloadSessionId;
 		const isRenderEvent = CHAT_RENDER_EVENT_TYPES.has(event.type);
 		const isScheduledCompletionForCurrent =
 			event.type === "SCHEDULED_TASK_COMPLETED" &&
@@ -876,31 +988,65 @@ export default function AgentView({
 			isScheduledCompletionForCurrent ||
 			isScheduledFiredForCurrent ||
 			chatEventMatchesSession(event, activeState);
+
+		// Route events for background sessions in the current workspace into their
+		// cached timeline so switching back mid-stream preserves every chunk and tool card.
+		let bgSessionEntry: SessionCacheEntry | undefined;
 		if (isForCurrent && !belongsToCurrentSession) {
-			return;
+			if (!isRenderEvent) return;
+			const eventThreadId = typeof event.thread_id === "string" ? event.thread_id : undefined;
+			bgSessionEntry = findCachedSession(currentWs, eventSessionId, eventThreadId);
+			if (!bgSessionEntry) return;
 		}
+		const isVisibleActive = isForCurrent && !bgSessionEntry;
 
-		// Determine which seenIds and activeAssistant to use.
-		seenRef.current.add(event.event_id);
+		const seenSet = isVisibleActive
+			? seenIdsRef.current
+			: bgSessionEntry
+				? bgSessionEntry.seenIds
+				: (seenIdsByWs.current.get(eventCwd) ?? new Set<string>());
+		if (seenSet.has(event.event_id)) return;
+		seenSet.add(event.event_id);
 		if (!isForCurrent) {
-			seenIdsByWs.current.set(eventCwd, seenRef.current);
+			seenIdsByWs.current.set(eventCwd, seenSet);
 		}
 
-		const activeRef = isForCurrent ? activeAssistantRef : { current: activeAssistantByWs.current.get(eventCwd) ?? null };
+		const deltaScope = isVisibleActive
+			? activeScopeRef.current
+			: bgSessionEntry
+				? bgSessionEntry.key
+				: eventCwd;
+
+		const getActiveAssistant = (): string | null => {
+			if (isVisibleActive) return activeAssistantRef.current;
+			if (bgSessionEntry) return bgSessionEntry.activeAssistant;
+			return activeAssistantByWs.current.get(eventCwd) ?? null;
+		};
+		const setActiveAssistant = (id: string | null) => {
+			if (isVisibleActive) {
+				activeAssistantRef.current = id;
+			} else if (bgSessionEntry) {
+				bgSessionEntry.activeAssistant = id;
+			} else {
+				activeAssistantByWs.current.set(eventCwd, id);
+			}
+		};
+
 		// Streaming-pointer fallback for events that arrive without their
 		// AGENT_MESSAGE_START having been seen (the view joined mid-turn:
 		// workspace switch, history reload, missed event). Chunks and the
 		// end/turn events resolve to the same deterministic id so an
 		// in-flight message still renders instead of being dropped.
-		const inflightId = `inflight-${eventCwd}`;
+		const inflightId = bgSessionEntry
+			? `inflight-${eventCwd}-${bgSessionEntry.sessionId}`
+			: activeState.sessionId && isVisibleActive
+				? `inflight-${eventCwd}-${activeState.sessionId}`
+				: `inflight-${eventCwd}`;
 		const adoptInflightId = (): string => {
-			if (isForCurrent) {
-				if (!activeAssistantRef.current) activeAssistantRef.current = inflightId;
-				return activeAssistantRef.current;
-			}
-			const existing = activeAssistantByWs.current.get(eventCwd) ?? null;
-			if (!existing) activeAssistantByWs.current.set(eventCwd, inflightId);
-			return existing ?? inflightId;
+			const existing = getActiveAssistant();
+			if (existing) return existing;
+			setActiveAssistant(inflightId);
+			return inflightId;
 		};
 
 		const ensureStreamingBubble = (id: string) => {
@@ -912,8 +1058,15 @@ export default function AgentView({
 		};
 
 		const updateItems = (fn: (prev: TimelineItem[]) => TimelineItem[]) => {
-			if (isForCurrent) {
-				setItems(fn);
+			if (isVisibleActive) {
+				sessionLoadedRef.current = true;
+				setItems((prev) => {
+					const next = fn(prev);
+					itemsRef.current = next;
+					return next;
+				});
+			} else if (bgSessionEntry) {
+				bgSessionEntry.items = fn(bgSessionEntry.items);
 			} else {
 				const cached = itemsByWs.current.get(eventCwd) ?? [];
 				itemsByWs.current.set(eventCwd, fn(cached));
@@ -921,8 +1074,10 @@ export default function AgentView({
 		};
 
 		const updateQueued = (fn: (prev: QueuedMsg[]) => QueuedMsg[]) => {
-			if (isForCurrent) {
+			if (isVisibleActive) {
 				setQueuedMsgs(fn);
+			} else if (bgSessionEntry) {
+				bgSessionEntry.queuedMsgs = fn(bgSessionEntry.queuedMsgs);
 			} else {
 				const cached = queuedMsgsByWs.current.get(eventCwd) ?? [];
 				queuedMsgsByWs.current.set(eventCwd, fn(cached));
@@ -1014,12 +1169,7 @@ export default function AgentView({
 			}
 			case "AGENT_MESSAGE_START": {
 				const id = event.event_id;
-				activeRef.current = id;
-				if (isForCurrent) {
-					activeAssistantRef.current = id;
-				} else {
-					activeAssistantByWs.current.set(eventCwd, id);
-				}
+				setActiveAssistant(id);
 				const ts = typeof event.timestamp === "number" ? event.timestamp : undefined;
 				updateItems((prev) => [
 					...prev,
@@ -1032,23 +1182,24 @@ export default function AgentView({
 				if (!chunk) break;
 				// No pointer → we joined mid-message (missed AGENT_MESSAGE_START).
 				// Adopt the inflight id so the chunk still renders.
-				const hadPointer = Boolean(activeRef.current);
-				const id = activeRef.current ?? adoptInflightId();
+				const currentActive = getActiveAssistant();
+				const hadPointer = Boolean(currentActive);
+				const id = currentActive ?? adoptInflightId();
 				if (!hadPointer) ensureStreamingBubble(id);
 				if (chunk.kind === "text_delta" && typeof chunk.delta === "string") {
-					deltaBufferRef.current!.queue(eventCwd, id, "text", chunk.delta);
+					deltaBufferRef.current!.queue(deltaScope, id, "text", chunk.delta);
 				} else if (chunk.kind === "thinking_delta" && typeof chunk.delta === "string") {
-					deltaBufferRef.current!.queue(eventCwd, id, "thinking", chunk.delta);
+					deltaBufferRef.current!.queue(deltaScope, id, "thinking", chunk.delta);
 				}
 				break;
 			}
 			case "AGENT_MESSAGE_END": {
-				// Drain and cancel this workspace's batch before finalizing,
+				// Drain and cancel this session's batch before finalizing,
 				// including thinking-only or partial error responses.
-				deltaBufferRef.current!.flush(eventCwd);
+				deltaBufferRef.current!.flush(deltaScope);
 				// Fall back to the inflight id when the matching START wasn't
 				// seen, so a message we joined mid-stream still gets finalized.
-				const id = activeRef.current ?? adoptInflightId();
+				const id = getActiveAssistant() ?? adoptInflightId();
 				if (id) {
 					const payload = event.payload as Record<string, unknown> | undefined;
 					const content = payload?.content;
@@ -1078,7 +1229,7 @@ export default function AgentView({
 								: it,
 						),
 					);
-					if (isError && errorMessage) {
+					if (isVisibleActive && isError && errorMessage) {
 						setError(errorMessage);
 					}
 				}
@@ -1088,7 +1239,7 @@ export default function AgentView({
 					// Render a non-intrusive system notice in the timeline so the user
 					// can see "your scheduled task just fired" inline. The follow-up
 					// USER_MESSAGE will arrive as a regular event right after.
-					if (!isForCurrent) break;
+					if (!isVisibleActive) break;
 					const payload = event.payload as Record<string, unknown> | undefined;
 					const taskId = (payload?.taskId as string) ?? "";
 					const firedAt = typeof payload?.at === "number" ? (payload.at as number) : Date.now();
@@ -1112,10 +1263,10 @@ export default function AgentView({
 					break;
 				}
 				case "AGENT_TURN_COMPLETED": {
-				deltaBufferRef.current!.flush(eventCwd);
+				deltaBufferRef.current!.flush(deltaScope);
 				// Adopt the inflight id if the START wasn't seen, so the
 				// turn-end also finalizes a message we joined mid-stream.
-				const id = activeRef.current ?? adoptInflightId();
+				const id = getActiveAssistant() ?? adoptInflightId();
 				const payload = event.payload as Record<string, unknown> | undefined;
 				const reason = String(payload?.reason ?? "");
 				const errorMessage = payload?.error_message
@@ -1150,13 +1301,9 @@ export default function AgentView({
 							return it;
 						}),
 					);
-					if (isForCurrent) {
-						activeAssistantRef.current = null;
-					} else {
-						activeAssistantByWs.current.set(eventCwd, null);
-					}
+					setActiveAssistant(null);
 				}
-				if (isError && errorMessage) {
+				if (isVisibleActive && isError && errorMessage) {
 					setError(errorMessage);
 				}
 				break;
@@ -1357,28 +1504,84 @@ export default function AgentView({
 			case "SESSION_FORKED":
 			case "SESSION_JUMPED": {
 				if (!transition || transition.preserveHistory) break;
-				// The active session changed (user started a new session,
-				// jumped/forked from the BranchTreeExplorer, or replayed
-				// from the Timeline). Our current items belong to the OLD
-				// session — reload from get_messages for the NEW active
-				// session. Only react to events for the current workspace.
-				// Debounced so a fork (which emits SESSION_CREATED +
-				// SESSION_FORKED in quick succession) only triggers one
-				// reload.
 				if (!isForCurrent) break;
+				// Preserve the outgoing session's live items/streaming state in the
+				// session cache before switching so background chunks keep updating it
+				// and returning to it is instantaneous with zero lost tokens.
+				if (prevSession.sessionId && prevSession.sessionId !== transition.sessionId) {
+					const oldScope = sessionScopeKey(currentWs, prevSession.sessionId);
+					saveSessionToCache(currentWs, prevSession.sessionId, prevSession.threadId);
+					activeScopeRef.current = sessionScopeKey(currentWs, transition.sessionId);
+					deltaBufferRef.current?.flush(oldScope);
+				} else {
+					activeScopeRef.current = sessionScopeKey(currentWs, transition.sessionId);
+				}
+
+				// Fast path 1: returning to a populated session already in our live cache (e.g.
+				// switching back to an in-flight streaming session or recent chat).
+				const nextKey = sessionScopeKey(currentWs, transition.sessionId);
+				const cachedTarget = event.type === "SESSION_JUMPED" ? sessionCacheRef.current.get(nextKey) : undefined;
+				if (cachedTarget && cachedTarget.items.length > 0) {
+					++historyGenerationRef.current;
+					if (sessionSwitchTimer.current) {
+						clearTimeout(sessionSwitchTimer.current);
+						sessionSwitchTimer.current = null;
+					}
+					// Refresh LRU recency.
+					sessionCacheRef.current.delete(nextKey);
+					sessionCacheRef.current.set(nextKey, cachedTarget);
+					pageStateRef.current = { ...cachedTarget.pageState };
+					seenIdsRef.current = cachedTarget.seenIds;
+					activeAssistantRef.current = cachedTarget.activeAssistant;
+					sessionLoadedRef.current = true;
+					itemsRef.current = cachedTarget.items;
+					setItems(cachedTarget.items);
+					setQueuedMsgs(cachedTarget.queuedMsgs);
+					setError("");
+					setLoadingHistory(false);
+					void refreshQueued();
+					onRefreshState?.();
+					break;
+				}
+
+				// Fast path 2: brand-new empty session (`new_session`) — show empty
+				// state immediately with zero loading flash.
+				const p = event.payload as { created_by?: string; parent_session_id?: string; source_ref?: unknown } | undefined;
+				if (event.type === "SESSION_CREATED" && p?.created_by === "user_explicit" && !p.parent_session_id && !p.source_ref) {
+					++historyGenerationRef.current;
+					if (sessionSwitchTimer.current) {
+						clearTimeout(sessionSwitchTimer.current);
+						sessionSwitchTimer.current = null;
+					}
+					pageStateRef.current = { start: 0, token: "" };
+					seenIdsRef.current = new Set();
+					activeAssistantRef.current = null;
+					sessionLoadedRef.current = true;
+					itemsRef.current = [];
+					setItems([]);
+					setQueuedMsgs([]);
+					setError("");
+					setLoadingHistory(false);
+					onRefreshState?.();
+					break;
+				}
+
+				// Uncached session switch or fork: coalesce rapid SESSION_CREATED +
+				// SESSION_FORKED pairs briefly, then load history from the backend.
 				++historyGenerationRef.current;
 				setLoadingHistory(true);
 				if (sessionSwitchTimer.current) clearTimeout(sessionSwitchTimer.current);
+				const targetSid = transition.sessionId;
 				sessionSwitchTimer.current = setTimeout(() => {
 					sessionSwitchTimer.current = null;
-					reloadForSessionSwitch();
-				}, 200);
+					reloadForSessionSwitch(targetSid);
+				}, 30);
 				break;
 			}
 			default:
 				break;
 		}
-	}, [workspace, reloadForSessionSwitch]);
+	}, [workspace, reloadForSessionSwitch, saveSessionToCache, findCachedSession, refreshQueued, onRefreshState]);
 
 	useEffect(() => {
 		if (!sidecarReady) return;
@@ -1419,7 +1622,7 @@ export default function AgentView({
 		// missed-events case the bubbles were already stuck, so the delay is
 		// invisible to the user.
 		const timer = setTimeout(() => {
-			deltaBufferRef.current?.flush(prevWsRef.current ?? "");
+			deltaBufferRef.current?.flush(activeScopeRef.current);
 			setItems((prev) => {
 				let changed = false;
 				const next = prev
@@ -1523,7 +1726,7 @@ export default function AgentView({
 					// setState lives in App.tsx — we can't call it directly, but
 					// the App-level event listener will also catch any turn-completed
 					// event. As a fallback, mark the active assistant item as done.
-					deltaBufferRef.current?.flush(prevWsRef.current ?? "");
+					deltaBufferRef.current?.flush(activeScopeRef.current);
 					setItems((prev) =>
 						prev.map((it) =>
 							it.role === "assistant" && it.streaming

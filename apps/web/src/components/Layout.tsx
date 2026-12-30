@@ -185,7 +185,11 @@ export default function Layout({
 	const brandTheme = useCustomThemes().find((ct) => ct.name === themeId);
 	const brandTitle = brandTheme?.title ?? "Pizza";
 	const agentMood = agentPet.activity?.mood ?? agentPet.pet?.mood ?? "idle";
-	const agentBusy = Boolean(agentPet.activity?.busy || (isMainChat && state?.isStreaming) || (streamingCwds && [...streamingCwds].some(isMainChatCwd)));
+	const agentBusy = Boolean(
+		agentPet.activity?.busy ||
+		(isMainChat && (state?.isStreaming || (state?.runningSessionIds?.length ?? 0) > 0)) ||
+		(streamingCwds && [...streamingCwds].some(isMainChatCwd)),
+	);
 	const agentStatus = !online ? "offline" : ({
 		thinking: "thinking", working: "working", speaking: "speaking", waiting: "waiting",
 		celebrating: "completed", sad: "error",
@@ -513,7 +517,9 @@ export default function Layout({
 		const isLinkedWorktree = Boolean(ws.is_worktree || ws.worktree);
 		const branchName = ws.git_branch || ws.worktree?.branch;
 		const isWorkspaceStreaming =
-			online && (isActive ? Boolean(state?.isStreaming) : setHasPath(streamingCwds, ws.cwd));
+			online && (isActive
+				? Boolean(state?.isStreaming || (state?.runningSessionIds?.length ?? 0) > 0)
+				: setHasPath(streamingCwds, ws.cwd));
 		const displayLabel = isChild
 			? (ws.display_name?.trim() || branchName || basename(ws.cwd))
 			: workspaceDisplayName(ws);
@@ -961,7 +967,17 @@ export default function Layout({
 					   traffic lights itself (sidebarCollapsed=true in the context). */
 					<Outlet context={{ sidebarCollapsed: true } satisfies LayoutOutletContext} />
 				) : (
-					<WorkspacePane workspace={workspace} processWorkspaceId={state?.processWorkspaceId} ptyPort={state?.ptyPort} isMain={state?.isMainAgent === true && isMainChat} running={state?.isStreaming ?? false} connected={online}>
+					<WorkspacePane
+						workspace={workspace}
+						processWorkspaceId={state?.processWorkspaceId}
+						ptyPort={state?.ptyPort}
+						isMain={state?.isMainAgent === true && isMainChat}
+						running={state?.isStreaming ?? false}
+						hasBackgroundStreaming={Boolean(
+							state?.runningSessionIds?.some((sid) => sid !== state.sessionId),
+						)}
+						connected={online}
+					>
 						<Outlet context={{ sidebarCollapsed: collapsed, isMainAgent: state?.isMainAgent === true && isMainChat } satisfies LayoutOutletContext} />
 					</WorkspacePane>
 				)}

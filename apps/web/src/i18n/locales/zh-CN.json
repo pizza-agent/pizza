@@ -1170,6 +1170,7 @@
 		"collapseBranch": "折叠分支",
 		"badgeActive": "当前",
 		"badgeOpen": "进行中",
+		"badgeStreaming": "输出中",
 		"timeNow": "刚刚",
 		"timeMinutes": "{{count}}分钟",
 		"timeHours": "{{count}}小时",

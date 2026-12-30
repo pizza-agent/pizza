@@ -108,12 +108,20 @@ export interface RuntimeCompactOptions {
  * Assembles EventStore + SessionManager + Reactor.
  * Provides unified interface for UI layers.
  */
+interface ActiveTurn {
+	sessionId: string;
+	threadId: string;
+	reactor: Reactor;
+	turnState: TurnState;
+	subscription?: () => void;
+	resolveSettled?: () => void;
+}
+
 export class EventSourcedRuntime {
 	readonly store: EventStore;
 	readonly sessionManager: SessionManager | undefined;
 	readonly runtimeAdapter: RuntimeAdapter;
 	readonly classifier: IntentClassifier;
-	private reactor: Reactor | null = null;
 	private config: EventSourcedRuntimeConfig;
 	private readonly ownsStore: boolean;
 	/**
@@ -157,17 +165,49 @@ export class EventSourcedRuntime {
 	get cwd(): string { return this.config.cwd; }
 	/** Agent data directory */
 	get agentDir(): string { return this.config.agentDir ?? getAgentDir(); }
-	private _isProcessing = false;
 	private _disposed = false;
-	/** Shared turn-level state across reactor lifecycles (follow-ups, retries,
-	 * trackers, approvals). Survives per-prompt reactor restarts. */
-	private readonly turnState = new TurnState(generateRunId());
+	/** Unique run id stamped onto RUNTIME_STARTED and queued follow-ups. */
+	private readonly _runId = generateRunId();
+	/** Workspace-wide session-approved tool categories ("Always allow"). */
+	private readonly _allowedCategories = new Set<string>();
+	/** Per-thread turn state (follow-ups, retries, trackers, approvals). */
+	private readonly _turnStates = new Map<string, TurnState>();
+	/** Currently active turns, keyed by thread_id. Multiple threads may stream concurrently. */
+	private readonly _activeTurns = new Map<string, ActiveTurn>();
+	/** Threads that entered prompt() and are awaiting pre-flight flush/compaction. */
+	private readonly _pendingThreads = new Set<string>();
 	/** In-flight compaction started while no reactor was alive (idle /compact). */
 	private _idleCompaction: Promise<void> | undefined;
 	private _idleCompactionAbort: AbortController | undefined;
 	private _turnCompletionWaiters: Array<() => void> = [];
-	private _turnSubscription: (() => void) | undefined;
-	private _resolveSettled: (() => void) | undefined;
+
+	private _getTurnState(threadId?: string): TurnState {
+		const key = threadId ?? this.getProjection().getDescriptor().thread_id;
+		let state = this._turnStates.get(key);
+		if (!state) {
+			state = new TurnState(this._runId, this._allowedCategories);
+			this._turnStates.set(key, state);
+		}
+		return state;
+	}
+
+	private _resolveTargetTurn(threadId?: string): ActiveTurn | undefined {
+		if (threadId) return this._activeTurns.get(threadId);
+		const activeThread = this.getProjection().getDescriptor().thread_id;
+		const exact = this._activeTurns.get(activeThread);
+		if (exact) return exact;
+		if (!this.sessionManager && this._activeTurns.size === 1) {
+			return this._activeTurns.values().next().value;
+		}
+		return undefined;
+	}
+
+	private _appendForThread(event: import("../event-store/store.js").EventAppendInput, threadId?: string): EventBase {
+		if (threadId && (this.sessionManager || this.config.threadId)) {
+			return this.rawStore.append({ ...event, thread_id: threadId });
+		}
+		return this.store.append(event);
+	}
 	constructor(config: EventSourcedRuntimeConfig) {
 		this.config = config;
 		// Pristine declared window — the compaction threshold basis. config
@@ -211,7 +251,7 @@ export class EventSourcedRuntime {
 				// Unique per boot: short-lived turn-state events (e.g.
 				// USER_FOLLOWUP_QUEUED) reference it so replay can tell this
 				// run's queue entries from previous runs' dead buffers.
-				run_id: this.turnState.runId,
+				run_id: this._runId,
 			},
 		});
 	}
@@ -223,18 +263,29 @@ export class EventSourcedRuntime {
 		text: string, images?: ImageContent[], files?: FileAttachment[], expectedThreadId?: string,
 		interactionOrigin?: InteractionOrigin,
 	): Promise<void> {
-		if (this._isProcessing) {
+		const initialDesc = this.getProjection().getDescriptor();
+		const initialThreadId = expectedThreadId ?? initialDesc.thread_id;
+		if (
+			initialDesc.event_range.end_event_id === "HEAD" &&
+			(this._activeTurns.has(initialThreadId) || this._pendingThreads.has(initialThreadId))
+		) {
 			throw new Error(
 				"EventSourcedRuntime is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
 			);
 		}
 
-		this._isProcessing = true;
+		let reservedThreadId: string | undefined;
+		if (initialDesc.event_range.end_event_id === "HEAD") {
+			reservedThreadId = initialThreadId;
+			this._pendingThreads.add(reservedThreadId);
+		}
+
+		let activeTurn: ActiveTurn | undefined;
 		let rejectStorage!: (error: Error) => void;
 		const storageFailure = new Promise<never>((_resolve, reject) => { rejectStorage = reject; });
 		void storageFailure.catch(() => {});
 		const unsubscribeStorage = this.rawStore.onPersistenceError?.((error) => {
-			this.reactor?.interrupt();
+			activeTurn?.reactor.interrupt();
 			rejectStorage(error);
 		});
 		try {
@@ -250,10 +301,30 @@ export class EventSourcedRuntime {
 			this.refreshSystemPromptForCurrentSession();
 			// Lazy-create the reactor and start it. Reactor lives only as long as the prompt cycle.
 			const projection = this.getProjection();
+			const descriptor = projection.getDescriptor();
+			const turnThreadId = descriptor.thread_id;
+			if (reservedThreadId && reservedThreadId !== turnThreadId) {
+				this._pendingThreads.delete(reservedThreadId);
+				reservedThreadId = undefined;
+			}
+			if (this._activeTurns.has(turnThreadId) || (reservedThreadId !== turnThreadId && this._pendingThreads.has(turnThreadId))) {
+				throw new Error(
+					"EventSourcedRuntime is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
+				);
+			}
+			reservedThreadId = turnThreadId;
+			this._pendingThreads.add(turnThreadId);
 
-			this.reactor = new Reactor({
-				turnState: this.turnState,
-				store: this.store,
+			const turnState = this._getTurnState(turnThreadId);
+			let pinnedThreadId = turnThreadId;
+			const turnStore: EventStore =
+				this.sessionManager || this.config.threadId
+					? new ThreadScopedStore(this.rawStore, () => pinnedThreadId)
+					: this.store;
+
+			const reactor = new Reactor({
+				turnState,
+				store: turnStore,
 				projection,
 				llmClient: this.config.llmClient,
 				classifier: this.classifier,
@@ -270,45 +341,59 @@ export class EventSourcedRuntime {
 				tools: this.config.tools,
 				retryPolicy: this.config.retryPolicy,
 				retryAssistantErrorCompletions: this.config.retryAssistantErrorCompletions,
-				compactionPolicy: this._buildCompactionPolicy(projection),
-			onObservedContextTokens: (tokens) => {
-				// Record the largest prompt the provider demonstrably served.
-				// This is the strongest evidence of the real context window —
-				// stronger than the model catalog, which can understate it.
-				if (Number.isFinite(tokens) && tokens > this.observedContextMax) {
-					this.observedContextMax = tokens;
-				}
-				// Also widen the truncation budget so buildContext never chops
-				// history the provider already accepted.
-				if (Number.isFinite(tokens) && tokens > (this.config.contextBudget ?? 128000)) {
-					this.config.contextBudget = tokens;
-				}
-			},
-			sessionManager: this.sessionManager,
-			refreshSystemPrompt: this.config.refreshSystemPrompt,
-			beforeAgentStart: this.config.beforeAgentStart,
-		});
+				compactionPolicy: this._buildCompactionPolicy(projection, turnStore),
+				onObservedContextTokens: (tokens) => {
+					// Record the largest prompt the provider demonstrably served.
+					// This is the strongest evidence of the real context window —
+					// stronger than the model catalog, which can understate it.
+					if (Number.isFinite(tokens) && tokens > this.observedContextMax) {
+						this.observedContextMax = tokens;
+					}
+					// Also widen the truncation budget so buildContext never chops
+					// history the provider already accepted.
+					if (Number.isFinite(tokens) && tokens > (this.config.contextBudget ?? 128000)) {
+						this.config.contextBudget = tokens;
+					}
+				},
+				sessionManager: this.sessionManager,
+				onProjectionChanged: (nextProj) => {
+					if (!activeTurn) return;
+					const nextDesc = nextProj.getDescriptor();
+					const prevThread = activeTurn.threadId;
+					activeTurn.sessionId = nextDesc.session_id;
+					activeTurn.threadId = nextDesc.thread_id;
+					pinnedThreadId = nextDesc.thread_id;
+					if (prevThread !== nextDesc.thread_id) {
+						if (this._activeTurns.get(prevThread) === activeTurn) {
+							this._activeTurns.delete(prevThread);
+						}
+						this._activeTurns.set(nextDesc.thread_id, activeTurn);
+					}
+				},
+				refreshSystemPrompt: this.config.refreshSystemPrompt,
+				beforeAgentStart: this.config.beforeAgentStart,
+			});
 
-			await this.reactor.start();
+			activeTurn = {
+				sessionId: descriptor.session_id,
+				threadId: turnThreadId,
+				reactor,
+				turnState,
+			};
+			this._activeTurns.set(turnThreadId, activeTurn);
+			this._pendingThreads.delete(turnThreadId);
+			reservedThreadId = undefined;
 
-			// Wait until the reactor reaches a fully idle state. The reactor may chain
-			// multiple turns (e.g. follow-up queue draining), so we keep waiting until settled.
-			// The settled check must be scoped to this prompt's thread: with
-			// multiple threads on one store, another thread's USER_MESSAGE would
-			// otherwise keep this prompt waiting forever (its own turn completed,
-			// but globally lastMsg.sequence > lastCompleted.sequence stays true).
-			// The thread id comes from the appended event (ThreadScopedStore tags
-			// it); the subscription only fires on turn-completion events, which
-			// necessarily happen after the append, so the holder is always set by
-			// the time the check runs.
+			await reactor.start();
+
 			let promptThreadId: string | undefined;
-			const settledPromise = this._waitUntilSettled(() => promptThreadId);
+			const settledPromise = this._waitUntilSettled(() => activeTurn?.threadId ?? promptThreadId, activeTurn);
 
 			if (expectedThreadId && this.getProjection().getDescriptor().thread_id !== expectedThreadId) {
 				throw Error("Interaction target thread is not active");
 			}
-			// Append the user message — the reactor will pick it up
-			const userMessage = this.store.append({
+			// Append the user message on this turn's pinned store — its reactor will pick it up.
+			const userMessage = turnStore.append({
 				actor_id: "user",
 				type: "USER_MESSAGE",
 				payload: { content: text, images, files, ...(interactionOrigin && { interaction_origin: interactionOrigin }) },
@@ -320,36 +405,83 @@ export class EventSourcedRuntime {
 			if (this.rawStore.flush) await this.rawStore.flush();
 		} finally {
 			unsubscribeStorage?.();
-			this._turnSubscription?.();
-			this._turnSubscription = undefined;
-			this.reactor?.stop();
-			this.reactor = null;
-			this._isProcessing = false;
-			this._resolveSettled = undefined;
-			this._resolveIdleWaiters();
+			if (reservedThreadId) this._pendingThreads.delete(reservedThreadId);
+			if (activeTurn) {
+				activeTurn.subscription?.();
+				activeTurn.subscription = undefined;
+				activeTurn.reactor.stop();
+				if (this._activeTurns.get(activeTurn.threadId) === activeTurn) {
+					this._activeTurns.delete(activeTurn.threadId);
+				}
+				activeTurn.resolveSettled = undefined;
+			}
+			if (this._activeTurns.size === 0 && this._pendingThreads.size === 0) {
+				this._resolveIdleWaiters();
+			}
 		}
 	}
 
 	/**
-	 * Check if runtime is currently processing.
+	 * Check if any turn is currently processing.
 	 */
 	get isRunning(): boolean {
-		return this._isProcessing;
+		return this._activeTurns.size > 0;
+	}
+
+	/** Check whether a specific thread (or any thread when omitted) is currently running. */
+	isThreadRunning(threadId?: string): boolean {
+		if (threadId) return this._activeTurns.has(threadId) || this._pendingThreads.has(threadId);
+		return this._activeTurns.size > 0 || this._pendingThreads.size > 0;
+	}
+
+	/** Check whether a specific session is currently executing an active turn. */
+	isSessionRunning(sessionId?: string, threadId?: string): boolean {
+		if (sessionId) {
+			for (const turn of this._activeTurns.values()) {
+				if (turn.sessionId === sessionId) return true;
+			}
+			return false;
+		}
+		return this.isThreadRunning(threadId);
+	}
+
+	/** Snapshot of all session IDs currently running turns in this workspace. */
+	getRunningSessionIds(): string[] {
+		return Array.from(this._activeTurns.values()).map((t) => t.sessionId);
+	}
+
+	/** Snapshot of all thread IDs currently running turns in this workspace. */
+	getRunningThreadIds(): Set<string> {
+		const ids = new Set<string>(this._activeTurns.keys());
+		for (const id of this._pendingThreads) ids.add(id);
+		return ids;
+	}
+
+	/** Resolve the running session ID for a given thread, if a turn is active on it. */
+	getRunningSessionForThread(threadId?: string): string | undefined {
+		if (!threadId) return undefined;
+		return this._activeTurns.get(threadId)?.sessionId;
 	}
 
 	get isCompacting(): boolean {
-		return Boolean(this._idleCompaction || this.reactor?.isCompacting);
+		if (this._idleCompaction) return true;
+		for (const turn of this._activeTurns.values()) {
+			if (turn.reactor.isCompacting) return true;
+		}
+		return false;
 	}
 
 	get signal(): AbortSignal | undefined {
-		return this.reactor?.signal;
+		return this._resolveTargetTurn()?.reactor.signal;
 	}
 
 	/**
-	 * Resolve when the current prompt cycle is fully settled.
+	 * Resolve when all current prompt cycles and idle compactions are fully settled.
 	 */
 	waitForIdle(): Promise<void> {
-		if (!this._isProcessing && !this._idleCompaction) return Promise.resolve();
+		if (this._activeTurns.size === 0 && this._pendingThreads.size === 0 && !this._idleCompaction) {
+			return Promise.resolve();
+		}
 		return new Promise((resolve) => {
 			this._turnCompletionWaiters.push(resolve);
 		});
@@ -361,57 +493,67 @@ export class EventSourcedRuntime {
 	}
 
 	/**
-	 * Interrupt current execution.
-	 *
-	 * Sets _abortedByUser on the reactor, which causes _onAgentTurnCompleted to discard
-	 * queued follow-ups and let the reactor settle. The settled promise resolves naturally
-	 * when the current turn finishes (via _waitUntilSettled).
-	 *
-	 * Edge case: if no turn is running (no AGENT_TURN_COMPLETED will fire), also resolve
-	 * the settled promise immediately so the caller doesn't hang.
+	 * Interrupt execution for a specific thread (defaults to the active thread).
 	 */
-	abort(): void {
-		this.store.append({
+	abort(threadId?: string): void {
+		const turn = this._resolveTargetTurn(threadId);
+		const targetThread = threadId ?? turn?.threadId ?? this.getProjection().getDescriptor().thread_id;
+		this._appendForThread({
 			actor_id: "user",
 			type: "USER_INTERRUPT",
 			payload: {},
-		});
-		this.reactor?.interrupt();
+		}, targetThread);
+		turn?.reactor.interrupt();
 		// Cancel a compaction running outside a prompt cycle (idle /compact).
 		this._idleCompactionAbort?.abort();
-		// The _waitUntilSettled subscription resolves when AGENT_TURN_COMPLETED fires;
-		// when idle there is no pending settled promise (_resolveSettled is cleared in
-		// prompt()'s finally), so nothing else to do here.
+	}
+
+	/** Interrupt all running turns (used during shutdown / disposal). */
+	abortAll(): void {
+		for (const turn of [...this._activeTurns.values()]) {
+			this._appendForThread({
+				actor_id: "user",
+				type: "USER_INTERRUPT",
+				payload: {},
+			}, turn.threadId);
+			turn.reactor.interrupt();
+		}
+		this._idleCompactionAbort?.abort();
 	}
 
 	/**
 	 * Inject a steer message — interrupts the current turn and delivers the message
 	 * as a follow-up after the current turn settles.
 	 */
-	steer(text: string, images?: ImageContent[], files?: FileAttachment[], origin?: InteractionOrigin): void {
-		if (!this._isProcessing) {
+	steer(text: string, images?: ImageContent[], files?: FileAttachment[], origin?: InteractionOrigin, threadId?: string): void {
+		const targetThread = threadId ?? this.getProjection().getDescriptor().thread_id;
+		if (!this.isThreadRunning(targetThread)) {
 			// Idle: there is no turn to interrupt and no live reactor to pick up a
 			// bare USER_MESSAGE — run it as a normal prompt cycle so it is actually
 			// answered. If we lose a race with a concurrent prompt(), queue it as a
 			// follow-up instead. Only the already-processing race is downgraded —
 			// real prompt failures (LLM/tool errors) must not be silently re-queued.
-			this.prompt(text, images, files, undefined, origin).catch((err: unknown) => {
+			this.prompt(text, images, files, threadId, origin).catch((err: unknown) => {
 				if (err instanceof Error && err.message.includes("already processing")) {
-					this.followUp(text, images, files, origin);
+					this.followUp(text, images, files, origin, threadId);
 				}
 			});
 			return;
 		}
-		this.store.append({
+		this._appendForThread({
 			actor_id: "user",
 			type: "USER_INTERRUPT",
 			payload: { content: text, images, files, reason: "steer", ...(origin && { interaction_origin: origin }) },
-		});
+		}, targetThread);
 	}
 
-	/** Queued follow-up/steer entries (empty when no reactor is alive). */
+	/** Queued follow-up/steer entries for the active thread (or a specific thread). */
 	get pendingFollowUps(): Array<{ kind: "steer" | "followUp"; content: string | unknown[]; sourceEventId?: string }> {
-		return this.reactor?.pendingFollowUps ?? [];
+		return this.getPendingFollowUps();
+	}
+
+	getPendingFollowUps(threadId?: string): Array<{ kind: "steer" | "followUp"; content: string | unknown[]; sourceEventId?: string }> {
+		return this._resolveTargetTurn(threadId)?.reactor.pendingFollowUps ?? [];
 	}
 
 	/**
@@ -419,23 +561,24 @@ export class EventSourcedRuntime {
 	 * reactor restarts do not resurrect the cleared messages. Returns the cleared
 	 * entries split by kind (for the UI to restore them into the editor).
 	 */
-	clearQueuedFollowUps(): {
+	clearQueuedFollowUps(threadId?: string): {
 		steering: Array<{ content: string | unknown[]; sourceEventId?: string }>;
 		followUp: Array<{ content: string | unknown[]; sourceEventId?: string }>;
 	} {
-		const entries = this.reactor?.pendingFollowUps ?? [];
+		const turn = this._resolveTargetTurn(threadId);
+		const entries = turn?.reactor.pendingFollowUps ?? [];
 		if (entries.length === 0) return { steering: [], followUp: [] };
 
-		this.reactor?.clearFollowUpQueue();
+		turn?.reactor.clearFollowUpQueue();
 		const droppedIds = entries
 			.map((e) => e.sourceEventId)
 			.filter((id): id is string => typeof id === "string");
 		if (droppedIds.length > 0) {
-			this.store.append({
+			this._appendForThread({
 				actor_id: "runtime",
 				type: "USER_FOLLOWUP_DROPPED",
 				payload: { dropped_event_ids: droppedIds, reason: "user_clear" },
-			});
+			}, turn?.threadId ?? threadId);
 		}
 		return {
 			steering: entries.filter((e) => e.kind === "steer").map(({ content, sourceEventId }) => ({ content, sourceEventId })),
@@ -448,8 +591,8 @@ export class EventSourcedRuntime {
 	 * in-memory queue and records a USER_FOLLOWUP_DROPPED event so reactor
 	 * restarts do not resurrect it. Returns true when an entry was removed.
 	 */
-	cancelQueuedFollowUp(sourceEventId: string): boolean {
-		return this._takeQueuedFollowUp(sourceEventId, "user_cancel") !== undefined;
+	cancelQueuedFollowUp(sourceEventId: string, threadId?: string): boolean {
+		return this._takeQueuedFollowUp(sourceEventId, "user_cancel", threadId) !== undefined;
 	}
 
 	/**
@@ -461,10 +604,12 @@ export class EventSourcedRuntime {
 	 * nothing is injected: the message is either already being answered or was
 	 * deliberately removed.
 	 */
-	steerQueuedFollowUp(sourceEventId: string): boolean {
-		const entry = this._takeQueuedFollowUp(sourceEventId, "promoted_to_steer");
+	steerQueuedFollowUp(sourceEventId: string, threadId?: string): boolean {
+		const turn = this._resolveTargetTurn(threadId);
+		const targetThread = turn?.threadId ?? threadId;
+		const entry = this._takeQueuedFollowUp(sourceEventId, "promoted_to_steer", targetThread);
 		if (!entry) return false;
-		if (!this._isProcessing) {
+		if (!turn) {
 			// Idle: nothing to interrupt — same fallback as steer(-while-idle).
 			const text = typeof entry.content === "string"
 				? entry.content
@@ -472,7 +617,7 @@ export class EventSourcedRuntime {
 					.map((b) => (b && typeof b === "object" && "text" in b && typeof (b as { text: unknown }).text === "string" ? (b as { text: string }).text : ""))
 					.filter(Boolean)
 					.join("\n");
-			this.steer(text, entry.images as ImageContent[] | undefined);
+			this.steer(text, entry.images as ImageContent[] | undefined, undefined, undefined, targetThread);
 			return true;
 		}
 		// Mid-turn: append USER_INTERRUPT ourselves (steer path) so we know the
@@ -481,12 +626,12 @@ export class EventSourcedRuntime {
 		// follow-up queue keyed by this event id — promote it to the FRONT,
 		// otherwise "send NOW" would paradoxically run last behind every other
 		// queued message (the drain delivers front-first).
-		const interruptEvent = this.store.append({
+		const interruptEvent = this._appendForThread({
 			actor_id: "user",
 			type: "USER_INTERRUPT",
 			payload: { content: entry.content, images: entry.images, reason: "steer" },
-		});
-		this.reactor?.promoteFollowUpToFront(interruptEvent.event_id);
+		}, turn.threadId);
+		turn.reactor.promoteFollowUpToFront(interruptEvent.event_id);
 		return true;
 	}
 
@@ -494,14 +639,16 @@ export class EventSourcedRuntime {
 	private _takeQueuedFollowUp(
 		sourceEventId: string,
 		reason: "user_cancel" | "promoted_to_steer",
+		threadId?: string,
 	): import("./turn-state.js").FollowUpEntry | undefined {
-		const entry = this.reactor?.takeFollowUp(sourceEventId);
+		const turn = this._resolveTargetTurn(threadId);
+		const entry = turn?.reactor.takeFollowUp(sourceEventId);
 		if (entry) {
-			this.store.append({
+			this._appendForThread({
 				actor_id: "runtime",
 				type: "USER_FOLLOWUP_DROPPED",
 				payload: { dropped_event_ids: [sourceEventId], reason },
-			});
+			}, turn?.threadId ?? threadId);
 		}
 		return entry;
 	}
@@ -510,12 +657,13 @@ export class EventSourcedRuntime {
 	 * Queue a follow-up message — delivered after the current turn naturally completes.
 	 * If the runtime is not processing, queues it for the next prompt.
 	 */
-	followUp(text: string, images?: ImageContent[], files?: FileAttachment[], origin?: InteractionOrigin): void {
-		this.store.append({
+	followUp(text: string, images?: ImageContent[], files?: FileAttachment[], origin?: InteractionOrigin, threadId?: string): void {
+		const targetThread = threadId ?? this.getProjection().getDescriptor().thread_id;
+		this._appendForThread({
 			actor_id: "user",
 			type: "USER_FOLLOWUP_QUEUED",
-			payload: { content: text, images, files, run_id: this.turnState.runId, ...(origin && { interaction_origin: origin }) },
-		});
+			payload: { content: text, images, files, run_id: this._runId, ...(origin && { interaction_origin: origin }) },
+		}, targetThread);
 	}
 
 	/**
@@ -523,24 +671,27 @@ export class EventSourcedRuntime {
 	 * running; otherwise the request is recorded for the event stream.
 	 */
 	compact(options?: RuntimeCompactOptions): void {
-		const requested = this.store.append({
+		const targetThread = this.getProjection().getDescriptor().thread_id;
+		const requested = this._appendForThread({
 			actor_id: "user",
 			type: "COMPACTION_REQUESTED",
 			payload: {
 				reason: options?.reason ?? "manual",
 				token_count: options?.token_count ?? 0,
 			},
-		});
+		}, targetThread);
 		// A live reactor consumes COMPACTION_REQUESTED via its subscription. With
-		// no reactor (idle — the common case for a manual /compact between turns)
+		// no reactor on this thread (idle — the common case for a manual /compact between turns)
 		// the event used to be recorded and silently never handled. Run the
 		// compaction inline instead so idle /compact actually compacts.
-		if (!this.reactor && !this._idleCompaction) {
+		if (!this._activeTurns.has(targetThread) && !this._idleCompaction) {
 			this._idleCompaction = this._runIdleCompaction(requested.event_id, options?.reason ?? "manual", options?.token_count ?? 0)
 				.finally(() => {
 					this._idleCompaction = undefined;
 					this._idleCompactionAbort = undefined;
-					this._resolveIdleWaiters();
+					if (this._activeTurns.size === 0 && this._pendingThreads.size === 0) {
+						this._resolveIdleWaiters();
+					}
 				});
 		}
 	}
@@ -612,9 +763,9 @@ export class EventSourcedRuntime {
 		}
 	}
 
-	private _buildCompactionPolicy(projection: SessionProjection): import("./policies.js").CompactionPolicy {
+	private _buildCompactionPolicy(projection: SessionProjection, store: EventStore = this.store): import("./policies.js").CompactionPolicy {
 		return this.config.compactionPolicy ?? new CompactionEngine({
-			store: this.store,
+			store,
 			projection,
 			llmClient: this.config.llmClient,
 			model: this.config.model,
@@ -716,7 +867,7 @@ export class EventSourcedRuntime {
 	/** Nested calls must honor the same live approval gates as top-level calls. */
 	requiresToolApproval(name: string, args: Record<string, unknown>, resolved?: ResolvedToolCall): boolean {
 		const intent = this.classifier.classify(name, args, resolved);
-		return needsRuntimeApproval(intent.requires_approval, intent, this.turnState.allowedCategories);
+		return needsRuntimeApproval(intent.requires_approval, intent, this._allowedCategories);
 	}
 
 	getTools(): ToolDefinition[] {
@@ -792,24 +943,27 @@ export class EventSourcedRuntime {
 	 * Wait until the reactor has settled — i.e. an AGENT_TURN_COMPLETED fires AND
 	 * no further USER_MESSAGE has been appended in the same tick (e.g. by follow-up draining).
 	 */
-	private _waitUntilSettled(threadId?: () => string | undefined): Promise<void> {
+	private _waitUntilSettled(threadId?: () => string | undefined, turn?: ActiveTurn): Promise<void> {
 		return new Promise<void>((resolve) => {
-			this._resolveSettled = resolve;
+			if (turn) turn.resolveSettled = resolve;
 			let pendingCheck = false;
 			const unsub = this.store.subscribe(
-				() => {
+				(event) => {
+					const expectedThread = threadId?.();
+					if (expectedThread && event.thread_id && event.thread_id !== expectedThread) return;
 					if (pendingCheck) return;
 					pendingCheck = true;
 					queueMicrotask(() => {
 						pendingCheck = false;
-						const followUpsRemaining = this.reactor?.pendingFollowUpCount ?? 0;
+						const reactor = turn?.reactor;
+						const followUpsRemaining = reactor?.pendingFollowUpCount ?? 0;
 						if (followUpsRemaining > 0) return;
-						const retriesRemaining = this.reactor?.pendingRetryCount ?? 0;
+						const retriesRemaining = reactor?.pendingRetryCount ?? 0;
 						if (retriesRemaining > 0) return;
 						// A compaction triggered by the completed turn may still be running —
 						// the runtime is not idle until it finishes (it may deliver follow-ups
 						// queued while it ran).
-						if (this.reactor?.isCompacting) return;
+						if (reactor?.isCompacting) return;
 						// Scope to this prompt's thread so concurrent threads on the same
 						// store cannot stall (or prematurely settle) this wait.
 						const thread = threadId?.();
@@ -829,7 +983,7 @@ export class EventSourcedRuntime {
 				// outlives the last AGENT_TURN_COMPLETED.
 				{ types: ["AGENT_TURN_COMPLETED", "COMPACTION_END", "COMPACTION_ABORTED"] },
 			);
-			this._turnSubscription = unsub;
+			if (turn) turn.subscription = unsub;
 		});
 	}
 
@@ -837,7 +991,8 @@ export class EventSourcedRuntime {
 	 * Approve a pending intent.
 	 */
 	approve(intentEventId: string, options?: { scope?: "once" | "session"; category?: string }): void {
-		this.store.append({
+		const intentEvent = this.rawStore.get(intentEventId);
+		this._appendForThread({
 			actor_id: "user",
 			type: "USER_APPROVAL",
 			payload: {
@@ -845,18 +1000,19 @@ export class EventSourcedRuntime {
 				scope: options?.scope ?? "once",
 				category: options?.category,
 			},
-		});
+		}, intentEvent?.thread_id);
 	}
 
 	/**
 	 * Reject a pending intent.
 	 */
 	reject(intentEventId: string): void {
-		this.store.append({
+		const intentEvent = this.rawStore.get(intentEventId);
+		this._appendForThread({
 			actor_id: "user",
 			type: "USER_REJECTION",
 			payload: { intent_event_id: intentEventId },
-		});
+		}, intentEvent?.thread_id);
 	}
 
 	/**
@@ -980,9 +1136,9 @@ export class EventSourcedRuntime {
 		// the SQLite store under the live reactor: its next append crashed the
 		// process with a raw "database is not open" stack. Interrupt the turn
 		// and give it a bounded window to settle before closing anything.
-		if (this._isProcessing) {
+		if (this.isRunning) {
 			try {
-				this.abort();
+				this.abortAll();
 			} catch {
 				// abort() appends USER_INTERRUPT — a broken store must not block disposal
 			}

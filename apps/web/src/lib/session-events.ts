@@ -38,9 +38,15 @@ export function chatSessionTransition(event: SessionEvent, current: ChatSessionI
 			if (preserveHistory && string("context_parent_session_id") !== current.sessionId) return undefined;
 			break;
 		case "SESSION_FORKED":
-		case "SESSION_BOUNDARY_INFERRED":
 			sessionId = string("new_session_id");
-			preserveHistory = event.type === "SESSION_BOUNDARY_INFERRED" || !!string("context_parent_session_id");
+			preserveHistory = !!string("context_parent_session_id");
+			break;
+		case "SESSION_BOUNDARY_INFERRED":
+			// A background session splitting its own thread must not hijack the
+			// conversation the user is currently viewing on another thread.
+			if (event.thread_id && current.threadId && event.thread_id !== current.threadId) return undefined;
+			sessionId = string("new_session_id");
+			preserveHistory = true;
 			break;
 		case "SESSION_JUMPED":
 			sessionId = string("reopened_as") ?? string("target_session_id");

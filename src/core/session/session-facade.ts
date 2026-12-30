@@ -141,22 +141,22 @@ export class SessionFacade {
 		return this.runtime.prompt(this.expandSlashText(currentText), currentImages, files, options?.threadId, origin);
 	}
 
-	steer(text: string, images?: ImageContent[], files?: FileAttachment[]): void {
+	steer(text: string, images?: ImageContent[], files?: FileAttachment[], threadId?: string): void {
 		// Extension commands cannot be queued behind a running turn — execute
 		// them immediately instead of steering the raw "/name" text into it.
 		if (this.resolveExtensionCommand(text)) {
 			void this.executeExtensionCommand(text);
 			return;
 		}
-		this.runtime.steer(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined);
+		this.runtime.steer(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined, threadId);
 	}
 
-	followUp(text: string, images?: ImageContent[], files?: FileAttachment[]): void {
+	followUp(text: string, images?: ImageContent[], files?: FileAttachment[], threadId?: string): void {
 		if (this.resolveExtensionCommand(text)) {
 			void this.executeExtensionCommand(text);
 			return;
 		}
-		this.runtime.followUp(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined);
+		this.runtime.followUp(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined, threadId);
 	}
 
 	/** Resolve `/name` (first token) to a registered extension command. */
@@ -223,8 +223,8 @@ export class SessionFacade {
 	}
 
 	/** Queued steer/follow-up texts (for pending-message display). Empty when idle. */
-	getQueuedMessages(): { steering: string[]; followUp: string[] } {
-		const entries = this.runtime.pendingFollowUps;
+	getQueuedMessages(threadId?: string): { steering: string[]; followUp: string[] } {
+		const entries = this.runtime.getPendingFollowUps(threadId);
 		return {
 			steering: entries.filter((e) => e.kind === "steer").map((e) => queuedContentToText(e.content)),
 			followUp: entries.filter((e) => e.kind === "followUp").map((e) => queuedContentToText(e.content)),
@@ -237,8 +237,8 @@ export class SessionFacade {
 	 * source event (rare: legacy replay) have no id and cannot be cancelled
 	 * individually.
 	 */
-	getQueuedEntries(): Array<{ kind: "steer" | "followUp"; text: string; sourceEventId?: string }> {
-		return this.runtime.pendingFollowUps.map((e) => ({
+	getQueuedEntries(threadId?: string): Array<{ kind: "steer" | "followUp"; text: string; sourceEventId?: string }> {
+		return this.runtime.getPendingFollowUps(threadId).map((e) => ({
 			kind: e.kind,
 			text: queuedContentToText(e.content),
 			sourceEventId: e.sourceEventId,
@@ -246,8 +246,8 @@ export class SessionFacade {
 	}
 
 	/** Cancel ONE queued entry by source event id. True when removed. */
-	cancelQueuedMessage(sourceEventId: string): boolean {
-		return this.runtime.cancelQueuedFollowUp(sourceEventId);
+	cancelQueuedMessage(sourceEventId: string, threadId?: string): boolean {
+		return this.runtime.cancelQueuedFollowUp(sourceEventId, threadId);
 	}
 
 	/**
@@ -255,21 +255,25 @@ export class SessionFacade {
 	 * deliver it now instead of waiting for the turn to finish. True when the
 	 * entry was found and injected.
 	 */
-	steerQueuedMessage(sourceEventId: string): boolean {
-		return this.runtime.steerQueuedFollowUp(sourceEventId);
+	steerQueuedMessage(sourceEventId: string, threadId?: string): boolean {
+		return this.runtime.steerQueuedFollowUp(sourceEventId, threadId);
 	}
 
 	/** Clear the runtime's pending queue; returns the cleared texts by kind. */
-	clearQueuedMessages(): { steering: string[]; followUp: string[] } {
-		const cleared = this.runtime.clearQueuedFollowUps();
+	clearQueuedMessages(threadId?: string): { steering: string[]; followUp: string[] } {
+		const cleared = this.runtime.clearQueuedFollowUps(threadId);
 		return {
 			steering: cleared.steering.map((e) => queuedContentToText(e.content)),
 			followUp: cleared.followUp.map((e) => queuedContentToText(e.content)),
 		};
 	}
 
-	abort(): void {
-		this.runtime.abort();
+	abort(threadId?: string): void {
+		this.runtime.abort(threadId);
+	}
+
+	abortAll(): void {
+		this.runtime.abortAll();
 	}
 
 	compact(options?: RuntimeCompactOptions): void {

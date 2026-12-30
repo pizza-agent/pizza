@@ -29,6 +29,8 @@ export interface HistoryTreeNodeInfo {
 	closed: boolean;
 	/** Whether an internal continuation is currently active for this node. */
 	has_active_continuation?: boolean;
+	/** Whether this session is currently streaming/running an agent turn. */
+	is_streaming?: boolean;
 	/**
 	 * Human-meaningful label for the session, always present when a store is
 	 * provided: the user/agent-given `name`, else a title derived from the first

@@ -1172,6 +1172,7 @@
 		"collapseBranch": "Collapse branch",
 		"badgeActive": "active",
 		"badgeOpen": "open",
+		"badgeStreaming": "streaming",
 		"timeNow": "now",
 		"timeMinutes": "{{count}}m",
 		"timeHours": "{{count}}h",

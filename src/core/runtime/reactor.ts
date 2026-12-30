@@ -114,6 +114,8 @@ export interface ReactorConfig {
 	compactionPolicy?: CompactionPolicy;
 	/** SessionManager for refreshing projection after session splits. */
 	sessionManager?: SessionManager;
+	/** Notifies the runtime when an in-turn tool (split/jump/fork) changes this turn's projection. */
+	onProjectionChanged?: (projection: SessionProjection) => void;
 	/**
 	 * Optional callback to rebuild the system prompt when the active session
 	 * changes (split/fork/jump). Lets the caller inject session-position
@@ -337,7 +339,8 @@ export class Reactor {
 		// Delegated to TurnState: run_id-scoped (or legacy sequence-scoped)
 		// requeue of undelivered follow-ups. Crash compensation of dangling
 		// turns runs once at startup (workspace lock held), not per reactor.
-		this.turnState.replayFollowUpsFromLog(this.config.store);
+		const threadId = this.config.projection.getDescriptor().thread_id;
+		this.turnState.replayFollowUpsFromLog(this.config.store, threadId);
 	}
 
 	/** Stop the reactor. Clears all subscriptions. */
@@ -380,6 +383,19 @@ export class Reactor {
 	private async _dispatch(event: EventBase): Promise<void> {
 		const handler = this.handlers[event.type];
 		if (!handler) return;
+
+		// Isolate concurrent turns on different threads: a reactor only processes
+		// events for its own thread (approvals/rejections match by intent_event_id).
+		const turnThread = this.config.projection.getDescriptor().thread_id;
+		if (
+			event.type !== "USER_APPROVAL" &&
+			event.type !== "USER_REJECTION" &&
+			event.thread_id &&
+			turnThread &&
+			event.thread_id !== turnThread
+		) {
+			return;
+		}
 
 		try {
 			await handler(event);
@@ -1478,11 +1494,16 @@ export class Reactor {
 	 * is set to the current USER_MESSAGE, so the model keeps the user's request
 	 * + tool results but drops old conversation history.
 	 */
-	private _onSessionBoundaryInferred(_event: EventBase): void {
+	private _onSessionBoundaryInferred(event: EventBase): void {
 		if (!this.config.sessionManager) return;
+		const payload = event.payload as { preserve_running_turn?: boolean; background?: boolean } | undefined;
+		if (payload?.preserve_running_turn === true || payload?.background === true) {
+			return;
+		}
 		const newProjection = this.config.sessionManager.getActiveSession();
 		if (newProjection) {
 			this.config.projection = newProjection;
+			this.config.onProjectionChanged?.(newProjection);
 		}
 		// Refresh system prompt so session-position breadcrumbs stay current.
 		if (this.config.refreshSystemPrompt) {

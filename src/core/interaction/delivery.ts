@@ -40,7 +40,8 @@ export class InteractionDelivery {
 				this.inFlight.has(id)
 			)
 				continue;
-			if (this.facade.isRunning) {
+			const runningThreads = this.facade.runtime.getRunningThreadIds?.();
+			if (this.facade.isRunning && (!runningThreads || runningThreads.size === 0 || runningThreads.has(threadId))) {
 				this.schedule();
 				return;
 			}
