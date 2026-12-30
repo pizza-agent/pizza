@@ -1137,6 +1137,7 @@
 		"viewRecent": "最近",
 		"filterAll": "全部",
 		"filterOpen": "进行中",
+		"filterStreaming": "输出中",
 		"filterForked": "有分叉",
 		"emptyTitle": "还没有会话",
 		"emptyDescription": "发送一条消息即可开启新会话，也可以从任意历史节点分叉探索。",

@@ -1139,6 +1139,7 @@
 		"viewRecent": "Recent",
 		"filterAll": "All",
 		"filterOpen": "Open",
+		"filterStreaming": "Streaming",
 		"filterForked": "Forked",
 		"emptyTitle": "No sessions yet",
 		"emptyDescription": "Send a message to start a session, or fork from any point to explore alternatives.",
