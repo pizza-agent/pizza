@@ -11,6 +11,7 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFi
 import { join } from "node:path";
 import { getAgentDir } from "../../config.js";
 import type { CompactElement } from "./policy.js";
+import { MAX_RECENT_SNAPSHOTS, type DesktopSnapshotRecord } from "./reground.js";
 import type { DesktopTreeSnapshotState } from "./tree-format.js";
 
 export interface DesktopElementRecord {
@@ -30,6 +31,8 @@ export interface DesktopThreadBinding {
 	lastSnapshotArgs?: string[];
 	/** Last formatted tree signature for incremental post-action diffs. */
 	lastTree?: DesktopTreeSnapshotState;
+	/** Bounded history of recent snapshots in the active thread for safe local re-grounding. */
+	recentSnapshots?: DesktopSnapshotRecord[];
 	elements: Record<string, DesktopElementRecord>;
 }
 
@@ -125,11 +128,63 @@ export function indexElements(elements: CompactElement[]): Record<string, Deskto
 	return indexed;
 }
 
+export function recordSnapshotLineage(binding: DesktopThreadBinding, snapshot: DesktopSnapshotRecord): void {
+	const existing = binding.recentSnapshots ?? [];
+	const filtered = existing.filter((item) => item.snapshotId !== snapshot.snapshotId);
+	filtered.push(snapshot);
+	if (filtered.length > MAX_RECENT_SNAPSHOTS) {
+		filtered.splice(0, filtered.length - MAX_RECENT_SNAPSHOTS);
+	}
+	binding.recentSnapshots = filtered;
+}
+
+export function clearSnapshotLineage(binding: DesktopThreadBinding): void {
+	binding.recentSnapshots = [];
+}
+
+export function findSnapshotRecord(binding: DesktopThreadBinding | undefined, snapshotId: string | undefined): DesktopSnapshotRecord | undefined {
+	if (!binding?.recentSnapshots || !snapshotId) return undefined;
+	for (let i = binding.recentSnapshots.length - 1; i >= 0; i--) {
+		const item = binding.recentSnapshots[i]!;
+		if (item.snapshotId === snapshotId) return item;
+	}
+	return undefined;
+}
+
+export function latestSnapshotRecord(binding: DesktopThreadBinding | undefined): DesktopSnapshotRecord | undefined {
+	if (!binding?.recentSnapshots || binding.recentSnapshots.length === 0) return undefined;
+	if (binding.snapshotId) {
+		const exact = findSnapshotRecord(binding, binding.snapshotId);
+		if (exact) return exact;
+	}
+	return binding.recentSnapshots[binding.recentSnapshots.length - 1];
+}
+
+export function markRefActed(
+	binding: DesktopThreadBinding,
+	snapshotId: string | undefined,
+	refId: string,
+	wasRegrounded: boolean,
+	subcommand?: string,
+): void {
+	const snap = findSnapshotRecord(binding, snapshotId);
+	if (!snap) return;
+	if (!snap.actedRefs.includes(refId)) snap.actedRefs.push(refId);
+	if (subcommand) {
+		snap.actedOps ??= {};
+		const list = snap.actedOps[refId] ?? [];
+		list.push(subcommand.toLowerCase());
+		snap.actedOps[refId] = list;
+	}
+	if (wasRegrounded) snap.regroundCount += 1;
+}
+
 /** Names for refs this machine has indexed, across workspace files. Used at classify time. */
 export function lookupRefNames(refs: readonly string[]): string[] {
 	if (refs.length === 0) return [];
 	const dir = join(getAgentDir(), "desktop-sessions");
 	const names: string[] = [];
+	const seen = new Set<string>();
 	let files: string[] = [];
 	try {
 		files = readdirSync(dir).filter((name) => name.endsWith(".json"));
@@ -137,13 +192,23 @@ export function lookupRefNames(refs: readonly string[]): string[] {
 		return [];
 	}
 	const wanted = new Set(refs);
+	const pushName = (name: string | undefined) => {
+		if (name && !seen.has(name)) {
+			seen.add(name);
+			names.push(name);
+		}
+	};
 	for (const file of files) {
 		try {
 			const record = JSON.parse(readFileSync(join(dir, file), "utf8")) as DesktopSessionRecord;
 			for (const thread of Object.values(record.threads ?? {})) {
 				for (const ref of wanted) {
-					const name = thread.elements?.[ref]?.name;
-					if (name) names.push(name);
+					pushName(thread.elements?.[ref]?.name);
+					if (Array.isArray(thread.recentSnapshots)) {
+						for (const snap of thread.recentSnapshots) {
+							pushName(snap.elements?.[ref]?.name);
+						}
+					}
 				}
 			}
 		} catch {

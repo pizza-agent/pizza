@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { desktopBuiltinCommand } from "../src/builtin-extensions/agent-desktop/cli-command.js";
+import { MAX_REGROUND_CHAIN } from "../src/builtin-extensions/agent-desktop/reground.js";
 import { AuthStorage } from "../src/core/auth/auth-storage.js";
 import { createExtensionRuntime, type Extension, type ToolDefinition } from "../src/core/extensions/index.js";
 import { ModelRegistry } from "../src/core/models/model-registry.js";
@@ -420,6 +422,39 @@ JS`;
 				tool_name: "cli", tool_call_id: "lookup", arguments: { command: "_code --id sample" },
 			});
 			expect(result.content[0].text).toBe("sample");
+		} finally {
+			await facade.disposeAsync();
+		}
+	});
+
+	it.each([true, false])("scopes ordered desktop call guidance to available commands (available=%s)", async (available) => {
+		const extension = makeExtension();
+		extension.cliCommands.set("_desktop", {
+			...desktopBuiltinCommand,
+			sourceInfo: extension.sourceInfo,
+			isAvailable: () => available,
+		});
+		const { facade, runtime } = await createSessionFacade({
+			...makeOptions(),
+			resourceLoader: makeResourceLoader([extension]),
+		});
+		try {
+			const prompt = runtime.getSystemPrompt();
+			if (!available) {
+				expect(prompt).not.toContain("_desktop");
+				return;
+			}
+			expect(prompt).toContain("_desktop snapshot --app");
+			expect(prompt).toContain("Omit -i to read dialog text");
+			expect(prompt).toContain(`2–${MAX_REGROUND_CHAIN}`);
+			expect(prompt).toMatch(/separate .*cli.* calls in (?:the same|one) (?:assistant )?response/i);
+			expect(prompt).toMatch(/in order.*stops on error/i);
+			expect(prompt).toMatch(/menu item.*same response.*--no-observe.*--surface menu --target "menuitem:[^"]+"/i);
+			expect(prompt).toContain("If the menu is already open, skip the opener");
+			expect(prompt).toMatch(/Never use .*_desktop batch/i);
+			expect(prompt).toMatch(/Pause .*new information or approval/i);
+			expect(prompt).toMatch(/retry=unsafe.*suspected_noop/);
+			expect(prompt).not.toContain("Never batch desktop commands");
 		} finally {
 			await facade.disposeAsync();
 		}

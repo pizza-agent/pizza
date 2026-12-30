@@ -42,7 +42,8 @@ pretending the macOS guide applies.
 
 ## What the model calls
 
-One command, through Pizza's `cli` tool:
+Start with a snapshot scoped to the named app. Use one command per `cli` call.
+Add `-i` to show only interactive controls. Omit it to read dialog text or status messages.
 
 ```text
 _desktop snapshot --app Notes -i --compact
@@ -50,15 +51,37 @@ _desktop click @<snapshot>:eN
 _desktop type @<snapshot>:eN "text"
 ```
 
-Pizza keeps one agent-desktop session per workspace (`session start` once,
-then `--session` on later commands). Refs are bound to the workspace and
-thread that captured them. After a mutating action, or `_desktop invalidate`,
-those refs are refused until the next snapshot. A `STALE_REF` from the CLI
-drops the binding too.
+When a snapshot identifies several distinct controls and the next actions
+are low risk and predictable, use up to six refs from that snapshot in
+separate `cli` calls in the same assistant response.
+Pizza executes them in order, checks each target against
+the updated window, and skips the remaining desktop calls on failure.
+Pause to inspect the new state when a later decision depends on the result.
+If the action reports `retry=unsafe`, verify its effect with a read-only
+observation. An unchanged tree can reflect a delayed update.
+
+For a closed menu and an exact, low-risk choice requested by the user,
+only the opener needs to be visible. For example, if View is a button
+and the user asks for View → Grid, issue two separate `cli` calls in the
+same response, in this order.
+
+1. `_desktop click @s1:e2 --no-observe`
+2. `_desktop click --app "App Name" --surface menu --target "menuitem:Grid"`
+
+Use the app and opener ref from the snapshot. The second call uses a fresh
+menu snapshot. Pizza waits locally for a unique enabled menu item and
+observes the window after selection.
+Skip the opener when the menu is already open. If the user only wants
+to see the choices, or the choice depends on new information, inspect
+the menu with `_desktop snapshot --app "App Name" --surface menu --compact`.
+
+Pizza keeps one agent-desktop session per workspace. Refs belong to the
+workspace and thread that captured them. After `_desktop invalidate` or a
+`STALE_REF` error, take a fresh snapshot before continuing.
 
 Send, pay, delete, quit, notification actions, and controls whose accessible
 name matches those verbs wait for Pizza's runtime approval even when safe
-mode is off. `batch` and held keys (`key-down`, `mouse-down`, …) are refused
+mode is off. `_desktop batch` and held keys (`key-down`, `mouse-down`, …) are refused
 so they cannot skip that check.
 
 Typed text and clipboard writes are stashed outside the event log. The log

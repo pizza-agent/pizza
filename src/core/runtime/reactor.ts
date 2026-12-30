@@ -39,11 +39,12 @@ import { compactWithDeadline } from "./compaction-deadline.js";
 import { isDeepStrictEqual } from "node:util";
 
 import type { EventBase, EventType } from "../event-store/types.js";
+import type { IntentToolCallEvent } from "../event-store/events.js";
+import { ToolExecutionQueue } from "./tool-execution-queue.js";
 import { generateRunId, TurnState, type FollowUpEntry, type TurnTracker } from "./turn-state.js";
 import type { EventStore, EventAppendInput } from "../event-store/store.js";
 import type {
 	ApprovalHandler,
-	IntentClassification,
 	ResolvedToolCall,
 	ToolCallCommand,
 	ToolExecutionUpdate,
@@ -143,6 +144,13 @@ export interface ReactorConfig {
 		prompt: string;
 		images?: unknown[];
 	}) => Promise<{ systemPrompt?: string } | undefined>;
+	/**
+	 * Dispatch completed `toolcall_end` chunks during streaming before the LLM
+	 * finishes generating the rest of the message. Preserves sequential barriers,
+	 * only early-dispatches calls that do not require interactive approval, and
+	 * deduplicates by tool_call_id at AGENT_MESSAGE_END. Defaults to true.
+	 */
+	streamingToolExecution?: boolean;
 }
 
 interface PreparedToolCall {
@@ -278,6 +286,10 @@ export class Reactor {
 	/** Resolutions made at classification time, consumed when the call executes. */
 	private readonly _resolvedToolCalls = new Map<string, PreparedToolCall>();
 	private readonly _toolPreparationErrors = new Map<string, string>();
+	/** Provisional stream tracker key handed synchronously from _handleLlmResponse to _onAgentMessageEnd. */
+	private _pendingStreamTrackerKey: string | undefined;
+	/** Reserve execution order before any approval or extension hook can yield. */
+	private readonly _intentQueue = new ToolExecutionQueue();
 	private static readonly TOOL_UPDATE_MIN_INTERVAL_MS = 120;
 	constructor(config: ReactorConfig) {
 		this.config = config;
@@ -826,6 +838,7 @@ export class Reactor {
 			caused_by: event.event_id,
 		});
 
+		const callAbort = new AbortController();
 		try {
 			// Durability barrier before the external call. Kept outside the
 			// stream-idle watchdog so slow commits never count as a stalled stream.
@@ -838,22 +851,25 @@ export class Reactor {
 			// Per-call abort: aborts when the turn aborts (user interrupt,
 			// reactor stop) or when the stream-idle watchdog fires — without
 			// marking the turn-level signal aborted.
-			const callAbort = new AbortController();
 			this._llmCallAbort = callAbort;
 			const parentSignal = this.abortController?.signal;
+			const signal = callAbort.signal;
 			const abortCall = () => callAbort.abort();
-			if (parentSignal) {
-				if (parentSignal.aborted) callAbort.abort();
-				else parentSignal.addEventListener("abort", abortCall, { once: true });
-			}
+			if (parentSignal?.aborted) abortCall();
+			else parentSignal?.addEventListener("abort", abortCall, { once: true });
 			let response: LLMResponse;
+			const streamingEnabled = this.config.streamingToolExecution !== false;
+			let streamTracker: TurnTracker | undefined;
+			const streamedCalls: ReturnType<typeof extractToolCalls> = [];
+			let earlyDispatchBlocked = false;
+			let nextContentIndex = 0;
 			try {
 				response = await this.config.llmClient.complete({
 					messages: context.messages,
 					systemPrompt: this.config.systemPrompt,
 					model: this.config.model,
 					tools: this.config.tools,
-					signal: callAbort.signal,
+					signal,
 					onChunk: (chunk: LLMChunk) => {
 						// Reset the idle timer on each chunk — the stream is alive.
 						this._resetStreamIdleWatchdog();
@@ -865,18 +881,121 @@ export class Reactor {
 							payload: { chunk: chunk as any },
 							caused_by: msgStart.event_id,
 						});
+
+						// Early streaming tool dispatch: when a provider signals a
+						// complete toolcall_end boundary with parsed object arguments,
+						// overlap execution with the remainder of the LLM stream.
+						if (!streamingEnabled || earlyDispatchBlocked || signal.aborted) return;
+						if (chunk.kind !== "toolcall_end" && chunk.kind !== "text_end" && chunk.kind !== "thinking_end") return;
+						// Providers may interleave blocks. Never dispatch past an unfinished
+						// earlier call (which might require approval).
+						if (chunk.contentIndex !== nextContentIndex) {
+							earlyDispatchBlocked = true;
+							return;
+						}
+						nextContentIndex++;
+						if (chunk.kind !== "toolcall_end") return;
+						const toolCallId = typeof chunk.tool_call_id === "string" ? chunk.tool_call_id.trim() : "";
+						const toolName = typeof chunk.tool_name === "string" ? chunk.tool_name.trim() : "";
+						const rawArgs = chunk.arguments;
+						if (!toolCallId || !toolName || !rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+							earlyDispatchBlocked = true;
+							return;
+						}
+						if (streamTracker?.expectedToolCallIds.has(toolCallId)) return;
+
+						const args = rawArgs as Record<string, unknown>;
+						let preparedArgs = structuredClone(args);
+						let resolved: ResolvedToolCall | undefined;
+						try {
+							const identity = this.config.toolRegistry.getIdentity?.(toolName);
+							preparedArgs = this.config.toolRegistry.get(toolName)?.prepareArguments?.(preparedArgs, toolCallId) ?? preparedArgs;
+							resolved = this._resolveToolCall(toolName, preparedArgs, toolCallId);
+							this._resolvedToolCalls.set(toolCallId, { resolved, identity });
+						} catch {
+							// Defer invalid arguments to AGENT_MESSAGE_END so ordering stays intact.
+							this._resolvedToolCalls.delete(toolCallId);
+							earlyDispatchBlocked = true;
+							return;
+						}
+						const classification = this.config.classifier.classify(toolName, preparedArgs, resolved);
+						// Never pop up an interactive approval dialog mid-stream (stream
+						// could still fail), and block subsequent calls in this stream so
+						// later calls never jump ahead of an approval-gated earlier call.
+						if (needsRuntimeApproval(classification.requires_approval, classification, this.turnState.allowedCategories)) {
+							this._resolvedToolCalls.delete(toolCallId);
+							earlyDispatchBlocked = true;
+							return;
+						}
+						if (!streamTracker) {
+							streamTracker = {
+								assistantMessageEventId: msgStart.event_id,
+								expectedCount: 0,
+								expectedToolCallIds: new Set(),
+								streamOpen: true,
+								received: [],
+								// A tool can outlive its provider request and still needs
+								// to observe a subsequent user interrupt.
+								abortSignal: parentSignal ? AbortSignal.any([parentSignal, signal]) : signal,
+							};
+							this.turnTrackers.set(msgStart.event_id, streamTracker);
+						}
+						streamTracker.expectedToolCallIds.add(toolCallId);
+						streamedCalls.push({ id: toolCallId, name: toolName, arguments: structuredClone(args) });
+						if (classification.risk !== "safe") {
+							streamTracker.hadMutatingEarlyDispatch = true;
+						}
+						this._emit({
+							actor_id: "coder_agent",
+							type: "INTENT_TOOL_CALL",
+							payload: {
+								tool_call_id: toolCallId,
+								tool_name: toolName,
+								arguments: preparedArgs,
+								assistant_message_event_id: msgStart.event_id,
+								requires_approval: classification.requires_approval,
+								classification,
+							},
+							caused_by: msgStart.event_id,
+						});
 					},
 				});
 			} finally {
 				parentSignal?.removeEventListener("abort", abortCall);
+				this._stopStreamIdleWatchdog();
+				this._llmCallAbort = undefined;
 			}
 
-			this._stopStreamIdleWatchdog();
-			this._llmCallAbort = undefined;
+			if (response.stopReason === "tool_use") {
+				const calls = extractToolCalls(response.content);
+				// END events are deduplicated by ID. A duplicate could never
+				// satisfy the expected count and would leave the turn stuck.
+				if (new Set(calls.map((call) => call.id)).size !== calls.length) {
+					throw new Error("Duplicate tool call IDs in the final response. Check completed actions before continuing.");
+				}
+				if (streamedCalls.some((call, index) => !isDeepStrictEqual(call, calls[index]))) {
+					throw new Error("Streamed tool calls differ from the final response. Check completed actions before continuing.");
+				}
+			}
+			if (streamTracker && (signal.aborted || response.stopReason !== "tool_use")) {
+				// A provider may return an error/abort instead of throwing. Leave
+				// streamOpen set while terminal results drain to prevent aggregation.
+				callAbort.abort();
+				await this._intentQueue.drain();
+			}
 			this._handleLlmResponse(response, event.event_id, msgStart.event_id);
 		} catch (err) {
 			this._stopStreamIdleWatchdog();
 			this._llmCallAbort = undefined;
+			// Discard any provisional streaming tracker so in-flight early tool
+			// completions cannot emit TOOL_RESULTS_AGGREGATED for a failed call.
+			const abortedStreamTracker = this.turnTrackers.get(msgStart.event_id);
+			const hadMutatingEarlyDispatch = Boolean(abortedStreamTracker?.hadMutatingEarlyDispatch);
+			if (abortedStreamTracker) {
+				this.turnTrackers.delete(msgStart.event_id);
+				callAbort.abort();
+				await this._intentQueue.drain();
+			}
 			let msg = err instanceof Error ? err.message : String(err);
 			// Watchdog abort: turn the opaque AbortError into a meaningful,
 			// retryable failure — "aborted" matches no retryable pattern and
@@ -885,7 +1004,9 @@ export class Reactor {
 				this._streamIdleTimedOut = false;
 				msg = `LLM stream idle for ${this._streamIdleTimeoutMs}ms — connection stalled, timed out`;
 			}
-			const isRetryable = this.retryPolicy.isRetryable({ message: msg });
+			// Never auto-retry if a mutating tool already started executing mid-stream;
+			// blind retry could double-apply desktop clicks or file mutations.
+			const isRetryable = hadMutatingEarlyDispatch ? false : this.retryPolicy.isRetryable({ message: msg });
 
 			this._emit({
 				actor_id: "runtime",
@@ -943,22 +1064,27 @@ export class Reactor {
 		const observedContextTokens = response.usage.input + response.usage.cache_read + response.usage.cache_write;
 		if (observedContextTokens > 0) this.config.onObservedContextTokens?.(observedContextTokens);
 
-		// Emit message end (the chunking is optional; for now we skip to end for simplicity)
-		const toolCalls = extractToolCalls(response.content);
-
-		// Append the AGENT_MESSAGE_END event.
-		const msgEnd = this._emit({
-			actor_id: "coder_agent",
-			type: "AGENT_MESSAGE_END",
-			payload: {
-				content: response.content,
-				model: { provider: response.provider, model_id: response.model },
-				usage: response.usage,
-				stop_reason: response.stopReason,
-				error_message: response.errorMessage,
-			},
-			caused_by: causedBy,
-		});
+		// Append the AGENT_MESSAGE_END event. Pass the provisional streaming
+		// tracker key synchronously so _onAgentMessageEnd can reconcile early-
+		// dispatched calls without duplicating execution.
+		this._pendingStreamTrackerKey = msgStartEventId;
+		let msgEnd: EventBase;
+		try {
+			msgEnd = this._emit({
+				actor_id: "coder_agent",
+				type: "AGENT_MESSAGE_END",
+				payload: {
+					content: response.content,
+					model: { provider: response.provider, model_id: response.model },
+					usage: response.usage,
+					stop_reason: response.stopReason,
+					error_message: response.errorMessage,
+				},
+				caused_by: causedBy,
+			});
+		} finally {
+			this._pendingStreamTrackerKey = undefined;
+		}
 
 		// Emit thinking end (turn_end is now emitted in _onAgentMessageEnd)
 		this._emit({
@@ -974,6 +1100,10 @@ export class Reactor {
 	// ─── AGENT_MESSAGE_END ──────────────────────────────────────────────────
 
 	private async _onAgentMessageEnd(event: EventBase): Promise<void> {
+		const streamTrackerKey = this._pendingStreamTrackerKey;
+		this._pendingStreamTrackerKey = undefined;
+		const streamTracker = streamTrackerKey ? this.turnTrackers.get(streamTrackerKey) : undefined;
+
 		const payload = event.payload as {
 			content: unknown[];
 			stop_reason: string;
@@ -983,6 +1113,10 @@ export class Reactor {
 		const toolCalls = extractToolCalls(payload.content as Parameters<typeof extractToolCalls>[0]);
 
 		if (this._shouldInterrupt()) {
+			if (streamTracker) {
+				streamTracker.streamOpen = false;
+				this.turnTrackers.delete(streamTracker.assistantMessageEventId);
+			}
 			// Emit turn end before completion when interrupted
 			this._emit({
 				actor_id: "coder_agent",
@@ -1000,6 +1134,10 @@ export class Reactor {
 		}
 
 		if (toolCalls.length === 0 || payload.stop_reason !== "tool_use") {
+			if (streamTracker) {
+				streamTracker.streamOpen = false;
+				this.turnTrackers.delete(streamTracker.assistantMessageEventId);
+			}
 			// Empty-answer guard: the message produced no text and no tool calls
 			// (the whole reply stayed inside thinking, or content came back
 			// empty). Re-request the turn with a nudge instead of completing —
@@ -1007,7 +1145,8 @@ export class Reactor {
 			// completion path so _scheduleRetryForCompletedError can apply the
 			// retry policy/backoff to real failures.
 			if (
-				payload.stop_reason !== "error" &&
+				payload.stop_reason !== "error" && payload.stop_reason !== "aborted" &&
+				!streamTracker?.hadMutatingEarlyDispatch &&
 				!contentHasText(payload.content) &&
 				this._emptyAnswerRetries < MAX_EMPTY_ANSWER_RETRIES
 			) {
@@ -1036,21 +1175,41 @@ export class Reactor {
 			this._emit({
 				actor_id: "coder_agent",
 				type: "AGENT_TURN_COMPLETED",
-				payload: { reason: payload.stop_reason as "stop" | "length" | "error", error_message: payload.error_message },
+				payload: {
+					reason: payload.stop_reason,
+					error_message: payload.error_message,
+					...(streamTracker?.hadMutatingEarlyDispatch ? { retryable: false } : {}),
+				},
 				caused_by: event.event_id,
 			});
 			return;
 		}
 
-		// Track this turn's tool executions
-		const tracker: TurnTracker = {
-			assistantMessageEventId: event.event_id,
-			expectedCount: toolCalls.length,
-			expectedToolCallIds: new Set(toolCalls.map((toolCall) => toolCall.id)),
-			received: [],
-			abortSignal: this.abortController?.signal,
-		};
-		this.turnTrackers.set(event.event_id, tracker);
+		// Track this turn's tool executions, reconciling any provisional
+		// streaming tracker that already dispatched completed toolcall_end chunks.
+		const alreadyDispatched = streamTracker?.expectedToolCallIds;
+		let tracker: TurnTracker;
+		let trackerKey: string;
+		if (streamTracker) {
+			tracker = streamTracker;
+			trackerKey = streamTracker.assistantMessageEventId;
+			tracker.finalAssistantMessageEventId = event.event_id;
+			tracker.expectedCount = toolCalls.length;
+			tracker.expectedToolCallIds = new Set(toolCalls.map((toolCall) => toolCall.id));
+			tracker.received = tracker.received.filter((item) => tracker.expectedToolCallIds.has(item.tool_call_id));
+			tracker.streamOpen = false;
+		} else {
+			trackerKey = event.event_id;
+			tracker = {
+				assistantMessageEventId: event.event_id,
+				finalAssistantMessageEventId: event.event_id,
+				expectedCount: toolCalls.length,
+				expectedToolCallIds: new Set(toolCalls.map((toolCall) => toolCall.id)),
+				received: [],
+				abortSignal: this.abortController?.signal,
+			};
+			this.turnTrackers.set(trackerKey, tracker);
+		}
 
 		// Record the sorted signature (tool name + argument hash) for loop detection.
 		// Including arguments prevents false positives when the model calls the same
@@ -1060,8 +1219,9 @@ export class Reactor {
 			.sort();
 		this._toolRoundSignatures.push(signature);
 
-		// Emit one INTENT_TOOL_CALL per tool call
+		// Emit one INTENT_TOOL_CALL per tool call not already dispatched during streaming.
 		for (const toolCall of toolCalls) {
+			if (alreadyDispatched?.has(toolCall.id)) continue;
 			let args = toolCall.arguments;
 			let resolved: ResolvedToolCall | undefined;
 			try {
@@ -1082,13 +1242,17 @@ export class Reactor {
 					tool_call_id: toolCall.id,
 					tool_name: toolCall.name,
 					arguments: args,
-					assistant_message_event_id: event.event_id,
+					assistant_message_event_id: trackerKey,
 					requires_approval: classification.requires_approval,
 					classification,
 				},
 				caused_by: event.event_id,
 			});
 		}
+
+		// If every tool call was dispatched during streaming and already completed
+		// before AGENT_MESSAGE_END arrived, aggregate immediately.
+		this._aggregateIfComplete(tracker, event.event_id);
 	}
 
 	/** Resolve once per tool call; a failing resolver degrades to the classifier's own rules. */
@@ -1129,18 +1293,46 @@ export class Reactor {
 	}
 
 	private async _onIntentToolCall(event: EventBase): Promise<void> {
-		if (this._shouldInterrupt()) return;
+		const payload = event.payload as IntentToolCallEvent["payload"];
+		const tracker = this.turnTrackers.get(payload.assistant_message_event_id);
+		// Capture the original signal before queueing. Steer installs a fresh
+		// controller for the follow-up, which must never revive old commands.
+		const signal = tracker?.abortSignal ?? this.abortController?.signal;
+		const prepared = this._resolvedToolCalls.get(payload.tool_call_id);
+		const mode = prepared?.resolved?.executionMode ?? this.config.toolRegistry.get(payload.tool_name)?.getMetadata().executionMode;
+		const command = mode === "sequential" && prepared?.resolved?.intent?.stopOnError
+			? prepared.resolved.command?.name : undefined;
+		await this._intentQueue.run(mode === "sequential", async () => {
+			if (command && tracker?.stoppedCommands?.has(command)) {
+				const message = `Skipped ${command} because an earlier call failed. Check the result before continuing.`;
+				this._emitToolExecutionRejected(payload.tool_call_id, payload.tool_name, {
+					content: [{ type: "text", text: message }], is_error: true, error_message: message,
+				}, event.event_id);
+				return;
+			}
+			await this._runIntentToolCall(event, payload, signal);
+			// END subscribers record the result synchronously. Stop later queued
+			// calls, including deferred selectors that do not carry an old ref.
+			if (command && tracker?.received.some((r) => r.tool_call_id === payload.tool_call_id && r.is_error)) {
+				(tracker.stoppedCommands ??= new Set()).add(command);
+			}
+		});
+	}
 
-		const payload = event.payload as {
-			tool_call_id: string;
-			tool_name: string;
-			arguments: Record<string, unknown>;
-			requires_approval: boolean;
-			classification?: IntentClassification;
+	private async _runIntentToolCall(
+		event: EventBase,
+		payload: IntentToolCallEvent["payload"],
+		callSignal: AbortSignal | undefined,
+	): Promise<void> {
+		const cancel = () => {
+			const message = "Tool execution cancelled before it started.";
+			this._emitToolExecutionRejected(payload.tool_call_id, payload.tool_name, {
+				content: [{ type: "text", text: message }], is_error: true, error_message: message,
+			}, event.event_id);
 		};
-
 		const preparationError = this._toolPreparationErrors.get(payload.tool_call_id);
 		this._toolPreparationErrors.delete(payload.tool_call_id);
+		if (callSignal?.aborted) return cancel();
 		if (preparationError) {
 			this._emitToolExecutionRejected(payload.tool_call_id, payload.tool_name, {
 				content: [{ type: "text", text: preparationError }], is_error: true, error_message: preparationError,
@@ -1183,6 +1375,7 @@ export class Reactor {
 				);
 			});
 
+			if (callSignal?.aborted) return cancel();
 			if (!approved) {
 				this._emitToolExecutionRejected(payload.tool_call_id, payload.tool_name, {
 					content: [{ type: "text", text: "Tool execution rejected by user." }],
@@ -1198,7 +1391,6 @@ export class Reactor {
 		const prepared = this._resolvedToolCalls.get(payload.tool_call_id);
 		const resolved = prepared?.resolved;
 		this._resolvedToolCalls.delete(payload.tool_call_id);
-		const callSignal = this.abortController?.signal;
 		if (this.config.beforeToolCall) {
 			const command = structuredClone(resolved?.command);
 			let decision: { block?: boolean; reason?: string } | undefined | void;
@@ -1227,17 +1419,17 @@ export class Reactor {
 		}
 
 		// The hook may have awaited while the user cancelled the turn.
-		if (callSignal?.aborted || this._shouldInterrupt()) return;
+		if (callSignal?.aborted) return cancel();
 		// Execute the tool
-		await this._executeTool(event.event_id, payload.tool_call_id, payload.tool_name, args, prepared);
+		await this._executeTool(event.event_id, payload.tool_call_id, payload.tool_name, args, callSignal, prepared);
 	}
 
 	private async _executeTool(
 		causedBy: string, tool_call_id: string, tool_name: string, args: Record<string, unknown>,
+		signal: AbortSignal | undefined,
 		prepared?: PreparedToolCall,
 	): Promise<void> {
 		const startTime = Date.now();
-		const signal = this.abortController?.signal;
 
 		this._emit({
 			actor_id: "runtime",
@@ -1339,6 +1531,7 @@ export class Reactor {
 		// The call dies here: drop its pre-approval resolution (the gate path
 		// deletes its own entry before running hooks).
 		this._resolvedToolCalls.delete(tool_call_id);
+		this.config.toolRegistry.get(tool_name)?.discardPreparedCall?.(tool_call_id);
 		this._emit({
 			actor_id: "runtime",
 			type: "TOOL_EXECUTION_START",
@@ -1403,20 +1596,23 @@ export class Reactor {
 			is_error: payload.is_error,
 		});
 
-		// If all tools have completed, emit TOOL_RESULTS_AGGREGATED
-		if (tracker.received.length === tracker.expectedCount) {
-			this.turnTrackers.delete(assistantMessageEventId);
-			this._emit({
-				actor_id: "coder_agent",
-				type: "TOOL_RESULTS_AGGREGATED",
-				payload: {
-					assistant_message_event_id: assistantMessageEventId,
-					tool_call_count: tracker.expectedCount,
-					any_error: tracker.received.some((r) => r.is_error),
-				},
-				caused_by: event.event_id,
-			});
-		}
+		this._aggregateIfComplete(tracker, event.event_id);
+	}
+
+	/** Either the final message or the last tool can arrive first. Aggregate exactly once. */
+	private _aggregateIfComplete(tracker: TurnTracker, causedBy: string): void {
+		if (tracker.streamOpen || tracker.received.length !== tracker.expectedCount) return;
+		if (!this.turnTrackers.delete(tracker.assistantMessageEventId)) return;
+		this._emit({
+			actor_id: "coder_agent",
+			type: "TOOL_RESULTS_AGGREGATED",
+			payload: {
+				assistant_message_event_id: tracker.finalAssistantMessageEventId ?? tracker.assistantMessageEventId,
+				tool_call_count: tracker.expectedCount,
+				any_error: tracker.received.some((r) => r.is_error),
+			},
+			caused_by: causedBy,
+		});
 	}
 
 	// ─── TOOL_RESULTS_AGGREGATED ────────────────────────────────────────────
@@ -1721,8 +1917,8 @@ export class Reactor {
 	private _scheduleRetryForCompletedError(event: EventBase): boolean {
 		if (this.config.retryAssistantErrorCompletions === false) return false;
 
-		const payload = event.payload as { reason?: string; error_message?: string };
-		if (payload.reason !== "error") return false;
+		const payload = event.payload as { reason?: string; error_message?: string; retryable?: boolean };
+		if (payload.reason !== "error" || payload.retryable === false) return false;
 		if (this._errorAlreadyHandledByLlmFailure(event)) return false;
 
 		const errorMessage = payload.error_message ?? "Agent turn completed with error";

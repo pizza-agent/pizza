@@ -91,6 +91,8 @@ export interface EventSourcedRuntimeConfig {
 		prompt: string;
 		images?: unknown[];
 	}) => Promise<{ systemPrompt?: string } | undefined>;
+	/** Forwarded to ReactorConfig.streamingToolExecution (default: true). */
+	streamingToolExecution?: boolean;
 }
 
 export interface RuntimeCompactOptions {
@@ -355,6 +357,7 @@ export class EventSourcedRuntime {
 				},
 				refreshSystemPrompt: this.config.refreshSystemPrompt,
 				beforeAgentStart: this.config.beforeAgentStart,
+				streamingToolExecution: this.config.streamingToolExecution,
 			});
 
 			activeTurn = {

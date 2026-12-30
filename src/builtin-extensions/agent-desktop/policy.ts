@@ -164,6 +164,7 @@ const DESTRUCTIVE_NAME =
 	/\b(send|pay|paid|purchase|buy|checkout|delete|remove|erase|logout|log out|sign out|signout|transfer|subscribe|unsubscribe|deactivate)\b|place order|confirm payment|change password|delete account|close account|account settings/i;
 
 const REF_RE = /@[A-Za-z0-9]+:e\d+/g;
+const SINGLE_REF_RE = /^@[A-Za-z0-9]+:e\d+$/;
 
 export interface DesktopDisplayOptions {
 	/** Output raw structured JSON instead of compact indented tree text. */
@@ -182,6 +183,14 @@ export interface DesktopDisplayOptions {
 	quality?: number;
 	/** Screenshot image format (`png` or `jpeg`). */
 	format?: "png" | "jpeg";
+	/** Allow re-grounding an already-acted ref from a recent snapshot when identity still matches. */
+	reground?: boolean;
+	/** Deferred target selector (`role:name` or `name`) resolved locally against a live snapshot/wait. */
+	target?: string;
+	/** Timeout in milliseconds when waiting for a deferred `--target` to appear. */
+	targetTimeoutMs?: number;
+	/** Optional maximum observation cache age in ms when talking to the desktop worker. */
+	freshMs?: number;
 }
 
 export interface DesktopParams {
@@ -208,6 +217,10 @@ export function isObservation(subcommand: string): boolean {
 
 export function isMutating(subcommand: string): boolean {
 	return MUTATING.has(subcommand);
+}
+
+export function isElementCommand(subcommand: string): boolean {
+	return ELEMENT_COMMANDS.has(subcommand);
 }
 
 export function needsDesktopSession(subcommand: string): boolean {
@@ -492,6 +505,38 @@ export function extractDisplayOptions(args: readonly string[]): { args: string[]
 			options.observe = true;
 			continue;
 		}
+		if (token === "--reground") {
+			options.reground = true;
+			continue;
+		}
+		if (token === "--target") {
+			options.target = args[++i] ?? "";
+			continue;
+		}
+		if (token.startsWith("--target=")) {
+			options.target = token.slice("--target=".length);
+			continue;
+		}
+		if (token === "--target-timeout-ms") {
+			const val = Number(args[++i]);
+			if (Number.isFinite(val) && val > 0) options.targetTimeoutMs = Math.round(val);
+			continue;
+		}
+		if (token.startsWith("--target-timeout-ms=")) {
+			const val = Number(token.slice("--target-timeout-ms=".length));
+			if (Number.isFinite(val) && val > 0) options.targetTimeoutMs = Math.round(val);
+			continue;
+		}
+		if (token === "--fresh-ms") {
+			const val = Number(args[++i]);
+			if (Number.isFinite(val) && val >= 0) options.freshMs = Math.round(val);
+			continue;
+		}
+		if (token.startsWith("--fresh-ms=")) {
+			const val = Number(token.slice("--fresh-ms=".length));
+			if (Number.isFinite(val) && val >= 0) options.freshMs = Math.round(val);
+			continue;
+		}
 		if (token === "--all") {
 			options.all = true;
 			continue;
@@ -545,17 +590,65 @@ export function extractDisplayOptions(args: readonly string[]): { args: string[]
 	return { args: out, options };
 }
 
+function stripAppFlag(args: readonly string[]): string[] {
+	const out: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const token = args[i]!;
+		if (token === "--app") {
+			i++;
+			continue;
+		}
+		if (token.startsWith("--app=")) continue;
+		out.push(token);
+	}
+	return out;
+}
+
+export interface TargetSpec {
+	role?: string;
+	name: string;
+	raw: string;
+}
+
+/**
+ * Parse a `--target` selector such as `"menuitem:Export"`, `"button:Search"`,
+ * or `"Export"` into a structured target specification.
+ */
+export function parseTargetSpec(raw: string): TargetSpec | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	const colonIdx = trimmed.indexOf(":");
+	if (colonIdx > 0) {
+		const rolePart = trimmed.slice(0, colonIdx).trim();
+		const namePart = trimmed.slice(colonIdx + 1).trim();
+		if (rolePart && !/\s/.test(rolePart) && namePart) {
+			return { role: rolePart.toLowerCase(), name: namePart, raw: trimmed };
+		}
+	}
+	return { name: trimmed, raw: trimmed };
+}
+
 export function parseDesktopInvocation(args: string[], heredoc?: string): DesktopParams {
 	const first = args[0]?.toLowerCase();
 	const subcommand = first && first !== "--help" && first !== "-h" ? first : "help";
 	const rawRest = args.slice(subcommand === "help" ? 0 : 1);
 	const { args: withoutDisplay, options } = extractDisplayOptions(rawRest);
-	const consumed = consumeSecretArgs(subcommand, withoutDisplay, heredoc);
+	let effectiveArgs = withoutDisplay;
+	// Models occasionally pass a qualified snapshot ref to `--target @s1:e1`
+	// (sometimes alongside `--app`). Unwrap it transparently to a positional ref
+	// so it takes the fast ref / local re-grounding path instead of timing out.
+	if (options.target && SINGLE_REF_RE.test(options.target.trim())) {
+		const unwrappedRef = options.target.trim();
+		delete options.target;
+		effectiveArgs = [unwrappedRef, ...(subcommand !== "wait" && ELEMENT_COMMANDS.has(subcommand) ? stripAppFlag(withoutDisplay) : withoutDisplay)];
+	}
+	const consumed = consumeSecretArgs(subcommand, effectiveArgs, heredoc);
+	const target = options.target && parseTargetSpec(options.target);
 	return {
 		subcommand,
 		args: normalizeDesktopKeyArgs(subcommand, consumed.args),
 		secretRef: consumed.secretRef,
-		targetNames: [],
+		targetNames: target ? [target.name] : [],
 		options,
 	};
 }

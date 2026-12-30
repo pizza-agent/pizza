@@ -21,6 +21,7 @@ import type { GatewayTell } from "@/lib/transport";
 import {
 	buildConversationBlocks,
 	describeToolCall,
+	findFinalAssistantItemIds,
 	summarizeActivityGroup,
 	type ActivityEntry,
 	type ActivityGroupSummary,
@@ -1813,7 +1814,17 @@ const SystemNotice = memo(function SystemNotice({ item }: { item: TimelineItem }
 	);
 });
 
-const AssistantMessage = memo(function AssistantMessage({ item, highlight, highlightActive }: { item: TimelineItem; highlight?: string; highlightActive?: boolean }) {
+const AssistantMessage = memo(function AssistantMessage({
+	item,
+	showActions = false,
+	highlight,
+	highlightActive,
+}: {
+	item: TimelineItem;
+	showActions?: boolean;
+	highlight?: string;
+	highlightActive?: boolean;
+}) {
 	const { t } = useTranslation();
 	const [hover, setHover] = useState(false);
 	return (
@@ -1865,7 +1876,9 @@ const AssistantMessage = memo(function AssistantMessage({ item, highlight, highl
 				{item.streaming && item.text && (
 					<span className="ml-0.5 animate-pulse text-accent">▋</span>
 				)}
-				{!item.streaming && item.text && <AssistantActions text={item.text} visible={hover} timestamp={item.timestamp} />}
+				{showActions && !item.streaming && item.text && (
+					<AssistantActions text={item.text} visible={hover} timestamp={item.timestamp} />
+				)}
 			</div>
 		</div>
 	);
@@ -2156,6 +2169,11 @@ export function Conversation({
 		[visibleItems, interactions, onInteractionResponse],
 	);
 
+	const finalAssistantIds = useMemo(
+		() => findFinalAssistantItemIds(blocks, isStreaming),
+		[blocks, isStreaming],
+	);
+
 	const { byMessageId: tellsByMessageId, cancel: cancelTell } = useGatewayTells();
 
 	// Bidirectional links between outbound `_tell send` delegation cards and
@@ -2286,7 +2304,14 @@ export function Conversation({
 							/>
 						);
 					} else {
-						content = <AssistantMessage item={item} highlight={searchQuery} highlightActive={isActive} />;
+						content = (
+							<AssistantMessage
+								item={item}
+								showActions={finalAssistantIds.has(item.id)}
+								highlight={searchQuery}
+								highlightActive={isActive}
+							/>
+						);
 					}
 
 					return (

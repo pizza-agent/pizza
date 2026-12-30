@@ -21,23 +21,42 @@ import {
 	DESKTOP_COMMAND_NAME,
 	argsWithSurface,
 	extractRefs,
+	isDestructiveAction,
+	isElementCommand,
 	isMutating,
 	isRejectedCommand,
 	needsDesktopSession,
 	parseDesktopInvocation,
+	parseTargetSpec,
 	platformCaveat,
 	redactEnvelope,
 	SECRET_NAME_KEY,
 	secretText,
+	snapshotIdOfRef,
 	type DesktopDisplayOptions,
 	type DesktopParams,
 } from "./policy.js";
+import {
+	buildSnapshotRecord,
+	extractSurfaceTokens,
+	isRefAlreadyActedFor,
+	MAX_REGROUND_CHAIN,
+	regroundRef,
+	replaceRefInArgs,
+	resolveTargetInSnapshot,
+	type DesktopSnapshotRecord,
+} from "./reground.js";
 import { parseEnvelope, runAgentDesktop, type DesktopEnvelope } from "./runner.js";
 import {
 	artifactDir,
+	clearSnapshotLineage,
+	findSnapshotRecord,
 	indexElements,
+	latestSnapshotRecord,
 	loadDesktopSession,
 	lookupRefNames,
+	markRefActed,
+	recordSnapshotLineage,
 	saveDesktopSession,
 	threadBinding,
 	updateDesktopSession,
@@ -81,25 +100,37 @@ export function isAgentDesktopEnabled(cwd: string): boolean {
 	return !SettingsManager.create(cwd, getAgentDir()).getDisabledBuiltinExtensions().has(AGENT_DESKTOP_EXTENSION_ID);
 }
 
+// One command per cli call, potentially several calls per assistant response.
+// Keep --help and the model's default instructions consistent on that boundary.
+const desktopGuidelines = [
+	'For a named desktop app or window, start with `_desktop snapshot --app "App Name" --compact`. Skip global discovery and browser setup. Prefer _browser for web pages.',
+	"Add -i for interactive controls only. Omit -i to read dialog text, labels or status messages. Inspect the scoped snapshot before resorting to screenshots.",
+	`After a _desktop snapshot, send all predictable low-risk actions on distinct controls (2–${MAX_REGROUND_CHAIN}) as separate parallel \`cli\` calls in one assistant response. Pizza executes them in order, rechecks refs and stops on error. Use one command per call. Never use \`_desktop batch\`, _code or shell chains.`,
+	'For example, issue all requested filter clicks, `_desktop set-value @s1:e7 "query"` and `_desktop click @s1:e9` for local search together. Use the actual refs from that one snapshot. No probe click or observation between calls.',
+	'When the user names a low-risk menu item, the opener ref alone is enough, even if it is a plain button and the item is not visible yet. Always send both `cli` calls in the same response, in order. For View → Grid, issue `_desktop click @s1:e2 --no-observe` then `_desktop click --app "App Name" --surface menu --target "menuitem:Grid"`. Substitute the actual ref, app and exact requested label. The second call waits for a unique enabled item. No intervening observation.',
+	"If the menu is already open, skip the opener. For inspection, an unknown choice or a decision requiring approval, inspect the menu first with --surface menu. Never reopen a menu just because the tree is unchanged.",
+	"Pause whenever a decision needs new information or approval. Send, pay, delete, quit and account changes require approval. Honor `retry=unsafe` even on suspected_noop. Verify by reading state without repeating the action.",
+];
+
 function helpText(): string {
 	const caveat = platformCaveat();
 	return [
 		"_desktop — observe and act on native desktop apps via agent-desktop",
 		"",
-		"Prefer `_browser` (agent-browser) for web pages. `_desktop` may also",
-		"drive a browser window when needed. macOS (Accessibility / AX)",
-		"is the supported path. Windows (UI Automation) and Linux (AT-SPI) run",
+		"macOS (Accessibility / AX) is the supported path.",
+		"Windows (UI Automation) and Linux (AT-SPI) run",
 		"the same commands with the platform limits below.",
 		caveat ? `\n${caveat}\n` : "",
 		"The CLI ships with Pizza and is on by default. Grant Accessibility before",
 		"the first action (`/desktop permissions`).",
 		"",
-		"Loop: snapshot -> act on @<snapshot>:eN (auto-observes updated tree diff).",
-		"Refs belong to the current workspace and thread. After an action, use the",
-		"returned updated snapshot refs (or pass --no-observe and call _desktop snapshot).",
+		...desktopGuidelines,
+		"",
+		"Refs belong to the current workspace and thread. Actions normally return a tree diff.",
+		"For other async controls, use --target role:Name with optional --target-timeout-ms 3000.",
 		"If the user takes over the computer, run `_desktop invalidate` or `_desktop snapshot`.",
 		"",
-		"Check verification before repeating an action. unverified (suspected_noop) means the UI did not change.",
+		"An unchanged tree (suspected_noop) can mean a delayed update. Verify the effect before retrying.",
 		"",
 		"Observation:",
 		"  _desktop snapshot --app Notes -i --compact [--skeleton] [--query Save] [--json]",
@@ -112,16 +143,15 @@ function helpText(): string {
 		"  _desktop wait --element @s1:e1 --predicate value --value Saved",
 		"",
 		"Actions (add --no-observe to skip automatic post-action tree diff):",
-		"  _desktop click @s1:e1 [--headed]",
+		"  _desktop click @s1:e1 [--headed] [--reground]",
+		"  _desktop click --app Notes --surface menu --target \"menuitem:Export\" [--target-timeout-ms 3000]",
 		"  _desktop type @s1:e2 \"hello\"",
 		"  _desktop set-value @s1:e2 \"hello\"",
 		"  _desktop press cmdorctrl+a   (cmdorctrl expands to cmd on macOS, ctrl elsewhere)",
 		"  _desktop launch Notes",
 		"  _desktop focus-window --app Notes",
 		"",
-		"Send, pay, delete, quit, notification actions, and account changes",
-		"wait for Pizza's approval dialog. Held keys (key-down/key-up) and",
-		"`batch` are refused so each action stays inside that dialog.",
+		"Notification actions also require approval. Held keys (key-down/key-up) are refused.",
 		"",
 		"  _desktop invalidate     Drop this thread's snapshot",
 		"  _desktop status         CLI, permission, and session status",
@@ -168,10 +198,20 @@ function result(
 	if (image) {
 		content.push({ type: "image" as const, data: image.data, mimeType: image.mimeType });
 	}
-	return { content, details };
+	return { content, details, ...(details.outcome !== "ok" ? { isError: true } : {}) };
 }
 
-function blocked(ctx: ExtensionContext, command: string, code: string, message: string, outcome: DesktopAudit["outcome"] = "blocked") {
+async function stopSnapshotChain(ctx: ExtensionContext): Promise<void> {
+	await updateDesktopSession(ctx.cwd, (record) => {
+		const binding = record.threads[threadIdFrom(ctx)];
+		// Keep names for approval classification and allow a direct retry on
+		// the latest live ref. Older plans must not resume automatically.
+		for (const snapshot of binding?.recentSnapshots ?? []) snapshot.stopped = true;
+	});
+}
+
+async function blocked(ctx: ExtensionContext, command: string, code: string, message: string, outcome: DesktopAudit["outcome"] = "blocked") {
+	if (isMutating(command)) await stopSnapshotChain(ctx);
 	const details: DesktopAudit = { action: command, outcome, reason: code };
 	audit(ctx, details);
 	return result(desktopError(command, code, message), details);
@@ -221,6 +261,21 @@ interface AutoObserveResult {
 	refCount: number;
 	diff: DesktopTreeDiffResult;
 	artifact?: string;
+	surfaces?: string[];
+}
+
+interface RegroundTrace {
+	fromRef: string;
+	toRef: string;
+	tier: "identifier" | "path" | "unique_window";
+	originalSnapshotId: string;
+}
+
+interface TargetResolveTrace {
+	selector: string;
+	resolvedRef: string;
+	attempts: number;
+	waitMs: number;
 }
 
 const AUTO_OBSERVE_ACTIONS = new Set([
@@ -273,6 +328,8 @@ function present(
 	options?: DesktopDisplayOptions,
 	autoObserve?: AutoObserveResult,
 	verification?: ActionVerification,
+	regroundTrace?: RegroundTrace,
+	targetTrace?: TargetResolveTrace,
 ): string {
 	const redacted = redactEnvelope(envelope, secret) as DesktopEnvelope;
 	if (command === "snapshot" || command === "find") {
@@ -338,6 +395,17 @@ function present(
 		if (disposition?.delivery) body.delivery = disposition.delivery;
 		if (disposition?.retry) body.retry = disposition.retry;
 		if (verification) body.verification = verification;
+		if (regroundTrace) {
+			body.regrounded_from = regroundTrace.fromRef;
+			body.regrounded_to = regroundTrace.toRef;
+			body.reground_tier = regroundTrace.tier;
+		}
+		if (targetTrace) {
+			body.target_selector = targetTrace.selector;
+			body.resolved_ref = targetTrace.resolvedRef;
+			body.wait_attempts = targetTrace.attempts;
+			body.wait_ms = targetTrace.waitMs;
+		}
 		if (typeof data.path === "string") body.artifact = data.path;
 		// Surface the vendor data the model asked for (value, result, apps,
 		// text, permissions, ...). Bulk trees are compacted like a snapshot
@@ -381,9 +449,15 @@ function present(
 		body.error = failure;
 	}
 	if (autoObserve) {
+		if (disposition?.retry === "unsafe" && verification?.startsWith("unverified")) {
+			body.note = "Do not repeat this action. Its effect may be delayed or invisible in the tree. Verify with a read-only observation if needed.";
+		}
 		body.snapshot_id = autoObserve.snapshotId;
 		body.ref_count = autoObserve.refCount;
 		body.tree_diff_kind = autoObserve.diff.kind;
+		if (autoObserve.surfaces && autoObserve.surfaces.length > 0) {
+			body.surfaces = autoObserve.surfaces;
+		}
 		if (options?.json) {
 			body.tree = autoObserve.diff.text;
 			return JSON.stringify(body, null, 2);
@@ -391,7 +465,7 @@ function present(
 		return `${JSON.stringify(body)}\n${autoObserve.diff.text}`;
 	}
 	if (isMutating(command) && redacted.ok === true) {
-		body.note = "Snapshot is now stale. Run _desktop snapshot before the next action.";
+		body.note = "Pre-action snapshot is stale. Use a later observation or take a fresh snapshot before making a new decision.";
 	}
 	return JSON.stringify(body, null, 2);
 }
@@ -411,7 +485,8 @@ function applyObservation(
 	surface: string | undefined,
 	snapshotArgs?: string[],
 	formatted?: FormattedDesktopTree,
-): string | undefined {
+	extraSurfaces?: readonly string[],
+): DesktopSnapshotRecord | undefined {
 	const data = envelope.data;
 	if (!data?.snapshot_id || typeof data.snapshot_id !== "string") return undefined;
 	const rawTree = data.tree ?? data.matches ?? data.match;
@@ -427,7 +502,112 @@ function applyObservation(
 		linesByLocalRef: treeState.linesByLocalRef,
 	};
 	binding.elements = indexElements(elements);
-	return data.snapshot_id;
+	const snapshotRecord = buildSnapshotRecord(data, surface, binding.app, extraSurfaces);
+	if (snapshotRecord) recordSnapshotLineage(binding, snapshotRecord);
+	return snapshotRecord;
+}
+
+const EPHEMERAL_OVERLAY_SURFACES = new Set(["menu", "sheet", "popover", "alert", "dialog", "modal"]);
+const OBSERVE_ONLY_VALUE_FLAGS = new Set(["app", "surface", "window-id", "max-depth", "wait-timeout"]);
+const OBSERVE_ONLY_BOOL_FLAGS = new Set(["interactive-only", "compact"]);
+
+function stripSurfaceFlag(args: readonly string[]): string[] {
+	const out: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const token = args[i]!;
+		if (token === "--surface") {
+			i++;
+			continue;
+		}
+		if (token.startsWith("--surface=")) continue;
+		out.push(token);
+	}
+	return out;
+}
+
+/**
+ * Split `--target` invocation args into snapshot observation flags (used to
+ * poll for the target element) and action flags (forwarded to `click`/`type`/...).
+ */
+function splitDeferredTargetArgs(
+	args: readonly string[],
+	binding: DesktopThreadBinding | undefined,
+): { observeArgs: string[]; actionArgs: string[]; observeSurface?: string; waitTimeoutMs?: number } {
+	const observeArgs: string[] = [];
+	const actionArgs: string[] = [];
+	let observeSurface: string | undefined;
+	let waitTimeoutMs: number | undefined;
+	let hasAppFlag = false;
+
+	for (let i = 0; i < args.length; i++) {
+		const token = args[i]!;
+		if (token === "-i") {
+			observeArgs.push(token);
+			continue;
+		}
+		if (token.startsWith("--")) {
+			const eq = token.indexOf("=");
+			const name = token.slice(2, eq === -1 ? undefined : eq);
+			if (OBSERVE_ONLY_BOOL_FLAGS.has(name)) {
+				observeArgs.push(token);
+				continue;
+			}
+			if (OBSERVE_ONLY_VALUE_FLAGS.has(name)) {
+				const value = eq === -1 ? args[++i] : token.slice(eq + 1);
+				if (name === "wait-timeout") {
+					const parsed = Number(value);
+					if (Number.isFinite(parsed) && parsed > 0) waitTimeoutMs = Math.round(parsed);
+					continue;
+				}
+				if (name === "app") hasAppFlag = true;
+				if (name === "surface") observeSurface = value;
+				if (value !== undefined) observeArgs.push(`--${name}`, value);
+				continue;
+			}
+		}
+		actionArgs.push(token);
+	}
+
+	if (!hasAppFlag) {
+		if (binding?.app) {
+			observeArgs.push("--app", binding.app);
+		} else if (binding?.lastSnapshotArgs) {
+			for (let i = 0; i < binding.lastSnapshotArgs.length; i++) {
+				const token = binding.lastSnapshotArgs[i]!;
+				if (token === "--app" && binding.lastSnapshotArgs[i + 1]) {
+					observeArgs.push("--app", binding.lastSnapshotArgs[i + 1]!);
+					break;
+				}
+				if (token.startsWith("--app=")) {
+					observeArgs.push(token);
+					break;
+				}
+			}
+		}
+	}
+	if (!observeArgs.includes("-i") && !observeArgs.includes("--interactive-only")) {
+		observeArgs.push("-i");
+	}
+	if (!observeArgs.includes("--compact")) {
+		observeArgs.push("--compact");
+	}
+
+	return { observeArgs, actionArgs, observeSurface, waitTimeoutMs };
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+	if (signal?.aborted) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve(true);
+		}, ms);
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve(false);
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
 }
 
 const SCREENSHOT_VALUE_FLAGS = new Set(["app", "window-id", "screen", "session", "agent-id", "timeout-ms"]);
@@ -484,23 +664,25 @@ function forgetSession(cwd: string): void {
 
 export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 	name: DESKTOP_COMMAND_NAME,
-	description: "Observe and act on native desktop apps (agent-desktop). Prefer _browser for web pages.",
+	description: "Control native windows. Use snapshot --app for named apps. Group predictable low-risk actions, including opening a menu and choosing a named item, as separate cli calls in one response.",
 	usage: "_desktop <snapshot|click|type|press|...> [flags]",
 	help: helpText(),
 	executionMode: "sequential",
-	promptGuidelines: [
-		"Prefer _browser for web pages. For native apps see _desktop --help. Use _desktop snapshot and fresh @<snapshot>:eN refs. Re-snapshot after user input.",
-		"Check verification before retrying. Never batch desktop commands. Send, pay, delete, quit and account changes require approval.",
-	],
+	promptGuidelines: desktopGuidelines,
 	isAvailable: () => isAgentDesktopEnabled(activeCwd ?? process.cwd()),
 	unavailableReason:
 		"agent-desktop is disabled or its CLI is missing. It ships with Pizza and is on by default; check /desktop status and Accessibility permission.",
 	parseArguments(args, heredoc) {
 		const params = parseDesktopInvocation(args, heredoc);
-		params.targetNames = lookupRefNames(extractRefs(params.args));
+		const refNames = lookupRefNames(extractRefs(params.args));
+		const merged = [...params.targetNames];
+		for (const name of refNames) {
+			if (!merged.includes(name)) merged.push(name);
+		}
+		params.targetNames = merged;
 		return params;
 	},
-	classify: classifyDesktopCommand,
+	classify: (params) => ({ ...classifyDesktopCommand(params), stopOnError: true }),
 	async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 		const subcommand = params.subcommand.toLowerCase();
 		if (subcommand === "help" || params.args.includes("--help") || params.args.includes("-h")) {
@@ -519,21 +701,26 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 				ctx,
 				subcommand,
 				"INVALID_ARGS",
-				`_desktop ${subcommand} is not available. Issue one action at a time so Pizza can approve it. Held keys and batch are refused.`,
+				`_desktop ${subcommand} is not available. Use a separate cli call for each supported action so Pizza can check it individually.`,
 			);
 		}
 		if (subcommand === "invalidate") {
 			const threadId = threadIdFrom(ctx);
-			await updateDesktopSession(ctx.cwd, (record) => {
+			const session = await updateDesktopSession(ctx.cwd, (record) => {
 				const binding = threadBinding(record, threadId);
 				binding.snapshotId = undefined;
 				binding.surface = undefined;
 				binding.lastSnapshotArgs = undefined;
 				binding.lastTree = undefined;
 				binding.elements = {};
+				clearSnapshotLineage(binding);
 				binding.spent = false;
 				binding.generation += 1;
+				return record.sessionId;
 			});
+			if (session) {
+				await runAgentDesktop(["invalidate", "--session", session], { cwd: ctx.cwd, signal, timeout: 2_000 });
+			}
 			const details: DesktopAudit = { action: "invalidate", outcome: "ok", reason: "user_or_agent_invalidation" };
 			audit(ctx, details);
 			return result(
@@ -543,13 +730,13 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 		}
 
 		const threadId = threadIdFrom(ctx);
-		const current = loadDesktopSession(ctx.cwd);
-		const binding = current.threads[threadId];
+		let current = loadDesktopSession(ctx.cwd);
+		let binding = current.threads[threadId];
 		// Carry the active surface onto rooted snapshot/find follow-ups when not repeated.
 		const carrySurface =
 			(subcommand === "snapshot" || subcommand === "find") &&
 			params.args.some((token) => token === "--root" || token.startsWith("--root="));
-		const requestArgs = carrySurface ? argsWithSurface(params.args, binding?.surface) : [...params.args];
+		let requestArgs = carrySurface ? argsWithSurface(params.args, binding?.surface) : [...params.args];
 
 		const needsGrant = !["status", "permissions", "version", "skills", "help"].includes(subcommand);
 		if (needsGrant) {
@@ -576,10 +763,200 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 			}
 		}
 
-		if (subcommand !== "snapshot" && subcommand !== "find") {
-			const freshness = checkRefFreshness(subcommand, params.args, binding);
+		let sessionId: string | undefined;
+		const ensureDesktopSession = async (): Promise<{ ok: true; sessionId: string } | { ok: false; result: Awaited<ReturnType<typeof blocked>> }> => {
+			if (sessionId) return { ok: true, sessionId };
+			const ensured = await ensureSession(ctx.cwd, signal);
+			if ("error" in ensured) {
+				return { ok: false, result: await blocked(ctx, subcommand, "SESSION", ensured.error, "error") };
+			}
+			sessionId = ensured.sessionId;
+			return { ok: true, sessionId };
+		};
+
+		let regroundTrace: RegroundTrace | undefined;
+		let targetTrace: TargetResolveTrace | undefined;
+		const deferredTargetRaw = params.options?.target;
+
+		if (deferredTargetRaw !== undefined) {
+			if (!isElementCommand(subcommand)) {
+				return blocked(
+					ctx,
+					subcommand,
+					"INVALID_ARGS",
+					`--target is only supported on element commands (click, type, set-value, ...), not "${subcommand}".`,
+				);
+			}
+			const spec = parseTargetSpec(deferredTargetRaw);
+			if (!spec) {
+				return blocked(ctx, subcommand, "INVALID_ARGS", "Invalid --target selector. Use `--target \"role:Name\"` or `--target \"Name\"`.");
+			}
+			const ensured = await ensureDesktopSession();
+			if (!ensured.ok) return ensured.result;
+
+			const { observeArgs, actionArgs, observeSurface, waitTimeoutMs } = splitDeferredTargetArgs(requestArgs, binding);
+			const timeoutMs = Math.min(30_000, params.options?.targetTimeoutMs ?? waitTimeoutMs ?? 3_000);
+			const startedAt = Date.now();
+			const deadline = startedAt + timeoutMs;
+			let attempts = 0;
+			let delayMs = 40;
+			let lastErrorMessage = `Timed out after ${timeoutMs}ms waiting for target "${spec.raw}".`;
+			let resolvedTargetRef: string | undefined;
+
+			while (true) {
+				attempts += 1;
+				const snapRun = await runAgentDesktop(["snapshot", ...observeArgs, "--session", ensured.sessionId], {
+					cwd: ctx.cwd,
+					signal,
+					timeout: Math.min(10_000, Math.max(1_500, deadline - Date.now() + 1_000)),
+					cacheMaxAgeMs: 0,
+				});
+				const snapEnvelope = parseEnvelope(snapRun.stdout);
+				if (snapEnvelope?.ok === true && snapEnvelope.data?.snapshot_id) {
+					const redactedSnap = redactEnvelope(snapEnvelope, undefined) as DesktopEnvelope;
+					const formattedSnap = formatDesktopTree(redactedSnap.data?.tree ?? redactedSnap.data?.matches ?? redactedSnap.data?.match);
+					let liveRecord: DesktopSnapshotRecord | undefined;
+					const priorWindowArgs = binding?.lastSnapshotArgs;
+					const priorSurface = binding?.surface;
+					const isEphemeralSurface = observeSurface !== undefined && EPHEMERAL_OVERLAY_SURFACES.has(observeSurface.toLowerCase());
+					const followupSnapshotArgs = isEphemeralSurface
+						? (priorWindowArgs && priorWindowArgs.length > 0 ? priorWindowArgs : stripSurfaceFlag(observeArgs))
+						: observeArgs;
+					await updateDesktopSession(ctx.cwd, (record) => {
+						const next = threadBinding(record, threadId);
+						liveRecord = applyObservation(next, snapEnvelope, observeSurface, followupSnapshotArgs, formattedSnap);
+						if (isEphemeralSurface) {
+							// Keep the window surface as default for post-click auto-observe
+							// because clicking a menu/popover item typically dismisses it.
+							next.surface = priorSurface && !EPHEMERAL_OVERLAY_SURFACES.has(priorSurface.toLowerCase()) ? priorSurface : undefined;
+						}
+					});
+					current = loadDesktopSession(ctx.cwd);
+					binding = current.threads[threadId];
+					if (liveRecord) {
+						const resolved = resolveTargetInSnapshot(spec, liveRecord);
+						if (resolved.ok) {
+							resolvedTargetRef = resolved.resolvedRef;
+							break;
+						}
+						lastErrorMessage = resolved.message;
+						if (!resolved.retryable) {
+							return blocked(ctx, subcommand, resolved.code, resolved.message, "blocked");
+						}
+					}
+				} else if (snapEnvelope?.error) {
+					lastErrorMessage = snapEnvelope.error.message ?? lastErrorMessage;
+				}
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) break;
+				const okToContinue = await sleepWithSignal(Math.min(delayMs, remaining), signal);
+				if (!okToContinue) {
+					return blocked(ctx, subcommand, "ABORTED", `Aborted while waiting for target "${spec.raw}".`, "error");
+				}
+				delayMs = Math.min(delayMs + 30, 150);
+			}
+
+			if (!resolvedTargetRef) {
+				return blocked(
+					ctx,
+					subcommand,
+					"TIMEOUT",
+					`${lastErrorMessage} (waited ${Date.now() - startedAt}ms over ${attempts} observation${attempts === 1 ? "" : "s"}).`,
+					"error",
+				);
+			}
+
+			requestArgs = [resolvedTargetRef, ...actionArgs];
+			targetTrace = {
+				selector: spec.raw,
+				resolvedRef: resolvedTargetRef,
+				attempts,
+				waitMs: Date.now() - startedAt,
+			};
+		} else if (subcommand !== "snapshot" && subcommand !== "find") {
+			const freshness = checkRefFreshness(subcommand, requestArgs, binding);
 			if (!freshness.ok) {
-				return blocked(ctx, subcommand, freshness.code ?? "STALE_REF", freshness.message ?? "Ref is stale.", freshness.code === "STALE_REF" ? "stale" : "blocked");
+				const refs = extractRefs(requestArgs);
+				const oldRef = refs.length === 1 ? refs[0] : undefined;
+				const oldSnapshotId = oldRef ? snapshotIdOfRef(oldRef) : undefined;
+				const originalSnapshot = findSnapshotRecord(binding, oldSnapshotId);
+
+				if (freshness.code === "STALE_REF" && isElementCommand(subcommand) && oldRef && originalSnapshot) {
+					const originalElement = originalSnapshot.elements[oldRef];
+					const alreadyActed = !params.options?.reground && isRefAlreadyActedFor(originalSnapshot, oldRef, subcommand);
+					const overLimit = originalSnapshot.regroundCount >= MAX_REGROUND_CHAIN;
+					const destructive =
+						originalElement !== undefined &&
+						isDestructiveAction(subcommand, { args: requestArgs, targetNames: originalElement.name ? [originalElement.name] : [] });
+
+					if (alreadyActed || overLimit || destructive) {
+						const reasonMsg = destructive
+							? `Destructive action on "${originalElement?.name ?? oldRef}" cannot be automatically re-grounded. Run _desktop snapshot and use the fresh ref.`
+							: overLimit
+								? `Exceeded the maximum of ${MAX_REGROUND_CHAIN} consecutive re-grounded actions from snapshot ${originalSnapshot.snapshotId}. Run _desktop snapshot to refresh.`
+								: freshness.message ?? "Ref is stale.";
+						return blocked(ctx, subcommand, "STALE_REF", reasonMsg, "stale");
+					}
+
+					// Obtain a live post-action snapshot: reuse the unspent auto-observe
+					// snapshot when available (zero extra IPC), or refresh locally if
+					// the previous step used --no-observe.
+					let freshSnapshot: DesktopSnapshotRecord | undefined;
+					if (binding?.snapshotId && !binding.spent && binding.snapshotId !== oldSnapshotId) {
+						freshSnapshot = latestSnapshotRecord(binding);
+					} else if (binding?.lastSnapshotArgs && binding.lastSnapshotArgs.length > 0) {
+						const ensured = await ensureDesktopSession();
+						if (!ensured.ok) return ensured.result;
+						const refreshRun = await runAgentDesktop(["snapshot", ...binding.lastSnapshotArgs, "--session", ensured.sessionId], {
+							cwd: ctx.cwd,
+							signal,
+							timeout: 5_000,
+							cacheMaxAgeMs: 0,
+						});
+						const refreshEnvelope = parseEnvelope(refreshRun.stdout);
+						if (refreshEnvelope?.ok === true && refreshEnvelope.data?.snapshot_id) {
+							const redactedRefresh = redactEnvelope(refreshEnvelope, undefined) as DesktopEnvelope;
+							const formattedRefresh = formatDesktopTree(redactedRefresh.data?.tree ?? redactedRefresh.data?.matches ?? redactedRefresh.data?.match);
+							await updateDesktopSession(ctx.cwd, (record) => {
+								const next = threadBinding(record, threadId);
+								freshSnapshot = applyObservation(next, refreshEnvelope, binding?.surface, binding?.lastSnapshotArgs, formattedRefresh);
+							});
+							current = loadDesktopSession(ctx.cwd);
+							binding = current.threads[threadId];
+						}
+					}
+
+					if (!freshSnapshot) {
+						return blocked(ctx, subcommand, "STALE_REF", freshness.message ?? "Ref is stale.", "stale");
+					}
+
+					const regrounded = regroundRef({
+						subcommand,
+						args: requestArgs,
+						oldRef,
+						originalSnapshot,
+						freshSnapshot,
+						explicitReground: params.options?.reground,
+					});
+					if (!regrounded.ok) {
+						return blocked(
+							ctx,
+							subcommand,
+							regrounded.code,
+							regrounded.message,
+							regrounded.code === "STALE_REF" ? "stale" : "blocked",
+						);
+					}
+					requestArgs = replaceRefInArgs(requestArgs, oldRef, regrounded.resolvedRef);
+					regroundTrace = {
+						fromRef: oldRef,
+						toRef: regrounded.resolvedRef,
+						tier: regrounded.tier,
+						originalSnapshotId: originalSnapshot.snapshotId,
+					};
+				} else {
+					return blocked(ctx, subcommand, freshness.code ?? "STALE_REF", freshness.message ?? "Ref is stale.", freshness.code === "STALE_REF" ? "stale" : "blocked");
+				}
 			}
 		} else {
 			const rooted = params.args.some((token, index) => token === "--root" || token.startsWith("--root=") || (index > 0 && params.args[index - 1] === "--root"));
@@ -591,13 +968,9 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 			}
 		}
 
-		let sessionId: string | undefined;
 		if (needsDesktopSession(subcommand)) {
-			const ensured = await ensureSession(ctx.cwd, signal);
-			if ("error" in ensured) {
-				return blocked(ctx, subcommand, "SESSION", ensured.error, "error");
-			}
-			sessionId = ensured.sessionId;
+			const ensured = await ensureDesktopSession();
+			if (!ensured.ok) return ensured.result;
 		}
 
 		const args = [...requestArgs];
@@ -625,12 +998,16 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 		}
 		if (secret !== undefined) args.push("--stdin");
 
+		// A disconnected or older worker might not have received invalidate.
+		// The first snapshot after dropping a binding must always be live.
+		const cacheMaxAgeMs = !binding?.snapshotId ? 0 : params.options?.freshMs;
 		const runOnce = () =>
 			runAgentDesktop([subcommand, ...args], {
 				cwd: ctx.cwd,
 				signal,
 				timeout: timeoutFor(subcommand, args),
 				input: secret,
+				...(subcommand === "snapshot" && cacheMaxAgeMs !== undefined ? { cacheMaxAgeMs } : {}),
 			});
 
 		let run = await runOnce();
@@ -683,12 +1060,18 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 				binding.lastSnapshotArgs.length > 0 &&
 				sessionId !== undefined;
 
+			const executedRefs = extractRefs(requestArgs);
+			// Surfaces reported directly by the mutating action (e.g. a newly
+			// opened macOS sheet/alert) must be carried onto the post-action
+			// snapshot record even if the follow-up window snapshot omits them.
+			const actionSurfaces = extractSurfaceTokens(envelope.data?.surfaces);
 			if (shouldAutoObserve) {
 				const followArgs = ["snapshot", ...binding!.lastSnapshotArgs!, "--session", sessionId!];
 				const followRun = await runAgentDesktop(followArgs, {
 					cwd: ctx.cwd,
 					signal,
 					timeout: 5_000,
+					cacheMaxAgeMs: 0,
 				}).catch(() => undefined);
 				const followEnvelope = followRun ? parseEnvelope(followRun.stdout) : undefined;
 				const followId = typeof followEnvelope?.data?.snapshot_id === "string" ? followEnvelope.data.snapshot_id : undefined;
@@ -702,15 +1085,24 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 					writeFileSync(followArtifact, `${JSON.stringify(redactedFollow, null, 2)}\n`);
 					await updateDesktopSession(ctx.cwd, (record) => {
 						const next = threadBinding(record, threadId);
-						applyObservation(next, followEnvelope, binding?.surface, binding?.lastSnapshotArgs, formatted);
+						for (const acted of executedRefs) {
+							markRefActed(next, snapshotIdOfRef(acted), acted, false, subcommand);
+						}
+						if (regroundTrace) {
+							markRefActed(next, regroundTrace.originalSnapshotId, regroundTrace.fromRef, true, subcommand);
+						}
+						applyObservation(next, followEnvelope, binding?.surface, binding?.lastSnapshotArgs, formatted, actionSurfaces);
 					});
 					snapshotId = followId;
+					const followSurfaces = extractSurfaceTokens(followData.surfaces);
+					const mergedSurfaces = [...new Set([...followSurfaces, ...actionSurfaces])];
 					autoObserve = {
 						snapshotId: followId,
 						app: typeof followData.app === "string" ? followData.app : binding?.app,
 						refCount: typeof followData.ref_count === "number" ? followData.ref_count : formatted.orderedKeys.length,
 						diff,
 						artifact: followArtifact,
+						surfaces: mergedSurfaces.length > 0 ? mergedSurfaces : undefined,
 					};
 				}
 			}
@@ -718,6 +1110,12 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 			if (!autoObserve) {
 				await updateDesktopSession(ctx.cwd, (record) => {
 					const next = threadBinding(record, threadId);
+					for (const acted of executedRefs) {
+						markRefActed(next, snapshotIdOfRef(acted), acted, false, subcommand);
+					}
+					if (regroundTrace) {
+						markRefActed(next, regroundTrace.originalSnapshotId, regroundTrace.fromRef, true, subcommand);
+					}
 					if (next.snapshotId) next.spent = true;
 				});
 			}
@@ -741,8 +1139,11 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 				next.surface = undefined;
 				next.lastTree = undefined;
 				next.elements = {};
+				clearSnapshotLineage(next);
 				next.spent = false;
 			});
+		} else if (envelope.ok !== true && isMutating(subcommand)) {
+			await stopSnapshotChain(ctx);
 		}
 
 		// For screenshots, return an inline resized image alongside metadata so the
@@ -781,7 +1182,7 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 			}
 		}
 
-		const refs = extractRefs(params.args);
+		const refs = extractRefs(requestArgs);
 		const details: DesktopAudit = {
 			action: subcommand,
 			outcome: envelope.ok === true ? "ok" : envelope.error?.code === "STALE_REF" ? "stale" : "error",
@@ -793,7 +1194,18 @@ export const desktopBuiltinCommand: CliCommandDefinition<DesktopParams> = {
 			session_id: sessionId,
 		};
 		audit(ctx, details);
-		let text = present(envelope, subcommand, secret, artifact, binding, params.options, autoObserve, verification);
+		let text = present(
+			envelope,
+			subcommand,
+			secret,
+			artifact,
+			binding,
+			params.options,
+			autoObserve,
+			verification,
+			regroundTrace,
+			targetTrace,
+		);
 		if (imageNote) {
 			text = `${text}\n${imageNote}`;
 		}

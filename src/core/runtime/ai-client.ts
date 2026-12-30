@@ -173,7 +173,10 @@ export function buildLlmClientFromStreamFn(
 							contentIndex: event.contentIndex,
 							tool_call_id: (event as any).id ?? toolCall?.id ?? "",
 							tool_name: (event as any).toolName ?? toolCall?.name ?? "",
-							arguments: toolCall?.arguments ?? {},
+							// Leave arguments undefined if the stream did not attach a
+							// completed ToolCall object so streaming dispatch never runs
+							// incomplete parameters.
+							arguments: toolCall?.arguments,
 						} as LLMChunk);
 						break;
 					}

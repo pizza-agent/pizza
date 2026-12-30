@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
 	aggregateGroupFileChanges,
+	assistantEndStatus,
 	buildConversationBlocks,
 	compactDisplayPath,
 	describeToolCall,
+	findFinalAssistantItemIds,
 	summarizeActivityGroup,
 } from "../apps/web/src/lib/conversation-groups";
 import type { TimelineItem } from "../apps/web/src/components/Conversation";
@@ -238,5 +240,69 @@ describe("aggregateGroupFileChanges & summarizeActivityGroup", () => {
 		expect(summary.totalDurationMs).toBe(1600);
 		expect(summary.images).toEqual([{ src: "data:image/png;base64,abc", toolId: "t4" }]);
 		expect(summary.running).toBe(false);
+	});
+});
+
+describe("findFinalAssistantItemIds", () => {
+	it("keeps actions off partial answers after an abort and a subsequent turn", () => {
+		const blocks = buildConversationBlocks([
+			user("u1"),
+			assistant("a1", { text: "Still working", status: assistantEndStatus("aborted", true) }),
+			user("u2"),
+			assistant("a2", { text: "Done", status: assistantEndStatus("stop") }),
+		], [], false);
+		expect([...findFinalAssistantItemIds(blocks, false)]).toEqual(["a2"]);
+	});
+
+	it("hides narration before an interaction, standalone approval, or interrupted tool", () => {
+		const interaction = { id: "int-1", toolCallId: "ask", status: "pending" } as InteractionRecord;
+		for (const card of [
+			cliTool("ask", "_interact"),
+			cliTool("approve", "_write file", { pendingApproval: { intentEventId: "ev-1", status: "pending", risk: "moderate" } }),
+			cliTool("cancelled", "_read file", { status: "INTERRUPTED" }),
+		]) {
+			const items = [user("u1"), assistant("a1", { text: "Done" }), user("u2"), assistant("a2", { text: "Checking" }), card];
+			const blocks = buildConversationBlocks(items, [interaction], true);
+			expect([...findFinalAssistantItemIds(blocks, false)]).toEqual(["a1"]);
+			items.push(assistant("a3", { text: "Finished" }));
+			expect([...findFinalAssistantItemIds(buildConversationBlocks(items, [interaction], true), false)]).toEqual(["a1", "a3"]);
+		}
+	});
+	it("marks only the final assistant text reply per turn and hides actions on intermediate narration", () => {
+		const blocks = buildConversationBlocks(
+			[
+				user("u1", "fix bug"),
+				assistant("a1", { text: "Let me inspect the code first." }),
+				cliTool("t1", "_read src/a.ts"),
+				assistant("a2", { text: "Found it, applying patch now." }),
+				cliTool("t2", "_edit src/a.ts replace 1:2"),
+				assistant("a3", { text: "Fixed the bug and verified tests." }),
+				user("u2", "next question"),
+				assistant("a4", { text: "Part 1" }),
+				assistant("a5", { text: "Part 2 (final)" }),
+			],
+			[],
+			false,
+		);
+
+		const completed = findFinalAssistantItemIds(blocks, false);
+		expect([...completed]).toEqual(["a3", "a5"]);
+
+		// While the trailing turn is still streaming, only prior completed turns show actions.
+		const streaming = findFinalAssistantItemIds(blocks, true);
+		expect([...streaming]).toEqual(["a3"]);
+	});
+
+	it("omits actions on intermediate narration followed by a tool activity with no final reply", () => {
+		const blocks = buildConversationBlocks(
+			[
+				user("u1", "run check"),
+				assistant("a1", { text: "Running check..." }),
+				cliTool("t1", "npm test"),
+			],
+			[],
+			false,
+		);
+		expect([...findFinalAssistantItemIds(blocks, false)]).toEqual([]);
 	});
 });
