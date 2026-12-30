@@ -76,12 +76,6 @@ Pizza 是一个事件驱动的 agent，没有 `while true`。你的每一次对�
 
 从 [GitHub Releases](https://github.com/pizza-agent/pizza/releases) 下载对应平台的安装包（macOS / Linux / Windows），安装后打开即可使用。
 
-**对 macOS 用户**：由于应用未经签名，打开时可能会提示"Pizza.app 已损坏，无法打开。"请在终端执行以下命令即可解决：
-
-```bash
-xattr -cr /Applications/Pizza.app
-```
-
 ### 后台任务
 
 在项目工作区右上角打开终端，切换到 **后台任务** 标签页，输入 `npm run dev` 并运行。收起面板或切换对话后，任务会继续执行。点击输入框上方的 **后台命令** 可展开列表，点击命令查看日志，点击行末的方块停止该命令。输出默认只读，点 **接管终端** 可输入内容。结束后可以重新运行，或清除任务记录。任务及近期日志保存在当前工作区后端的内存中，后端退出时会停止任务。

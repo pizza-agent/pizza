@@ -17,6 +17,16 @@ output/
 
 # Environment
 .env
+*.p8
+*.p12
+*.pfx
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.key
+*.pem
+*.keychain-db
 package
 
 # Editor files

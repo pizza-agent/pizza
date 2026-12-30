@@ -75,12 +75,6 @@ Pizza is an event-driven agent, without `while true`. Every conversation, tool c
 
 Download the installer for your platform (macOS / Linux / Windows) from [GitHub Releases](https://github.com/pizza-agent/pizza/releases), install and launch.
 
-**For macOS users**: Since the app is unsigned, you may see "Pizza.app is damaged and can't be opened". Run the following command in Terminal to fix this:
-
-```bash
-xattr -cr /Applications/Pizza.app
-```
-
 ### Background tasks
 
 Open the terminal at the top right of a project workspace, select the **Background tasks** tab and run `npm run dev`. Hide the panel or switch chats while it runs. Click the background command count above the message box to see running commands. Click a command to inspect its output or the square at the end of its row to stop it. Output is read-only until you choose **Take control**. You can stop the process tree, rerun a finished command or clear its record. Tasks and recent output live in memory until the workspace runtime exits.
