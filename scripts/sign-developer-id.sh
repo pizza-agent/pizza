@@ -1,9 +1,20 @@
 #!/bin/bash
-# Sign staged resources before Tauri seals the app. Also support local app copies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-identity="Developer ID Application: Xiao Yao Yao (7A9LHDMTV5)"
-requirement='anchor apple generic and certificate leaf[subject.OU] = "7A9LHDMTV5" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+
+if [[ "${1:-}" == identity ]]; then
+	shift
+	security find-identity -vp codesigning "$@" | awk -F'"' '
+		$2 ~ /^Developer ID Application: .* \([A-Z0-9]{10}\)$/ { name = $2; count++ }
+		END { if (count != 1) exit 1; print name }'
+	exit
+fi
+
+identity=${APPLE_SIGNING_IDENTITY:-$(bash scripts/sign-developer-id.sh identity)}
+pattern='^Developer ID Application: .+ \(([A-Z0-9]{10})\)$'
+[[ "$identity" =~ $pattern ]] || { echo "Expected one Developer ID Application identity" >&2; exit 1; }
+team=${BASH_REMATCH[1]}
+requirement="anchor apple generic and certificate leaf[subject.OU] = \"$team\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
 
 verify() {
 	codesign --verify --strict -R "=$requirement" "$1"
@@ -23,6 +34,9 @@ sign() {
 }
 
 case "${1:-}" in
+	verify-dmg)
+		codesign --verify --strict -R "=$requirement" "${2:?Specify DMG path}"
+		;;
 	remote|verify-remote)
 		root=${2:?Specify extracted package directory}
 		[[ -d "$root/node_modules" && -d "$root/dist" ]]
@@ -62,5 +76,5 @@ case "${1:-}" in
 		bash scripts/sign-developer-id.sh verify-remote "$tmp/package"
 		node scripts/prepare-macos-binary.mjs --verify "$app/Contents/Resources/pizza"
 		;;
-	*) echo "Usage: $0 stage | remote PACKAGE | verify-remote PACKAGE | verify APP" >&2; exit 2 ;;
+	*) echo "Usage: $0 identity [KEYCHAIN] | verify-dmg DMG | stage | remote PACKAGE | verify-remote PACKAGE | verify APP" >&2; exit 2 ;;
 esac

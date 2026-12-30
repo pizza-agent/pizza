@@ -1,8 +1,5 @@
 {
 	"bundle": {
-		"createUpdaterArtifacts": true,
-		"macOS": {
-			"signingIdentity": "Developer ID Application: Xiao Yao Yao (7A9LHDMTV5)"
-		}
+		"createUpdaterArtifacts": true
 	}
 }

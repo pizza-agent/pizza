@@ -10,7 +10,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -26,12 +26,10 @@ jobs:
           - os: windows-2022
             label: windows-x64
     runs-on: ${{ matrix.os }}
-    env:
-      PIZZA_REQUIRE_GOOGLE_DESKTOP_CLIENT: '1'
-      PIZZA_GOOGLE_DESKTOP_CLIENT_JSON: ${{ secrets.PIZZA_GOOGLE_DESKTOP_CLIENT_JSON }}
     steps:
       - uses: actions/checkout@v5
         with:
+          persist-credentials: false
           # Manual recovery can use a fixed workflow while rebuilding the exact release tag.
           ref: ${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}
 
@@ -142,13 +140,16 @@ jobs:
           security import "$CERT" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PASSWORD" "$KEYCHAIN" >/dev/null
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
-          if ! security find-identity -vp codesigning | grep -Fq '(7A9LHDMTV5)'; then
+          if ! bash scripts/sign-developer-id.sh identity "$KEYCHAIN" >/dev/null; then
             G2="$RUNNER_TEMP/DeveloperIDG2CA.cer"
-            curl --fail --location --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$G2"
+            curl -fsSL --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$G2" ||
+              curl -fsS --retry 3 http://certs.apple.com/devidg2.der -o "$G2"
             echo "f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  $G2" | shasum -a 256 -c -
             security import "$G2" -k "$KEYCHAIN"
           fi
-          security find-identity -vp codesigning | grep -F 'Developer ID Application: Xiao Yao Yao (7A9LHDMTV5)'
+          IDENTITY=$(bash scripts/sign-developer-id.sh identity "$KEYCHAIN")
+          echo "::add-mask::$IDENTITY"
+          echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
       # The cargo cache restores target/ wholesale, including PREVIOUS release
       # bundle outputs (e.g. Pizza_0.6.0_macos_arm64.app.tar.gz). Leftover
@@ -174,6 +175,8 @@ jobs:
             npm run build:desktop -- --config tauri.updater.conf.json
           fi
         env:
+          PIZZA_REQUIRE_GOOGLE_DESKTOP_CLIENT: '1'
+          PIZZA_GOOGLE_DESKTOP_CLIENT_JSON: ${{ secrets.PIZZA_GOOGLE_DESKTOP_CLIENT_JSON }}
           PIZZA_VENDOR_TOOL_TARGETS: current
           # Keep the custom DMG background and icon positions on macOS CI.
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'

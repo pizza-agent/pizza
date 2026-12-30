@@ -47,15 +47,11 @@ network belong in `test:online`.
 
 ## Desktop builds & macOS signing
 
-macOS TCC (Accessibility/Screen Recording) grants anchor to the **code
-signing identity**. Adhoc-signed builds never match the user's grant, so
-`_desktop` (computer use) is dead and every rebuild invalidates grants.
-Release builds use Developer ID Application (team `7A9LHDMTV5`, bundle
-`ai.pizza.gui`). Switching from the local identity may require fresh grants.
+Release builds use Developer ID Application for `ai.pizza.gui`.
 
 ```bash
 # Release build with the Tauri updater key configured
-PIZZA_DEVELOPER_ID=1 npm run build:desktop -- --config tauri.updater.conf.json
+APPLE_SIGNING_IDENTITY="$(bash scripts/sign-developer-id.sh identity)" PIZZA_DEVELOPER_ID=1 npm run build:desktop -- --config tauri.updater.conf.json
 # Local self-signed build using Pizza Local Signing
 npm run build:desktop-local
 ```
