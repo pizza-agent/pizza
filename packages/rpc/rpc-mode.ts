@@ -612,16 +612,7 @@ function getFacadeSessionState(facade: SessionFacade, projection: SessionProject
 		// Title is cosmetic — never let a store hiccup break get_state.
 	}
 
-	const runningRawIds = facade.runtime.getRunningSessionIds();
-	const sessionManager = facade.runtime.sessionManager;
-	const runningSessionIds = Array.from(
-		new Set(
-			runningRawIds.flatMap((sid) => {
-				const parent = sessionManager?.getSession(sid)?.context_parent_session_id;
-				return parent ? [sid, parent] : [sid];
-			}),
-		),
-	);
+	const runningSessionIds = facade.runtime.getRunningSessionIds();
 	const isStreaming = facade.runtime.isSessionRunning(descriptor.session_id, descriptor.thread_id);
 
 	return {

@@ -972,7 +972,7 @@ export default function Layout({
 						processWorkspaceId={state?.processWorkspaceId}
 						ptyPort={state?.ptyPort}
 						isMain={state?.isMainAgent === true && isMainChat}
-						running={state?.isStreaming ?? false}
+						running={Boolean(state?.isStreaming || (state?.runningSessionIds?.length ?? 0) > 0)}
 						hasBackgroundStreaming={Boolean(
 							state?.runningSessionIds?.some((sid) => sid !== state.sessionId),
 						)}
