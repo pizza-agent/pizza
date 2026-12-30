@@ -14,6 +14,7 @@ import {
 import type { RpcSessionState, TypedEvent } from "@/lib/types";
 import { parseProcessFollowUp, type MainGreetResult } from "@tomsun28/pizza-protocol";
 import { Conversation, type TimelineItem } from "@/components/Conversation";
+import { assistantEndStatus } from "@/lib/conversation-groups";
 import { Tooltip } from "@/components/Tooltip";
 import { ChatSearch } from "@/components/ChatSearch";
 import { ArrowLeft, ArrowUp, AtSign, Search, X } from "lucide-react";
@@ -303,7 +304,8 @@ function buildTimelineFromMessages(
 			const thinking = messageThinking(msg);
 			const images = messageImages(msg);
 			if (text || thinking || images.length > 0) {
-				history.push({ id: `hist-${abs}`, role: "assistant", title: t("common.pizza"), text, status: "DONE", streaming: false, thinking: thinking || undefined, images: images.length > 0 ? images : undefined, timestamp: ts });
+				const status = assistantEndStatus(msg.stopReason ?? msg.stop_reason, Boolean(msg.errorMessage));
+				history.push({ id: `hist-${abs}`, role: "assistant", title: t("common.pizza"), text, status, streaming: false, thinking: thinking || undefined, images: images.length > 0 ? images : undefined, timestamp: ts });
 			}
 			// Emit a tool card for each tool call in the assistant message.
 			for (const call of messageToolCalls(msg)) {
@@ -1203,7 +1205,7 @@ export default function AgentView({
 										...(fallbackText ? { text: fallbackText } : {}),
 										...(thinking ? { thinking } : {}),
 										...(images.length > 0 ? { images } : {}),
-										status: isError ? "ERROR" : "DONE",
+										status: assistantEndStatus(stopReason, isError),
 										streaming: false,
 										isError: isError || undefined,
 									}
@@ -1260,7 +1262,7 @@ export default function AgentView({
 							if (it.id === id) {
 								return {
 									...it,
-									status: isError ? "ERROR" : "DONE",
+									status: assistantEndStatus(reason, isError),
 									streaming: false,
 									isError: isError || undefined,
 								};
@@ -1698,6 +1700,7 @@ export default function AgentView({
 	}, [refreshQueued]);
 
 	const handleAbort = useCallback(async () => {
+		const interruptedId = activeAssistantRef.current;
 		try {
 			await sendCommandAwait({ type: "abort" }, 5000);
 			// Abort may not always emit AGENT_TURN_COMPLETED, so proactively
@@ -1706,12 +1709,12 @@ export default function AgentView({
 				.then((_r) => {
 					// setState lives in App.tsx — we can't call it directly, but
 					// the App-level event listener will also catch any turn-completed
-					// event. As a fallback, mark the active assistant item as done.
+					// event. Only settle the answer targeted by this abort.
 					deltaBufferRef.current?.flush(activeScopeRef.current);
 					setItems((prev) =>
 						prev.map((it) =>
-							it.role === "assistant" && it.streaming
-								? { ...it, status: "DONE", streaming: false }
+							it.id === interruptedId && it.role === "assistant" && it.streaming
+								? { ...it, status: "INTERRUPTED", streaming: false }
 								: it,
 						),
 					);

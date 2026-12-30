@@ -729,3 +729,52 @@ export function summarizeActivityGroup(entries: ActivityEntry[]): ActivityGroupS
 		itemIds,
 	};
 }
+
+/** Keep partially generated answers interrupted in both live and restored timelines. */
+export function assistantEndStatus(reason: unknown, hasError = false): TimelineItem["status"] {
+	if (reason === "aborted") return "INTERRUPTED";
+	return reason === "error" || hasError ? "ERROR" : "DONE";
+}
+
+/**
+ * Return the IDs of assistant text items that should show the footer action bar
+ * (copy / thumbs up / thumbs down / timestamp): only the final assistant text
+ * reply of each completed turn (bounded by user/system items). Intermediate
+ * assistant messages before tools or later assistant segments are omitted, and
+ * the trailing turn omits actions while it is still streaming.
+ */
+export function findFinalAssistantItemIds(blocks: ConversationBlock[], isStreaming: boolean): Set<string> {
+	const result = new Set<string>();
+	let lastAssistantId: string | undefined;
+
+	const flushTurn = (isTrailingTurn: boolean) => {
+		if (!lastAssistantId) return;
+		if (isTrailingTurn && isStreaming) {
+			lastAssistantId = undefined;
+			return;
+		}
+		result.add(lastAssistantId);
+		lastAssistantId = undefined;
+	};
+
+	for (const block of blocks) {
+		if (block.kind === "item" && (block.item.role === "user" || block.item.role === "system")) {
+			flushTurn(false);
+			continue;
+		}
+		if (block.kind !== "item" || block.item.role === "tool") {
+			// Includes standalone approvals and questions that pause the turn.
+			lastAssistantId = undefined;
+			continue;
+		}
+		if (block.item.role === "assistant") {
+			if (block.item.text?.trim() && !block.item.streaming && block.item.status !== "INTERRUPTED") {
+				lastAssistantId = block.item.id;
+			} else {
+				lastAssistantId = undefined;
+			}
+		}
+	}
+	flushTurn(true);
+	return result;
+}
