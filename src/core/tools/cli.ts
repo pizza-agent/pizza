@@ -272,7 +272,8 @@ export function createCliToolDefinition(
 					throw new Error(resolved.reason);
 				case "shell": {
 					const managed = timeout === undefined && ctx?.maxOutputBytes === undefined ? shell?.processes : undefined;
-					const observer = !managed ? shell?.processes?.agentCommandObserver(resolved.raw) : undefined;
+					const observer = managed ? undefined :
+						shell?.processes?.agentCommandObserver(resolved.raw) ?? shell?.agentCommandObserver?.(resolved.raw);
 					const result = await runShellCommand(resolved.raw, {
 						cwd,
 						operations: managed ? managed.foreground(resolved.raw, "agent", 30000) : operations!,

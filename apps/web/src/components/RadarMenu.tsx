@@ -135,17 +135,18 @@ function SourcePicker({ autoTrack, offline, onPick }: {
 	</div>;
 }
 
-export function RadarMenu({ workspace, sessionId, disabled, analyze, onFeed, streaming, open, onOpenChange: setOpen }: {
+export function RadarMenu({ workspace, workspaceId, isMainAgent, sessionId, disabled, analyze, onFeed, streaming, open, onOpenChange: setOpen }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onFeed?: (feed: RadarFeed) => void;
 	streaming?: boolean;
-	workspace: string;
+	workspace?: string | null;
+	workspaceId: string;
+	isMainAgent?: boolean;
 	sessionId?: string;
 	disabled: boolean;
 	analyze: (text: string) => boolean;
 }) {
-	const workspaceId = workspace;
 	const { t, i18n } = useTranslation(undefined, { keyPrefix: "radar" });
 	const wrapper = useRef<HTMLDivElement>(null);
 	const trigger = useRef<HTMLButtonElement>(null);
@@ -300,8 +301,8 @@ export function RadarMenu({ workspace, sessionId, disabled, analyze, onFeed, str
 	}, [data, goToOverview, setOpen]);
 
 	useEffect(() => {
-		if (data && !streaming && !disabled) onFeed?.({ workspace, pulls: data.pulls, open: showPull });
-	}, [onFeed, workspace, data, streaming, disabled, showPull]);
+		if (data && !streaming && !disabled) onFeed?.({ workspace: workspaceId, pulls: data.pulls, open: showPull });
+	}, [onFeed, workspaceId, data, streaming, disabled, showPull]);
 
 	useLayoutEffect(() => {
 		if (open) return;
@@ -531,7 +532,7 @@ export function RadarMenu({ workspace, sessionId, disabled, analyze, onFeed, str
 				<h3 className="shrink-0 font-medium">{title}</h3>
 				{home && <>
 					<span className="hidden rounded-full bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted min-[410px]:block">
-						{i18n.t("schedule.scopeWorkspace")}
+						{i18n.t(isMainAgent ? "schedule.scopeMain" : "schedule.scopeWorkspace")}
 					</span>
 					<span className="ml-auto flex shrink-0 items-center gap-0.5">
 						<button type="button" className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-surface-2 hover:text-fg"

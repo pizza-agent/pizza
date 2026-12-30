@@ -56,7 +56,11 @@ export function scheduledCwdsOnDisk(agentDir: string, mainDir?: string): Set<str
 	const out = new Set<string>();
 
 	// Main scope → the main agent's cwd.
-	if (mainDir && (readTasks("main").some(isRunnable) || (process.env.PIZZA_OFFLINE !== "1" && pendingDream(mainDir)))) {
+	if (mainDir && (
+		existsSync(radarMarker()) ||
+		readTasks("main").some(isRunnable) ||
+		(process.env.PIZZA_OFFLINE !== "1" && pendingDream(mainDir))
+	)) {
 		out.add(normalizeCwd(mainDir));
 	}
 

@@ -767,6 +767,8 @@ export interface RpcSessionState {
 	pendingMessageCount: number;
 	/** Local WebSocket PTY server port for the Terminal pane (0/undefined = unavailable). */
 	ptyPort?: number;
+	/** Event store owning this agent's watches, including the main agent. */
+	radarWorkspaceId?: string;
 	processWorkspaceId?: string;
 	activeProcessCount?: number;
 	/** When true, risky tool calls require explicit user approval before running. */
@@ -978,7 +980,7 @@ export interface RpcHistoryTreeNode {
 	snippet?: string;
 	/** Number of user messages in the session. */
 	message_count?: number;
-	/** Timestamp of the last event in the session. */
+	/** Timestamp of the latest user message or completed model response. */
 	last_activity_at?: number;
 	/** Event id the branch was forked at (present when it has a parent). */
 	fork_at_event_id?: string;

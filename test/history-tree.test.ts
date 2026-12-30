@@ -152,6 +152,28 @@ describe("history_tree", () => {
 			store.close();
 		});
 
+		it("keeps the last message time when switching or renaming sessions", () => {
+			const { store, sessionManager } = makeStore();
+			const { session_id } = sessionManager.getActiveSession().getDescriptor();
+			const list = () => buildHistoryTreeNodes(sessionManager.listSessions(), sessionManager.getActiveSessionId(), store);
+
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id, timestamp: 1000, payload: { content: "Hello" } });
+			expect(list()[0].last_activity_at).toBe(1000);
+			store.append({ actor_id: "coder_agent", type: "AGENT_MESSAGE_END", session_id, timestamp: 2000, payload: { content: "Hi" } });
+
+			const empty = sessionManager.createSession("user_explicit");
+			sessionManager.switchToExistingSession(session_id, "history tree row click");
+			expect(list().find((n) => n.is_active)?.last_activity_at).toBe(2000);
+			sessionManager.renameSession(session_id, "Greeting");
+			sessionManager.switchToExistingSession(empty.session_id);
+			const nodes = list();
+			expect(nodes.find((n) => n.session_id === session_id)?.last_activity_at).toBe(2000);
+			expect(nodes.find((n) => n.is_active)?.last_activity_at).toBeUndefined();
+
+			sessionManager.dispose();
+			store.close();
+		});
+
 		it("labels nodes with a human title, message count and last activity", () => {
 			const { store, sessionManager } = makeStore();
 			const root = sessionManager.getActiveSession().getDescriptor();
