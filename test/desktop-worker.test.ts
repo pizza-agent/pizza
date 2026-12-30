@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDesktopWorker, type DesktopWorkerHandle } from "../src/modes/desktop-worker-mode.js";
@@ -72,6 +72,37 @@ describe.sequential("desktop worker", () => {
 	it("rejects requests with a wrong token", async () => {
 		const response = await rawRequest(socketPath, { id: 1, args: ["version"], token: "wrong" });
 		expect(response.stderr).toContain("unauthorized");
+	});
+
+	it("handles authenticated session invalidation inside the worker", async () => {
+		const result = await runDesktopViaWorker(["invalidate", "--session", "fixture"], { cwd: dir });
+		expect(result?.code).toBe(0);
+		expect(JSON.parse(result!.stdout)).toMatchObject({ command: "invalidate", ok: true });
+	});
+
+	it("does not offer a CLI retry when the worker disconnects after receiving a click", async () => {
+		const path = socketPath + ".lost";
+		const calls: string[] = [];
+		const server = createServer((socket) => {
+			socket.once("data", (data) => {
+				calls.push(JSON.parse(data.toString("utf8")).args[0]);
+				socket.end();
+			});
+		});
+		await new Promise<void>((resolve, reject) => server.once("error", reject).listen(path, resolve));
+		process.env.PIZZA_DESKTOP_WORKER_SOCKET = path;
+		try {
+			const result = await runDesktopViaWorker(["click", "@s1:e1"], { cwd: dir, timeout: 1000 });
+			expect(result?.code).toBe(1);
+			expect(result?.stderr).toContain("unknown");
+			expect(await runDesktopViaWorker(["snapshot"], { cwd: dir, timeout: 1000 })).toBeNull();
+			const aborted = await runDesktopViaWorker(["click", "@s1:e2"], { cwd: dir, signal: AbortSignal.abort(), timeout: 1000 });
+			expect(aborted?.code).toBe(1);
+			expect(calls).toEqual(["click", "snapshot"]);
+		} finally {
+			process.env.PIZZA_DESKTOP_WORKER_SOCKET = socketPath;
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
 	});
 
 	it("serves authorized requests through the CLI fallback", async () => {

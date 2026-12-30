@@ -14,6 +14,12 @@ export interface DesktopRunOptions {
 	input?: string;
 	signal?: AbortSignal;
 	timeout?: number;
+	/**
+	 * Optional maximum age (in ms) for serving a cached observation snapshot
+	 * from the desktop worker. `0` forces a live read; omitted lets the worker
+	 * decide. Ignored by direct CLI fallback and test runners.
+	 */
+	cacheMaxAgeMs?: number;
 }
 
 export interface DesktopRunResult {
@@ -30,7 +36,10 @@ async function defaultRunner(args: string[], options: DesktopRunOptions): Promis
 	// run the command through a direct CLI spawn instead.
 	const viaWorker = await runDesktopViaWorker(args, options);
 	if (viaWorker) return viaWorker;
+	// Pizza owns cache invalidation. The vendor CLI has no worker cache.
+	if (args[0] === "invalidate") return { code: 0, stdout: "", stderr: "" };
 	const resolved = await resolveAgentDesktop();
+	if (options.signal?.aborted) return { code: 1, stdout: "", stderr: "Desktop command cancelled." };
 	if (!resolved) {
 		return {
 			code: 127,

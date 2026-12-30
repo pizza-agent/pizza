@@ -11,6 +11,7 @@ import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { resolveCliSpawn } from "../../../packages/rpc/cli-spawn.js";
 import { getAgentDir } from "../../config.js";
+import { isMutating } from "./policy.js";
 import type { DesktopRunOptions, DesktopRunResult } from "./runner.js";
 import { workerSocketPath, workerTokenPath } from "./worker-paths.js";
 
@@ -131,11 +132,6 @@ async function ensureWorker(path: string): Promise<boolean> {
 	return false;
 }
 
-/**
- * Send one run request to the worker. Returns null when the worker cannot be
- * reached — the caller should use the CLI path. A worker that dies mid-request
- * also yields null; the next call respawns it after the cooldown.
- */
 function readWorkerToken(path: string): string | undefined {
 	try {
 		return readFileSync(workerTokenPath(path), "utf8").trim() || undefined;
@@ -146,32 +142,47 @@ function readWorkerToken(path: string): string | undefined {
 	}
 }
 
+/** Null permits a direct CLI fallback. Never replay an unacknowledged mutation. */
 export async function runDesktopViaWorker(
 	args: string[],
 	options: DesktopRunOptions,
 ): Promise<DesktopRunResult | null> {
+	const cancelled = { code: 1, stdout: "", stderr: "Desktop command cancelled." };
+	if (options.signal?.aborted) return cancelled;
 	if (process.env.PIZZA_DESKTOP_WORKER === "off") return null;
 	const path = socketPath();
-	if (!(await ensureWorker(path))) return null;
+	const ready = await ensureWorker(path);
+	if (options.signal?.aborted) return cancelled;
+	if (!ready) return null;
 	const token = readWorkerToken(path);
 
 	return new Promise((resolvePromise) => {
 		const socket = connect(path);
 		let buffer = Buffer.alloc(0);
-		const timer = setTimeout(() => {
-			finish(null);
-		}, options.timeout ?? REQUEST_TIMEOUT_MS);
+		let sent = false;
+		let settled = false;
+		const mutates = isMutating(args[0] ?? "") || args[0] === "session";
 
 		const finish = (result: DesktopRunResult | null) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
-			options.signal?.removeEventListener("abort", onAbort);
+			options.signal?.removeEventListener("abort", onLost);
 			socket.destroy();
 			resolvePromise(result);
 		};
-		const onAbort = () => finish(null);
-		options.signal?.addEventListener("abort", onAbort, { once: true });
+		const onLost = () => {
+			if (sent && mutates) {
+				finish({ code: 1, stdout: "", stderr: "Desktop action outcome unknown. Inspect a fresh snapshot before retrying." });
+			} else {
+				finish(options.signal?.aborted ? cancelled : null);
+			}
+		};
+		const timer = setTimeout(onLost, options.timeout ?? REQUEST_TIMEOUT_MS);
+		options.signal?.addEventListener("abort", onLost, { once: true });
 
-		socket.once("error", () => finish(null));
+		socket.once("error", onLost);
+		socket.once("close", onLost);
 		socket.on("data", (chunk) => {
 			buffer = Buffer.concat([buffer, chunk]);
 			const newline = buffer.indexOf(10);
@@ -180,18 +191,28 @@ export async function runDesktopViaWorker(
 				const response = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
 				// An unauthorized worker is a broken worker: fall back to the CLI
 				// rather than surfacing a confusing error to the model.
-				if (typeof response.stderr === "string" && response.stderr.includes("unauthorized")) {
+				if (response.stderr === "desktop-worker: unauthorized") {
 					finish(null);
 					return;
 				}
 				finish({ code: response.code ?? 1, stdout: response.stdout ?? "", stderr: response.stderr ?? "" });
 			} catch {
-				finish(null);
+				onLost();
 			}
 		});
 		socket.on("connect", () => {
+			if (settled || options.signal?.aborted) return onLost();
+			sent = true;
 			socket.write(
-				`${JSON.stringify({ id: Date.now(), args, stdin: options.input, timeout: options.timeout, cwd: options.cwd, token })}
+				`${JSON.stringify({
+					id: Date.now(),
+					args,
+					stdin: options.input,
+					timeout: options.timeout,
+					cwd: options.cwd,
+					token,
+					...(options.cacheMaxAgeMs !== undefined ? { cacheMaxAgeMs: options.cacheMaxAgeMs } : {}),
+				})}
 `,
 			);
 		});

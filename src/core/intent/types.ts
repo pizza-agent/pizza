@@ -48,6 +48,8 @@ export interface IntentClassification {
  */
 export interface ToolCallIntent {
 	category: IntentCategory;
+	/** Skip subsequent calls to this sequential command in the same model response after it fails. */
+	stopOnError?: boolean;
 	affectedFiles?: string[];
 	description?: string;
 	/** Approval gate for file_write: "edits" uses require_approval_edits (default: writes). */

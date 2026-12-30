@@ -11,12 +11,17 @@ import type { DesktopRunOptions, DesktopRunResult, DesktopRunner } from "../src/
 export interface SimulatedElement {
 	role: string;
 	name?: string;
+	description?: string;
+	identifier?: string;
 	value?: string;
+	states?: string[];
 	children?: SimulatedElement[];
 }
 
 export interface SimulatedApp {
 	name: string;
+	windowTitle?: string;
+	surfaces?: string[];
 	elements: SimulatedElement[];
 }
 
@@ -33,6 +38,12 @@ export interface AgentDesktopSimulator {
 	expireSessions(): void;
 	/** Make a named control disappear so the next action on its ref is STALE_REF. */
 	dropElement(app: string, name: string): void;
+	/** Replace an app's elements (for testing UI transitions, async menus, etc.). */
+	setAppElements(app: string, elements: SimulatedElement[]): void;
+	/** Set active overlay surfaces reported on snapshots for an app (e.g. ["alert"]). */
+	setAppSurfaces(app: string, surfaces: string[]): void;
+	/** Set the window title reported on snapshots for an app. */
+	setWindowTitle(app: string, windowTitle: string): void;
 	sessionIds(): string[];
 }
 
@@ -116,7 +127,10 @@ function assignTree(nodes: SimulatedElement[], snapshotId: string, app: string, 
 		return {
 			role: node.role,
 			name: node.name,
+			...(node.description !== undefined ? { description: node.description } : {}),
+			...(node.identifier !== undefined ? { identifier: node.identifier } : {}),
 			value: node.value,
+			...(node.states !== undefined ? { states: node.states } : {}),
 			ref_id: ref,
 			children: node.children ? assignTree(node.children, snapshotId, app, store, counter) : undefined,
 		};
@@ -128,12 +142,20 @@ export function createAgentDesktopSimulator(options?: {
 	screenRecording?: "granted" | "denied" | "not_required";
 	installed?: boolean;
 	apps?: SimulatedApp[];
+	/** Optional hook called right before a mutating action returns ok. */
+	onAction?: (info: { command: string; app?: string; name?: string; role?: string; ref?: string; text?: string }) => void | Promise<void>;
+	/** Optional artificial delay (ms) per command for latency benchmarking. */
+	commandDelayMs?: (command: string) => number;
 }): AgentDesktopSimulator {
 	const calls: SimulatorCall[] = [];
 	let installed = options?.installed !== false;
 	const accessibility = options?.accessibility ?? "granted";
 	const screenRecording = options?.screenRecording ?? "granted";
-	const apps = options?.apps ?? DEFAULT_APPS;
+	const apps: SimulatedApp[] = (options?.apps ?? DEFAULT_APPS).map((app) => ({
+		...app,
+		elements: [...app.elements],
+		...(app.surfaces ? { surfaces: [...app.surfaces] } : {}),
+	}));
 	const sessions = new Map<string, SimSession>();
 	let sessionCounter = 0;
 	let snapshotCounter = 0;
@@ -173,6 +195,10 @@ export function createAgentDesktopSimulator(options?: {
 		calls.push({ args: [...args], cwd: runOptions.cwd, input: runOptions.input });
 		if (!installed) return missing();
 		const command = args[0] ?? "";
+		const delay = options?.commandDelayMs?.(command) ?? 0;
+		if (delay > 0) {
+			await new Promise((resolve) => setTimeout(resolve, delay));
+		}
 		const rest = args.slice(1);
 		if (command === "permissions") {
 			return envelope("permissions", {
@@ -227,7 +253,7 @@ export function createAgentDesktopSimulator(options?: {
 			snapshotCounter += 1;
 			const snapshotId = `s${snapshotCounter}`;
 			const stored = new Map<string, StoredRef>();
-			const tree = { role: "window", name: app.name, children: assignTree(nodes, snapshotId, app.name, stored) };
+			const tree = { role: "window", name: app.windowTitle ?? app.name, children: assignTree(nodes, snapshotId, app.name, stored) };
 			session?.snapshots.set(snapshotId, stored);
 			if (command === "find") {
 				// The real CLI answers find with a flat matches array, not a tree.
@@ -253,6 +279,7 @@ export function createAgentDesktopSimulator(options?: {
 				snapshot_id: snapshotId,
 				ref_count: stored.size,
 				complete: true,
+				...(app.surfaces && app.surfaces.length > 0 ? { surfaces: [...app.surfaces] } : {}),
 				tree,
 			});
 		}
@@ -319,6 +346,7 @@ export function createAgentDesktopSimulator(options?: {
 					disposition: { delivery: "delivered_unverified", retry: "unsafe" },
 				}, false);
 			}
+			await options?.onAction?.({ command, app: element?.app, name: element?.name, role: element?.role, ref, text });
 			return envelope(command, {
 				action: command,
 				post_state: { value: text },
@@ -326,11 +354,13 @@ export function createAgentDesktopSimulator(options?: {
 			});
 		}
 		if (command === "click" || command === "press") {
+			await options?.onAction?.({ command, app: element?.app, name: element?.name, role: element?.role, ref });
 			return envelope(command, {
 				action: command,
 				disposition: { delivery: "delivered_unverified", retry: "unsafe" },
 			});
 		}
+		await options?.onAction?.({ command, app: element?.app, name: element?.name, role: element?.role, ref });
 		return envelope(command, { action: command });
 	};
 
@@ -348,6 +378,18 @@ export function createAgentDesktopSimulator(options?: {
 					}
 				}
 			}
+		},
+		setAppElements(appName, nextElements) {
+			const app = apps.find((item) => item.name.toLowerCase() === appName.toLowerCase());
+			if (app) app.elements = [...nextElements];
+		},
+		setAppSurfaces(appName, nextSurfaces) {
+			const app = apps.find((item) => item.name.toLowerCase() === appName.toLowerCase());
+			if (app) app.surfaces = [...nextSurfaces];
+		},
+		setWindowTitle(appName, windowTitle) {
+			const app = apps.find((item) => item.name.toLowerCase() === appName.toLowerCase());
+			if (app) app.windowTitle = windowTitle;
 		},
 		sessionIds: () => [...sessions.keys()],
 	};

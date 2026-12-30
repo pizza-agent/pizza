@@ -18,6 +18,7 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { execCommand } from "../core/exec/exec.js";
 import { loadDesktopFfi, type FfiAdapter } from "../builtin-extensions/agent-desktop/ffi.js";
 import { dispatchViaFfi } from "../builtin-extensions/agent-desktop/ffi-dispatch.js";
+import { DesktopObservationCache } from "../builtin-extensions/agent-desktop/observation-cache.js";
 import { resolveAgentDesktop } from "../builtin-extensions/agent-desktop/resolve-binary.js";
 import { isPipePath, workerSocketPath, workerTokenPath } from "../builtin-extensions/agent-desktop/worker-paths.js";
 
@@ -30,6 +31,8 @@ interface WorkerRequest {
 	cwd?: string;
 	/** Shared secret read from the 0600 token file next to the socket. */
 	token?: string;
+	/** Optional maximum observation cache age in ms (0 forces a live capture). */
+	cacheMaxAgeMs?: number;
 }
 
 interface WorkerResponse {
@@ -37,6 +40,8 @@ interface WorkerResponse {
 	code: number;
 	stdout: string;
 	stderr: string;
+	cached?: boolean;
+	captureMs?: number;
 }
 
 export function desktopWorkerSocketPath(agentDir = join(homedir(), ".pizza")): string {
@@ -63,19 +68,23 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 	const resolved = await resolveAgentDesktop();
 	if (resolved?.env) Object.assign(process.env, resolved.env);
 	const ffi: FfiAdapter | undefined = await loadDesktopFfi();
+	const cacheEnabled = process.env.PIZZA_DESKTOP_OBSERVE_CACHE !== "off";
+	const observationCache = cacheEnabled
+		? new DesktopObservationCache({
+				// Background warm polling (4 FPS, auto-idle) runs only when FFI is
+				// loaded in-process (zero subprocess spawns) or explicitly opted in.
+				enableWarmPolling: ffi !== undefined || process.env.PIZZA_DESKTOP_WARM_POLL === "1",
+			})
+		: undefined;
 
-	async function handle(request: WorkerRequest): Promise<WorkerResponse> {
-		const { id, args, stdin, timeout } = request;
-		if (request.token !== workerToken) {
-			return { id, code: 1, stdout: "", stderr: "desktop-worker: unauthorized" };
-		}
+	async function executeRaw(request: WorkerRequest): Promise<{ code: number; stdout: string; stderr: string }> {
+		const { args, stdin, timeout } = request;
 		if (ffi) {
 			const ffiResult = dispatchViaFfi(ffi, args, stdin);
-			if (ffiResult) return { id, ...ffiResult };
+			if (ffiResult) return ffiResult;
 		}
 		if (!resolved) {
 			return {
-				id,
 				code: 127,
 				stdout: "",
 				stderr: "agent-desktop is not in this Pizza install and was not found on PATH.",
@@ -87,10 +96,37 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 				input: stdin,
 				env: resolved.env,
 			});
-			return { id, code: result.code, stdout: result.stdout, stderr: result.stderr };
+			return { code: result.code, stdout: result.stdout, stderr: result.stderr };
 		} catch (error) {
-			return { id, code: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
+			return { code: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
 		}
+	}
+
+	async function handle(request: WorkerRequest): Promise<WorkerResponse> {
+		const { id, args } = request;
+		if (request.token !== workerToken) {
+			return { id, code: 1, stdout: "", stderr: "desktop-worker: unauthorized" };
+		}
+		if (args[0] === "invalidate") {
+			if (args[1] !== "--session" || !args[2]) return { id, code: 1, stdout: "", stderr: "Missing session" };
+			observationCache?.invalidate(args[2]);
+			return { id, code: 0, stdout: JSON.stringify({ ok: true, command: "invalidate" }), stderr: "" };
+		}
+		if (observationCache) {
+			const result = await observationCache.execute(args, () => executeRaw(request), {
+				cacheMaxAgeMs: request.cacheMaxAgeMs,
+			});
+			return {
+				id,
+				code: result.code,
+				stdout: result.stdout,
+				stderr: result.stderr,
+				cached: result.cached,
+				captureMs: result.captureMs,
+			};
+		}
+		const result = await executeRaw(request);
+		return { id, ...result };
 	}
 
 	const pending = new Map<Socket, Buffer>();
@@ -170,6 +206,7 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 		ffiLoaded: ffi !== undefined,
 		close: () =>
 			new Promise<void>((resolveClose) => {
+				observationCache?.dispose();
 				server.close(() => resolveClose());
 				(server as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
 				for (const path of [socketPath, workerTokenPath(socketPath)]) {

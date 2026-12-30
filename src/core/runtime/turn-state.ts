@@ -38,8 +38,16 @@ export interface ToolExecutionResultShape {
 
 export interface TurnTracker {
 	assistantMessageEventId: string;
+	/** Canonical AGENT_MESSAGE_END event_id once the stream finishes. */
+	finalAssistantMessageEventId?: string;
 	expectedCount: number;
 	expectedToolCallIds: Set<string>;
+	/** True if any early-dispatched streaming tool call was non-safe (mutating). */
+	hadMutatingEarlyDispatch?: boolean;
+	/** True while the LLM stream is still open and may emit more tool calls. */
+	streamOpen?: boolean;
+	/** Commands that opted to stop the remainder of this batch on failure. */
+	stoppedCommands?: Set<string>;
 	received: Array<{ tool_call_id: string; tool_name: string; result: ToolExecutionResultShape; is_error: boolean }>;
 	abortSignal?: AbortSignal;
 }

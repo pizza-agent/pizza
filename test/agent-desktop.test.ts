@@ -256,6 +256,8 @@ describe("agent-desktop simulated CLI", () => {
 		expect(click.body.ok).toBe(true);
 		expect(click.body.snapshot_id).toMatch(/^s\d+$/);
 		expect(click.body.verification).toBe("unverified (suspected_noop)");
+		expect(click.body.retry).toBe("unsafe");
+		expect(click.body.note).toContain("Do not repeat this action");
 		expect(click.text).toContain("No change in the accessibility tree");
 		const clicks = () => sim.calls.filter((call) => call.args[0] === "click").length;
 		const afterFirst = clicks();
