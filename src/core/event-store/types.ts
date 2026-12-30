@@ -41,8 +41,8 @@ export interface EventBase {
 	/** Trace identifier for a user turn, scheduled tick, webhook, or goal run */
 	correlation_id?: string;
 
-	/** Thread this event belongs to (isolation key; one conversation = one thread_id). Events of a thread are visible only to that thread's sessions. */
-	thread_id?: string;
+	/** Session this event belongs to (isolation & concurrency key). */
+	session_id?: string;
 
 	/** Event payload schema version */
 	schema_version: number;
@@ -102,7 +102,7 @@ export type EventType =
 	| "SESSION_FORKED"
 	| "SESSION_JUMPED"
 	| "SESSION_RENAMED"
-	| "THREAD_STATUS_CHANGED"
+	| "SESSION_STATUS_CHANGED"
 	| "SESSION_ENTRY_APPENDED"
 	// Compaction
 	| "COMPACTION_REQUESTED"

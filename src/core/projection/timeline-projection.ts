@@ -68,8 +68,8 @@ export interface TimelineQueryOptions {
 	kinds?: TimelineEntryKind[];
 	/** Maximum number of entries */
 	limit?: number;
-	/** Thread filter (isolation key) */
-	thread_id?: string;
+	/** Session filter (isolation key) */
+	session_id?: string;
 }
 
 // ============================================================================
@@ -124,7 +124,7 @@ export class TimelineProjection {
 	query(options?: TimelineQueryOptions): TimelineEntry[] {
 		const events = this.store.query({
 			types: TIMELINE_EVENT_TYPES,
-			thread_id: options?.thread_id,
+			session_id: options?.session_id,
 		});
 
 		// Also fetch TOOL_EXECUTION_START events for duration calculation

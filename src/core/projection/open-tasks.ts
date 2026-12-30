@@ -11,7 +11,6 @@ export interface OpenTask {
 	status: string;
 	updatedAt: number;
 	sessionId?: string;
-	threadId?: string;
 	nextRunAt?: number;
 }
 
@@ -36,11 +35,11 @@ export function projectOpenTasks(
 			updatedAt: task.updated_at, sessionId: task.session_id,
 		});
 	}
-	for (const { threadId, record } of interactionProjection(store).records.values()) {
+	for (const { sessionId, record } of interactionProjection(store).records.values()) {
 		if (record.status !== "pending" || record.expiresAt <= now) continue;
 		items.push({
 			source: "question", id: record.id, title: record.card.title, status: "awaiting_answer",
-			updatedAt: record.createdAt, threadId,
+			updatedAt: record.createdAt, sessionId,
 		});
 	}
 	for (const task of schedules) {
@@ -56,7 +55,7 @@ export function projectOpenTasks(
 		if (!["queued", "delivering", "delivered"].includes(tell.state)) continue;
 		items.push({
 			source: "delegation", id: tell.messageId, title: `${tell.toDisplayName ?? tell.to} — ${tell.preview}`,
-			status: tell.state, updatedAt: tell.updatedAt, threadId: tell.origin?.threadId, sessionId: tell.origin?.sessionId,
+			status: tell.state, updatedAt: tell.updatedAt, sessionId: tell.origin?.sessionId,
 		});
 	}
 	return items.sort((a, b) => b.updatedAt - a.updatedAt);

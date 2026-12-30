@@ -29,9 +29,8 @@ export interface StoreSetupOptions {
 	storagePath?: string;
 	/** Already-opened store. Caller must exclusively lease its persistence scope. */
 	store?: SessionEventStore;
+	/** Session id to activate (or adopt verbatim if unknown). */
 	sessionId?: string;
-	/** Caller-supplied thread id (multi-tenant isolation). Wins over sessionId. */
-	threadId?: string;
 	forkFrom?: ForkSource;
 }
 
@@ -90,13 +89,8 @@ export function setupEventStore(options: StoreSetupOptions): StoreSetupResult {
 	if (options.store && options.forkFrom && options.forkFrom.workspaceId !== workspaceId) throw Error("Custom storage requires an explicit cross-workspace fork resolver");
 	if (options.forkFrom) {
 		prepareForkedSession({ store, sessionManager, agentDir, source: options.forkFrom });
-	} else if (options.threadId) {
-		// Multi-tenant: bind this facade to the caller's thread. Checked before
-		// sessionId because the thread is the isolation boundary — activating a
-		// session from another thread would defeat it.
-		sessionManager.useThread(options.threadId);
 	} else if (options.sessionId) {
-		sessionManager.switchTo(options.sessionId);
+		sessionManager.useSession(options.sessionId);
 	}
 	return { workspaceId, store, sessionManager, workspaceLock };
 }

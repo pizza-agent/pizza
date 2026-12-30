@@ -15,11 +15,11 @@ interface Turn {
 	outcome?: AgentTurnCompletedEvent["payload"]["reason"];
 }
 
-/** Read across Main threads only. Walking backwards pairs the final answer
- * with the preceding request in its own thread, even across page boundaries. */
+/** Read across Main sessions only. Walking backwards pairs the final answer
+ * with the preceding request in its own session, even across page boundaries. */
 export function collectDreamTurns(store: EventStore, day: DreamDay): Turn[] {
 	const pending = new Map<string, Partial<Turn>>();
-	const threads = new Map<string, Turn[]>();
+	const sessions = new Map<string, Turn[]>();
 	let before: number | undefined;
 	// Upper bound on decoding history, including days of heavy background activity.
 	for (let page = 0; page < 32; page++) {
@@ -29,7 +29,7 @@ export function collectDreamTurns(store: EventStore, day: DreamDay): Turn[] {
 		}) as (UserMessageEvent | AgentMessageEndEvent | AgentTurnCompletedEvent)[];
 		for (const event of events) {
 			if (event.timestamp >= day.end || event.timestamp < day.start) continue;
-			const key = event.thread_id ?? "";
+			const key = event.session_id ?? "";
 			const turn = pending.get(key) ?? {};
 			if (event.type === "AGENT_TURN_COMPLETED") {
 				pending.set(key, { outcome: event.payload.reason });
@@ -42,9 +42,9 @@ export function collectDreamTurns(store: EventStore, day: DreamDay): Turn[] {
 				if (event.actor_id !== "user" || event.payload.interaction_origin === "background") continue;
 				const user = excerpt(event.payload.raw_input ?? event.payload.content, 800);
 				if (!user || /^(?:<message\b|\/|\[|🎙️ \d+s$)/i.test(user)) continue;
-				const list = threads.get(key) ?? [];
-				list.push({ ...turn, conversation: list[0]?.conversation ?? threads.size + 1, user });
-				threads.set(key, list);
+				const list = sessions.get(key) ?? [];
+				list.push({ ...turn, conversation: list[0]?.conversation ?? sessions.size + 1, user });
+				sessions.set(key, list);
 			}
 		}
 		if (events.length < 64 || events[events.length - 1].timestamp < day.start) break;
@@ -55,7 +55,7 @@ export function collectDreamTurns(store: EventStore, day: DreamDay): Turn[] {
 	let remaining = 16_000;
 	for (let i = 0; ; i++) {
 		const previous = turns.length;
-		for (const list of threads.values()) {
+		for (const list of sessions.values()) {
 			const turn = list[i];
 			if (!turn) continue;
 			remaining -= turn.user.length + (turn.reply?.length ?? 0);

@@ -26,10 +26,10 @@ const scope = (extra: Partial<PostgresStorageOptions> = {}): PostgresStorageOpti
 	schema,
 	...extra,
 });
-const message = (content: string, thread_id = "a") => ({
+const message = (content: string, session_id = "a") => ({
 	type: "USER_MESSAGE" as const,
 	actor_id: "user",
-	thread_id,
+	session_id,
 	payload: { content },
 });
 async function open(options: PostgresStorageOptions, projectionPath?: string) {
@@ -57,7 +57,7 @@ describe.skipIf(!url)("PostgresEventStorage against a real server", () => {
 		const options = scope();
 		let store = await open(options);
 		const sessions = new SessionManager(store, store);
-		sessions.useThread("a");
+		sessions.useSession("a");
 		const tricky = "nul\u0000 tab\t quote\" emoji 🍕 \\u0000 literal";
 		const first = store.append({ ...message(tricky), idempotency_key: "k1" });
 		const second = store.append(message("second"));
@@ -68,7 +68,7 @@ describe.skipIf(!url)("PostgresEventStorage against a real server", () => {
 		expect(store.get(second.event_id)?.sequence).toBe(second.sequence);
 		expect(store.append({ ...message("dup"), idempotency_key: "k1" }).event_id).toBe(first.event_id);
 		const reopened = new SessionManager(store, store);
-		reopened.useThread("a");
+		reopened.useSession("a");
 		expect(reopened.getActiveSessionId()).toBe(sessions.getActiveSessionId());
 		await store.closeAsync();
 	});
@@ -166,8 +166,8 @@ describe.skipIf(!url)("PostgresEventStorage against a real server", () => {
 		await storeB.closeAsync();
 	});
 
-	it("rejects events outside the server-enforced thread restriction", async () => {
-		const options = scope({ threadId: "a" });
+	it("rejects events outside the server-enforced session restriction", async () => {
+		const options = scope({ sessionId: "a" });
 		const store = await open(options);
 		const failures: Error[] = [];
 		store.onPersistenceError((error) => failures.push(error));
@@ -199,7 +199,7 @@ describe.skipIf(!url)("PostgresEventStorage against a real server", () => {
 			const path = join(dir, "events.sqlite");
 			const legacy = new SqliteEventStore("ws", path);
 			const legacySessions = new SessionManager(legacy, legacy);
-			legacySessions.useThread("a");
+			legacySessions.useSession("a");
 			const old = legacy.append(message("from sqlite"));
 			const sessionId = legacySessions.getActiveSessionId();
 			const legacyCount = legacy.size;
@@ -212,7 +212,7 @@ describe.skipIf(!url)("PostgresEventStorage against a real server", () => {
 			expect(store.size).toBe(legacyCount);
 			expect(store.get(old.event_id)?.payload).toEqual({ content: "from sqlite" });
 			const sessions = new SessionManager(store, store);
-			sessions.useThread("a");
+			sessions.useSession("a");
 			expect(sessions.getActiveSessionId()).toBe(sessionId);
 			store.append(message("after import"));
 			await store.closeAsync();
@@ -240,16 +240,16 @@ describe.skipIf(!url)("PostgresEventStorage against a real server", () => {
 	});
 
 	it("runs a full runtime prompt with every durable event committed to PostgreSQL", async () => {
-		const options = scope({ threadId: "a" });
+		const options = scope({ sessionId: "a" });
 		const store = await open(options);
 		const sessions = new SessionManager(store, store);
-		sessions.useThread("a");
+		sessions.useSession("a");
 		const runtime = new EventSourcedRuntime({
 			cwd: process.cwd(),
 			store,
 			ownsStore: true,
 			sessionManager: sessions,
-			threadId: "a",
+			sessionId: "a",
 			toolRegistry: { get: () => undefined, list: () => [] },
 			llmClient: {
 				complete: async ({ onChunk }: any) => {

@@ -18,13 +18,13 @@ describe("context audit", () => {
 			actor_id: "user",
 			type: "USER_MESSAGE",
 			payload: { content: "We need to keep the public API stable and only edit source files." },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		store.append({
 			actor_id: "runtime",
 			type: "TOOL_EXECUTION_END",
 			payload: { tool_call_id: "tc1", tool_name: "read", result: [{ type: "text", text: "latest observation" }], is_error: false },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		ctx = {
 			cwd: "/workspace",
@@ -33,10 +33,9 @@ describe("context audit", () => {
 				projection: {
 					getDescriptor: () => ({
 						session_id: "s1",
-						thread_id: "thread-a",
 						workspace_id: "ws1",
-						event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" },
 						created_by: "user_explicit",
+						status: "active",
 						created_at: 0,
 					}),
 				},
@@ -55,7 +54,7 @@ describe("context audit", () => {
 					result: [{ type: "text", text: `recent observation ${i} ` + "x".repeat(800) }],
 					is_error: false,
 				},
-				thread_id: "thread-a",
+				session_id: "s1",
 			});
 		}
 		const audit = auditContext(store.query({}), { pinsBudget: 2000, recentBudget: 100 });

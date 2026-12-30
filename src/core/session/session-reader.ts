@@ -232,29 +232,20 @@ export function readSessionForExport(inputPath: string, agentDir: string = getAg
 		const index = store.getSessionIndex();
 		const findSession = (id: string) => index?.sessions.find((s) => s.session_id === id);
 
-		// Replay a session’s own event range into export entries.
-		const entriesFor = (id: string, depth: number): SessionEntry[] => {
+		// Replay a session's own events (plus zero-copy fork ancestor prefix) into export entries.
+		const entriesFor = (id: string, depth: number, upToEventId?: string): SessionEntry[] => {
 			const sess = findSession(id);
-			// Unknown session → no events. Without this guard the range query
-			// degenerates to "everything" and the export silently mixes in
-			// other sessions’ transcripts (observed live: --export on a
-			// bogus id produced another session’s entries).
 			if (!sess) return [];
-			const start = sess.event_range.start_event_id;
-			const end = sess.event_range.end_event_id;
-			const rangeEvents = store
-				.query({
-					after: start && start !== "ORIGIN" ? start : undefined,
-					before: end && end !== "HEAD" ? end : undefined,
-					types: EXPORT_ENTRY_TYPES,
-				})
-				.filter((event) => !event.thread_id || event.thread_id === sess.thread_id);
+			const upToSeq = upToEventId && upToEventId !== "ORIGIN" ? store.get(upToEventId)?.sequence : undefined;
+			const ownEvents = store.query({
+				session_id: sess.session_id,
+				before_sequence: upToSeq !== undefined ? upToSeq + 1 : undefined,
+				types: EXPORT_ENTRY_TYPES,
+			});
 
 			const out: SessionEntry[] = [];
 			let previousId: string | null = null;
-			for (const event of rangeEvents) {
-				// SESSION_ENTRY_APPENDED belongs to whatever session its payload
-				// names — range membership alone is not proof.
+			for (const event of ownEvents) {
 				if (event.type === "SESSION_ENTRY_APPENDED") {
 					const payload = event.payload as Partial<SessionEntryAppendedPayload>;
 					if (payload.session_id && payload.session_id !== id) continue;
@@ -266,40 +257,26 @@ export function readSessionForExport(inputPath: string, agentDir: string = getAg
 				previousId = entry.id;
 			}
 
-			// A session forked with inherited context reads through its parent:
-			// prepend the context parent’s entries so the export shows the
-			// transcript the session actually saw (mirrors the projection’s
-			// context_parent_session_id chain). parent_session_id is lineage
-			// only: a history-preserving fork already spans the parent’s range,
-			// and a fresh child never saw the parent’s turns.
-			if (sess && depth < 8) {
-				const parentId = sess.context_parent_session_id;
-				if (parentId && parentId !== id) {
-					const parentEntries = entriesFor(parentId, depth + 1);
-					for (const entry of out) if (!entry.parentId) entry.parentId = parentEntries[parentEntries.length - 1]?.id ?? null;
-					return [...parentEntries, ...out];
+			if (depth < 8 && sess.parent_session_id && sess.fork_at_event_id && sess.parent_session_id !== id) {
+				let cutoff = sess.fork_at_event_id;
+				if (upToEventId && upToEventId !== "ORIGIN") {
+					const cSeq = store.get(cutoff)?.sequence;
+					const uSeq = store.get(upToEventId)?.sequence;
+					if (cSeq !== undefined && uSeq !== undefined && uSeq < cSeq) cutoff = upToEventId;
 				}
+				const parentEntries = entriesFor(sess.parent_session_id, depth + 1, cutoff);
+				for (const entry of out) if (!entry.parentId) entry.parentId = parentEntries[parentEntries.length - 1]?.id ?? null;
+				return [...parentEntries, ...out];
 			}
 			return out;
 		};
 
 		let entries = entriesFor(sessionId, 0);
 
-		// Without a session descriptor there is no range — fall back to
-		// "everything between this SESSION_CREATED and the next one" rather
-		// than an empty transcript. A session that IS indexed but has no
-		// entries is genuinely empty and must not take this path, or it would
-		// pick up every later session's events.
 		if (entries.length === 0 && createdEvent && !findSession(sessionId)) {
-			const fallback = store.query({ types: [...EXPORT_ENTRY_TYPES, "SESSION_CREATED"] });
+			const fallback = store.query({ session_id: sessionId, types: EXPORT_ENTRY_TYPES });
 			let previousId: string | null = null;
 			for (const event of fallback) {
-				if (event.sequence <= createdEvent.sequence) continue;
-				if (event.type === "SESSION_CREATED") break;
-				if (event.type === "SESSION_ENTRY_APPENDED") {
-					const payload = event.payload as Partial<SessionEntryAppendedPayload>;
-					if (payload.session_id !== sessionId) continue;
-				}
 				const entry = exportEntryFromEvent(event);
 				if (!entry) continue;
 				entry.parentId = previousId;

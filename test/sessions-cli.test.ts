@@ -54,7 +54,7 @@ function seedWorkspace(): { cwd: string; agentDir: string; firstId: string; seco
 		actor_id: "user",
 		type: "USER_MESSAGE",
 		payload: { content: "Fix the login bug\nplease" },
-		thread_id: first.descriptor.thread_id,
+		session_id: first.descriptor.session_id,
 	});
 	manager.renameSession(first.descriptor.session_id, "Login bug");
 
@@ -64,7 +64,7 @@ function seedWorkspace(): { cwd: string; agentDir: string; firstId: string; seco
 		actor_id: "user",
 		type: "USER_MESSAGE",
 		payload: { content: "Second task" },
-		thread_id: second.descriptor.thread_id,
+		session_id: second.descriptor.session_id,
 	});
 	store.close();
 

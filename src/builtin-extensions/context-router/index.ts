@@ -135,14 +135,7 @@ function parseArgs(args: string[]): ContextArgs {
 function sessionEvents(events: EventBase[], ctx: ExtensionContext): EventBase[] {
 	const descriptor = ctx.sessionManager.projection?.getDescriptor();
 	if (!descriptor) return events;
-	const start = descriptor.event_range.start_event_id === "ORIGIN"
-		? 0
-		: ctx.sessionManager.eventStore?.get(descriptor.event_range.start_event_id)?.sequence ?? 0;
-	const end = descriptor.event_range.end_event_id === "HEAD"
-		? Number.POSITIVE_INFINITY
-		: ctx.sessionManager.eventStore?.get(descriptor.event_range.end_event_id)?.sequence ?? Number.POSITIVE_INFINITY;
-	const thread = descriptor.thread_id;
-	return events.filter((event) => event.sequence >= start && event.sequence <= end && (!thread || event.thread_id === thread));
+	return events.filter((event) => event.session_id === descriptor.session_id);
 }
 
 function asResult(selection: ContextSelection, json: boolean | undefined): AgentToolResult<unknown> {
@@ -181,10 +174,10 @@ export const contextCommand: CliCommandDefinition<ContextArgs> = {
 			throw new Error("_context is unavailable: this session is not backed by an EventStore.");
 		}
 		const descriptor = ctx.sessionManager.projection?.getDescriptor();
-		if (!descriptor?.thread_id) {
-			throw new Error("_context requires an event-store session with a thread id.");
+		if (!descriptor?.session_id) {
+			throw new Error("_context requires an event-store session with a session id.");
 		}
-		const events = sessionEvents(store.query({}), ctx);
+		const events = sessionEvents(store.query({ session_id: descriptor.session_id }), ctx);
 		const memoryStore = new PersonalMemoryStore();
 		const sessionId = descriptor.session_id;
 		const workspaceId = descriptor.workspace_id;

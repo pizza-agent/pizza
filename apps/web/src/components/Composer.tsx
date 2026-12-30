@@ -312,14 +312,13 @@ export function Composer({
 	const [startingVoice, setStartingVoice] = useState(false);
 	const [canDictate, setCanDictate] = useState(true);
 	const sessionId = state?.sessionId;
-	const threadId = state?.threadId;
 	const providerId = state?.model?.provider;
 	const modelId = state?.model?.id;
 	const audioInput = state?.model?.audioInput;
 	const voiceTarget = useMemo(() => ({
-		workspace, sessionId, threadId, providerId, modelId,
-		native: audioInput && providerId && modelId && sessionId ? { provider: providerId, modelId, sessionId, threadId } : undefined,
-	}), [workspace, sessionId, threadId, providerId, modelId, audioInput]);
+		workspace, sessionId, providerId, modelId,
+		native: audioInput && providerId && modelId && sessionId ? { provider: providerId, modelId, sessionId } : undefined,
+	}), [workspace, sessionId, providerId, modelId, audioInput]);
 	const missingLocalModel = state !== null && !state.model && !isRemoteWorkspaceKey(workspace);
 	const voiceDestination = useRef({ target: voiceTarget, onSend, enabled: false });
 	voiceDestination.current = { target: voiceTarget, onSend, enabled: sidecarReady && !sendDisabled && !isRunning && !missingLocalModel };

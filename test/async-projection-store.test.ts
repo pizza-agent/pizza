@@ -6,7 +6,7 @@ import { AsyncProjectionStore } from "../src/core/event-store/async-projection-s
 import type { AsyncEventStorage, EventStorageSnapshot } from "../src/core/event-store/async-storage.js";
 import type { EventBase } from "../src/core/event-store/types.js";
 import { SessionManager } from "../src/core/projection/session-manager.js";
-import { ThreadScopedStore } from "../src/core/event-store/thread-scoped-store.js";
+import { SessionScopedStore } from "../src/core/event-store/session-scoped-store.js";
 import { EventSourcedRuntime } from "../src/core/runtime/runtime.js";
 
 class Backend implements AsyncEventStorage {
@@ -43,7 +43,7 @@ class ResumableBackend extends Backend {
 const message = {
 	type: "USER_MESSAGE" as const,
 	actor_id: "user",
-	thread_id: "a",
+	session_id: "a",
 	payload: { content: "secret from a" },
 };
 
@@ -71,20 +71,20 @@ describe("asynchronous durable storage with synchronous projections", () => {
 		backend.beforeCommit = undefined;
 		await store.closeAsync();
 	});
-	it("rebuilds context and session index after restart, preserving thread isolation and idempotency", async () => {
+	it("rebuilds context and session index after restart, preserving session isolation and idempotency", async () => {
 		const backend = new Backend();
 		let store = await AsyncProjectionStore.open(backend);
 		let sessions = new SessionManager(store, store);
-		sessions.useThread("a");
+		sessions.useSession("a");
 		const sessionId = sessions.getActiveSessionId();
 		const first = store.append({ ...message, idempotency_key: "once" });
 		expect(store.append({ ...message, idempotency_key: "once" }).event_id).toBe(first.event_id);
-		sessions.useThread("b");
-		new ThreadScopedStore(store, "b").append({ ...message, payload: { content: "from b" } });
+		sessions.useSession("b");
+		new SessionScopedStore(store, "b").append({ ...message, payload: { content: "from b" } });
 		await store.closeAsync();
 		store = await AsyncProjectionStore.open(backend);
 		sessions = new SessionManager(store, store);
-		sessions.useThread("a");
+		sessions.useSession("a");
 		expect(sessions.getActiveSessionId()).toBe(sessionId);
 		expect(JSON.stringify(sessions.getActiveSession().buildContext())).toContain("secret from a");
 		expect(JSON.stringify(sessions.getActiveSession().buildContext())).not.toContain("from b");
@@ -114,14 +114,14 @@ describe("asynchronous durable storage with synchronous projections", () => {
 		const backend = new Backend();
 		const store = await AsyncProjectionStore.open(backend);
 		const sessions = new SessionManager(store, store);
-		sessions.useThread("a");
+		sessions.useSession("a");
 		let calls = 0;
 		const runtime = new EventSourcedRuntime({
 			cwd: process.cwd(),
 			store,
 			ownsStore: true,
 			sessionManager: sessions,
-			threadId: "a",
+			sessionId: "a",
 			toolRegistry: { get: () => undefined, list: () => [] },
 			llmClient: {
 				complete: async () => {
@@ -146,14 +146,14 @@ describe("asynchronous durable storage with synchronous projections", () => {
 		const backend = new Backend();
 		const store = await AsyncProjectionStore.open(backend);
 		const sessions = new SessionManager(store, store);
-		sessions.useThread("a");
+		sessions.useSession("a");
 		let executions = 0;
 		const runtime = new EventSourcedRuntime({
 			cwd: process.cwd(),
 			store,
 			ownsStore: true,
 			sessionManager: sessions,
-			threadId: "a",
+			sessionId: "a",
 			toolRegistry: {
 				get: () => ({
 					execute: async () => {
@@ -209,12 +209,12 @@ describe("asynchronous durable storage with synchronous projections", () => {
 	it("commits the merged session index, matching SQLite upsert semantics", async () => {
 		const backend = new Backend();
 		const store = await AsyncProjectionStore.open(backend);
-		const thread = (id: string) => ({ thread_id: id, workspace_id: "ws", created_at: 1, status: "active" as const });
-		store.saveSessionIndex({ threads: [thread("a")], sessions: [], watermark_sequence: 0 });
+		const sess = (id: string) => ({ session_id: id, workspace_id: "ws", created_by: "user_explicit" as const, status: "active" as const, created_at: 1 });
+		store.saveSessionIndex({ sessions: [sess("a")], watermark_sequence: 0 });
 		await store.flush();
-		store.saveSessionIndex({ threads: [thread("b")], sessions: [], watermark_sequence: 0 });
+		store.saveSessionIndex({ sessions: [sess("b")], watermark_sequence: 0 });
 		await store.flush();
-		expect(backend.snapshot.index?.threads.map((t) => t.thread_id).sort()).toEqual(["a", "b"]);
+		expect(backend.snapshot.index?.sessions.map((s) => s.session_id).sort()).toEqual(["a", "b"]);
 		await store.closeAsync();
 	});
 	it("sync close() flushes and releases the backend for legacy dispose() callers", async () => {
@@ -305,12 +305,12 @@ describe("asynchronous durable storage with synchronous projections", () => {
 			withDir(async (path) => {
 				const backend = new ResumableBackend();
 				let store = await AsyncProjectionStore.open(backend, { projectionPath: path, reuseProjection: true });
-				const thread = (id: string) => ({ thread_id: id, workspace_id: "ws", created_at: 1, status: "active" as const });
-				store.saveSessionIndex({ threads: [thread("a")], sessions: [] });
+				const sess = (id: string) => ({ session_id: id, workspace_id: "ws", created_by: "user_explicit" as const, status: "active" as const, created_at: 1 });
+				store.saveSessionIndex({ sessions: [sess("a")] });
 				await store.closeAsync();
-				backend.snapshot.index = { threads: [thread("b")], sessions: [] };
+				backend.snapshot.index = { sessions: [sess("b")] };
 				store = await AsyncProjectionStore.open(backend, { projectionPath: path, reuseProjection: true });
-				expect(store.getSessionIndex()?.threads.map((t) => t.thread_id)).toEqual(["b"]);
+				expect(store.getSessionIndex()?.sessions.map((s) => s.session_id)).toEqual(["b"]);
 				await store.closeAsync();
 			}));
 		it("refuses a non-empty projection file without reuseProjection", () =>

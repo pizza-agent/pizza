@@ -167,10 +167,9 @@ function fillPinnedSessionTargetPatch(
 function getFacadeSessionEvents(facade: SessionFacade, projection: SessionProjection, types?: EventType[]): EventBase[] {
 	const descriptor = projection.getDescriptor();
 	return facade.runtime.store.query({
-		after: descriptor.event_range.start_event_id === "ORIGIN" ? undefined : descriptor.event_range.start_event_id,
-		before: descriptor.event_range.end_event_id === "HEAD" ? undefined : descriptor.event_range.end_event_id,
+		session_id: descriptor.session_id,
 		types,
-	}).filter((event) => !event.thread_id || event.thread_id === descriptor.thread_id);
+	});
 }
 
 function getFacadeForkMessages(facade: SessionFacade, projection: SessionProjection): Array<{ entryId: string; text: string }> {
@@ -613,7 +612,7 @@ function getFacadeSessionState(facade: SessionFacade, projection: SessionProject
 	}
 
 	const runningSessionIds = facade.runtime.getRunningSessionIds();
-	const isStreaming = facade.runtime.isSessionRunning(descriptor.session_id, descriptor.thread_id);
+	const isStreaming = facade.runtime.isSessionRunning(descriptor.session_id);
 
 	return {
 		capabilities: {
@@ -630,7 +629,6 @@ function getFacadeSessionState(facade: SessionFacade, projection: SessionProject
 		sessionFile: makeSessionRef(descriptor.workspace_id, descriptor.session_id),
 		sessionId: descriptor.session_id,
 		sessionTitle,
-		threadId: descriptor.thread_id,
 		autoCompactionEnabled: facade.settingsManager.getCompactionEnabled(),
 		messageCount: messages.length,
 		pendingMessageCount: 0,
@@ -784,18 +782,15 @@ export async function runRpcModeWithFacade(
 			const manager = facade.runtime.sessionManager;
 			if (!manager || !task.sessionId || !manager.getSession(task.sessionId)) return;
 			const previous = manager.getActiveSessionId();
-			const target = manager.resolveSwitchTargetSession(task.sessionId);
-			const background = { closePrevious: "never", background: true } as const;
+			const background = { background: true } as const;
 			try {
-				manager.switchToExistingSession(target.session_id, "process completion", background);
-				const writable = manager.ensureActiveSessionWritable("process completion");
-				if (!writable) return;
+				manager.switchToExistingSession(task.sessionId, "process completion", background);
 				facade.runtime.refreshSystemPromptForCurrentSession();
 				const message = processFollowUpPrompt(task);
-				await facade.prompt(message, undefined, undefined, { source: "agent", threadId: writable.thread_id });
+				await facade.prompt(message, undefined, undefined, { source: "agent", sessionId: task.sessionId });
 			} finally {
 				const restoreTo = foregroundSession?.getDescriptor().session_id ?? previous;
-				if (restoreTo && restoreTo !== target.session_id && manager.getActiveSessionId() !== restoreTo) {
+				if (restoreTo && restoreTo !== task.sessionId && manager.getActiveSessionId() !== restoreTo) {
 					manager.switchToExistingSession(restoreTo, "process notification delivered", background);
 					facade.runtime.refreshSystemPromptForCurrentSession();
 				}
@@ -818,8 +813,8 @@ export async function runRpcModeWithFacade(
 			if (target.kind === "new") {
 				previousActiveSessionId = sessionManager?.getActiveSessionId();
 				try {
-					sessionManager?.createThread(target.purpose || undefined, "schedule");
-					const newSessionId = sessionManager?.getActiveSessionId();
+					const created = sessionManager?.createSession("schedule", target.purpose || undefined);
+					const newSessionId = created?.session_id;
 					if (!newSessionId) {
 						return { error: "sessionManager unavailable; cannot create new session" };
 					}
@@ -837,7 +832,6 @@ export async function runRpcModeWithFacade(
 				previousActiveSessionId = sessionManager.getActiveSessionId();
 				try {
 					sessionManager.switchToExistingSession(target.sessionId, reason, {
-						closePrevious: "never",
 						background: true,
 					});
 					facade.runtime.refreshSystemPromptForCurrentSession();
@@ -864,7 +858,6 @@ export async function runRpcModeWithFacade(
 				if ((target.kind === "new" || target.kind === "pinned") && restoreTo && sessionManager) {
 					try {
 						sessionManager.switchToExistingSession(restoreTo, `${reason} complete`, {
-							closePrevious: target.kind === "new" ? "always" : "never",
 							background: true,
 						});
 						facade.runtime.refreshSystemPromptForCurrentSession();
@@ -1266,21 +1259,18 @@ export async function runRpcModeWithFacade(
 				return success(id, "delegation_reply");
 			case "prompt_audio": {
 				const desc = displayedSession().getDescriptor();
-				if (
-					foregroundSession ||
-					(desc.event_range.end_event_id === "HEAD" && facade.runtime.isThreadRunning(desc.thread_id))
-				) {
+				if (foregroundSession || facade.runtime.isSessionRunning(desc.session_id)) {
 					return error(id, command.type, "Agent is busy");
 				}
 				const model = facade.modelRegistry?.find(facade.model.provider, facade.model.model_id);
 				if (!model || model.id !== command.modelId || model.provider !== command.provider ||
-					desc.session_id !== command.sessionId || (command.threadId && desc.thread_id !== command.threadId)) {
+					desc.session_id !== command.sessionId) {
 					return error(id, command.type, "Voice target changed. Record again.");
 				}
 				try {
 					const turn = beginAudioTurn(facade.runtime, model, command.audioB64);
 					trackForegroundPrompt(
-						facade.prompt(turn.label, undefined, undefined, { threadId: desc.thread_id })
+						facade.prompt(turn.label, undefined, undefined, { sessionId: desc.session_id })
 							.catch(e => output(error(id, command.type, e instanceof Error ? e.message : String(e))))
 							.finally(() => { turn.finish(); }),
 					);
@@ -1291,25 +1281,18 @@ export async function runRpcModeWithFacade(
 			}
 
 			case "prompt": {
-				// Reject up-front when THIS session's thread is already running.
-				// Prompts in other sessions (different threads or closed historical
-				// sessions that open a continuation thread) run immediately without
-				// blocking on another session's in-flight turn.
 				const targetDesc = displayedSession().getDescriptor();
 				if (foregroundSession) {
-					const threadId = targetDesc.thread_id;
+					const sessionId = targetDesc.session_id;
 					void enqueueSessionWork(
-						() => facade.prompt(command.message, toEventImages(command.images), toEventFiles(command.files), { threadId }),
+						() => facade.prompt(command.message, toEventImages(command.images), toEventFiles(command.files), { sessionId }),
 						false,
 					).catch((e: unknown) => {
 						output(error(id, "prompt", e instanceof Error ? e.message : String(e)));
 					});
 					return success(id, "prompt");
 				}
-				if (
-					targetDesc.event_range.end_event_id === "HEAD" &&
-					facade.runtime.isThreadRunning(targetDesc.thread_id)
-				) {
+				if (facade.runtime.isSessionRunning(targetDesc.session_id)) {
 					return error(id, "prompt", "agent is already processing a prompt; use steer or follow_up to queue");
 				}
 				trackForegroundPrompt(
@@ -1326,37 +1309,35 @@ export async function runRpcModeWithFacade(
 			case "follow_up": {
 				const images = toEventImages(command.images);
 				const files = toEventFiles(command.files);
-				const displayedThreadId = displayedSession().getDescriptor().thread_id;
+				const displayedSessionId = displayedSession().getDescriptor().session_id;
 				if (foregroundSession) {
-					// A desktop user typed into the visible conversation while the
-					// runtime was temporarily running another conversation.
-					void enqueueSessionWork(() => facade.prompt(command.message, images, files, { threadId: displayedThreadId }), false)
+					void enqueueSessionWork(() => facade.prompt(command.message, images, files, { sessionId: displayedSessionId }), false)
 						.catch((e: unknown) => output(error(id, command.type, e instanceof Error ? e.message : String(e))));
 				} else if (command.type === "steer") {
-					facade.steer(command.message, images, files, displayedThreadId);
+					facade.steer(command.message, images, files, displayedSessionId);
 				} else {
-					facade.followUp(command.message, images, files, displayedThreadId);
+					facade.followUp(command.message, images, files, displayedSessionId);
 				}
 				return command.type === "steer" ? success(id, "steer") : success(id, "follow_up");
 			}
 
 			case "get_queued_messages":
 				return success(id, "get_queued_messages", {
-					entries: facade.getQueuedEntries(displayedSession().getDescriptor().thread_id),
+					entries: facade.getQueuedEntries(displayedSession().getDescriptor().session_id),
 				});
 
 			case "cancel_queued_message":
 				return success(id, "cancel_queued_message", {
-					removed: facade.cancelQueuedMessage(command.sourceEventId, displayedSession().getDescriptor().thread_id),
+					removed: facade.cancelQueuedMessage(command.sourceEventId, displayedSession().getDescriptor().session_id),
 				});
 
 			case "steer_queued_message":
 				return success(id, "steer_queued_message", {
-					promoted: facade.steerQueuedMessage(command.sourceEventId, displayedSession().getDescriptor().thread_id),
+					promoted: facade.steerQueuedMessage(command.sourceEventId, displayedSession().getDescriptor().session_id),
 				});
 
 			case "abort":
-				facade.abort(displayedSession().getDescriptor().thread_id);
+				facade.abort(displayedSession().getDescriptor().session_id);
 				return success(id, "abort");
 
 			case "get_state":
@@ -1391,20 +1372,18 @@ export async function runRpcModeWithFacade(
 			case "interaction_respond": {
 				const ctx = facade.extensionRunner?.createContext();
 				const store = ctx?.sessionManager.eventStore;
-				const threadId = displayedSession().getDescriptor().thread_id;
+				const sessionId = displayedSession().getDescriptor().session_id;
 				if (!store || !facade.extensionRunner?.getAllRegisteredCliCommands().some((c) => c.name === "_interact")) {
 					throw new Error("Interaction capability is unavailable");
 				}
 				if (command.type === "interaction_list") {
 					interactionDelivery?.resume();
-					return success(id, "interaction_list", listInteractions(store, threadId));
+					return success(id, "interaction_list", listInteractions(store, sessionId));
 				}
-				const result = answerInteraction(store, threadId, command.requestId, command.answer, {deliveryRequired:true});
+				const result = answerInteraction(store, sessionId, command.requestId, command.answer, { deliveryRequired: true });
 				await store.flush?.();
 				if (facade.mainAgent && !result.duplicate) {
-					// A concurrent profile edit must never block answer delivery.
-					// The next turn sees the current identity and the selected option.
-					await saveMainGreetingChoice(facade.mainAgent, store, threadId, result.record).catch(() => {});
+					await saveMainGreetingChoice(facade.mainAgent, store, sessionId, result.record).catch(() => {});
 				}
 				interactionDelivery?.resume();
 				return success(id, "interaction_respond", result);
@@ -1444,12 +1423,12 @@ export async function runRpcModeWithFacade(
 					return greet("interactions_unavailable");
 				}
 				const store = facade.extensionRunner.createContext().sessionManager.eventStore;
-				const threadId = facade.runtime.getProjection().getDescriptor().thread_id;
+				const sessionId = facade.runtime.getProjection().getDescriptor().session_id;
 				if (store) {
-					const pending = listInteractions(store, threadId).find((record) => record.status === "pending");
+					const pending = listInteractions(store, sessionId).find((record) => record.status === "pending");
 					if (pending) {
-						if (!isMainGreetingCard(store, threadId, pending)) return greet("busy");
-						answerInteraction(store, threadId, pending.id, { kind: "skip" });
+						if (!isMainGreetingCard(store, sessionId, pending)) return greet("busy");
+						answerInteraction(store, sessionId, pending.id, { kind: "skip" });
 					}
 				}
 				setMainGreetingPending(main.mainDir, false);
@@ -1565,7 +1544,6 @@ export async function runRpcModeWithFacade(
 				const all = built.messages;
 				const structureToken = [
 					descriptor.session_id,
-					descriptor.thread_id ?? "",
 					descriptor.summary_event_id ?? "",
 				].join("|");
 				const drifted = command.structureToken !== undefined && command.structureToken !== structureToken;
@@ -1619,7 +1597,7 @@ export async function runRpcModeWithFacade(
 				const desc = sessionManager.switchToExistingSession(
 					resolveSessionId(facade, command.sessionPath),
 					command.reason,
-					busy ? { closePrevious: "never", preserveRunningTurn: true } : undefined,
+					busy ? { preserveRunningTurn: true } : undefined,
 				);
 				if (foregroundSession) {
 					foregroundSession = sessionManager.getSessionProjection(desc.session_id) ?? foregroundSession;
@@ -1706,15 +1684,11 @@ export async function runRpcModeWithFacade(
 							historyTreeCache.clear();
 							historyTreeCacheSeq = store.head_sequence;
 						}
-						const runningVisibleIds = new Set(
-							facade.runtime
-								.getRunningSessionIds()
-								.map((sid) => sessionManager.getSession(sid)?.context_parent_session_id ?? sid),
-						);
+						const runningIds = new Set(facade.runtime.getRunningSessionIds());
 						const annotateStreaming = (list: ReturnType<typeof buildHistoryTreeNodes>) =>
-							runningVisibleIds.size === 0
+							runningIds.size === 0
 								? list
-								: list.map((node) => (runningVisibleIds.has(node.session_id) ? { ...node, is_streaming: true } : node));
+								: list.map((node) => (runningIds.has(node.session_id) ? { ...node, is_streaming: true } : node));
 						const cacheKey = `${displayedSession().getDescriptor().session_id}:${command.query ?? ""}`;
 						const cached = historyTreeCache.get(cacheKey);
 						if (cached) {
@@ -1761,11 +1735,10 @@ export async function runRpcModeWithFacade(
 					}
 					case "switch": {
 						const busy = hasActiveTurn();
-						const target = sessionManager.resolveSwitchTargetSession(command.sessionId);
 						const desc = sessionManager.switchToExistingSession(
-							target.session_id,
+							command.sessionId,
 							command.reason,
-							busy ? { closePrevious: "never", preserveRunningTurn: true } : undefined,
+							busy ? { preserveRunningTurn: true } : undefined,
 						);
 						if (foregroundSession) {
 							foregroundSession = sessionManager.getSessionProjection(desc.session_id) ?? foregroundSession;
@@ -1781,13 +1754,7 @@ export async function runRpcModeWithFacade(
 						const result = sessionManager.jumpToSession(
 							command.sessionId,
 							command.reason,
-							busy
-								? {
-									closePrevious: "never",
-									preserveRunningTurn: true,
-									busyThreadIds: facade.runtime.getRunningThreadIds(),
-								}
-								: undefined,
+							busy ? { preserveRunningTurn: true } : undefined,
 						);
 						if (foregroundSession) {
 							foregroundSession = sessionManager.getSessionProjection(result.descriptor.session_id) ?? foregroundSession;
@@ -1801,17 +1768,9 @@ export async function runRpcModeWithFacade(
 					}
 					case "fork": {
 						const busy = hasActiveTurn();
-						const source = sessionManager.getSession(command.sessionId);
-						const busyThreads = busy ? facade.runtime.getRunningThreadIds() : undefined;
 						const desc = sessionManager.forkFromSession(command.sessionId, {
 							preserveHistory: false,
-							...(busy
-								? {
-									newThread: Boolean(source && busyThreads?.has(source.thread_id)),
-									closePrevious: "never",
-									preserveRunningTurn: true,
-								}
-								: {}),
+							...(busy ? { preserveRunningTurn: true } : {}),
 						});
 						if (foregroundSession) {
 							foregroundSession = sessionManager.getSessionProjection(desc.session_id) ?? foregroundSession;
@@ -1848,7 +1807,7 @@ export async function runRpcModeWithFacade(
 						timestamp: e.timestamp,
 						actor_id: e.actor_id,
 						caused_by: e.caused_by,
-						thread_id: e.thread_id,
+						session_id: e.session_id,
 						payload: e.payload,
 					})),
 				});
@@ -2015,23 +1974,12 @@ export async function runRpcModeWithFacade(
 				return success(id, "set_network", { network: facade.settingsManager.getNetworkSettings() });
 			}
 		case "new_session": {
-			// Long-lived agents cache skills from process start; pick up skills
-			// added/removed on disk so each new conversation sees the current set.
 			await refreshSkillsFromDisk(facade);
 			const sessionManager = facade.runtime.sessionManager;
-			let sessionId = "";
-			if (sessionManager && hasActiveTurn()) {
-				// Isolate the new conversation in a fresh thread so any in-flight turn
-				// keeps streaming into its own session without closing or stealing its tail.
-				sessionManager.createThread(undefined, "user_explicit");
-				sessionId = sessionManager.getActiveSessionId() ?? "";
-				if (foregroundSession && sessionId) {
-					foregroundSession = sessionManager.getSessionProjection(sessionId) ?? foregroundSession;
-				}
-				facade.runtime.refreshSystemPromptForCurrentSession();
-			} else {
-				const desc = facade.runtime.createSession();
-				sessionId = desc?.session_id ?? sessionManager?.getActiveSessionId() ?? "";
+			const desc = facade.runtime.createSession();
+			const sessionId = desc?.session_id ?? sessionManager?.getActiveSessionId() ?? "";
+			if (foregroundSession && sessionId) {
+				foregroundSession = sessionManager?.getSessionProjection(sessionId) ?? foregroundSession;
 			}
 			return success(id, "new_session", { sessionId });
 		}
@@ -2508,12 +2456,7 @@ export async function runRpcModeWithFacade(
 		: undefined;
 	interactionDelivery?.resume();
 	const unsubscribeEvents = facade.subscribe((event) => {
-		const isStructural = event.type.startsWith("SESSION_") || event.type.startsWith("THREAD_");
-		const existingSessionId = (event as { session_id?: string }).session_id;
-		const runningSessionId = !isStructural && !existingSessionId && event.thread_id
-			? facade.runtime.getRunningSessionForThread(event.thread_id)
-			: undefined;
-		output(runningSessionId ? { ...event, session_id: runningSessionId } : event);
+		output(event);
 	});
 	const unsubscribePet = petService.subscribe((snapshot) => output({ type: "pet_state", ...snapshot }));
 	unsubscribe = () => { unsubscribeEvents(); unsubscribePet(); };

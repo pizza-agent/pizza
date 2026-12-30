@@ -13,16 +13,16 @@ export function attachPetToSession(events: PetEventSource, contributions?: PetCo
 	const approvals = new Set<string>();
 	const interactions = new Map<string, ReturnType<typeof setTimeout>>();
 	const tools = new Map<string, Set<string>>();
-	const activeThreads = new Map<string, PetActivityMood>();
-	const threadKeyOf = (event: EventBase) => event.thread_id ?? "__default";
+	const activeSessions = new Map<string, PetActivityMood>();
+	const sessionKeyOf = (event: EventBase) => event.session_id ?? "__default";
 	const hasTools = () => {
 		for (const set of tools.values()) if (set.size > 0) return true;
 		return false;
 	};
 	const activeMood = (): PetActivityMood | null => {
-		if (activeThreads.size === 0) return null;
+		if (activeSessions.size === 0) return null;
 		let mood: PetActivityMood = "thinking";
-		for (const m of activeThreads.values()) {
+		for (const m of activeSessions.values()) {
 			if (m === "working") return "working";
 			if (m === "speaking") mood = "speaking";
 		}
@@ -30,17 +30,17 @@ export function attachPetToSession(events: PetEventSource, contributions?: PetCo
 	};
 	const publish = () => petService.setActivity(session,
 		approvals.size || interactions.size ? "waiting" : hasTools() ? "working" : activeMood());
-	const clearThread = (key: string) => {
-		activeThreads.delete(key);
+	const clearSession = (key: string) => {
+		activeSessions.delete(key);
 		tools.delete(key);
-		if (activeThreads.size === 0) {
+		if (activeSessions.size === 0) {
 			approvals.clear();
 			for (const timer of interactions.values()) clearTimeout(timer);
 			interactions.clear();
 		}
 	};
 	const clearAll = () => {
-		activeThreads.clear();
+		activeSessions.clear();
 		approvals.clear();
 		for (const timer of interactions.values()) clearTimeout(timer);
 		interactions.clear();
@@ -52,23 +52,23 @@ export function attachPetToSession(events: PetEventSource, contributions?: PetCo
 			tool_call_id?: string; is_error?: boolean; reason?: string;
 			requestId?: string; expiresAt?: number;
 		} | undefined;
-		const key = threadKeyOf(event);
+		const key = sessionKeyOf(event);
 		switch (event.type) {
 			case "AGENT_TURN_START":
 			case "LLM_CALL_REQUESTED":
 			case "AGENT_THINKING_START":
-				activeThreads.set(key, "thinking");
+				activeSessions.set(key, "thinking");
 				break;
 			case "AGENT_MESSAGE_CHUNK": {
 				const kind = payload?.chunk?.kind;
-				if (kind === "text_start" || kind === "text_delta") activeThreads.set(key, "speaking");
-				else if (kind === "thinking_start" || kind === "thinking_delta") activeThreads.set(key, "thinking");
-				else if (kind === "toolcall_start") activeThreads.set(key, "working");
+				if (kind === "text_start" || kind === "text_delta") activeSessions.set(key, "speaking");
+				else if (kind === "thinking_start" || kind === "thinking_delta") activeSessions.set(key, "thinking");
+				else if (kind === "toolcall_start") activeSessions.set(key, "working");
 				else return;
 				break;
 			}
 			case "AGENT_MESSAGE_END":
-				if (activeThreads.has(key)) activeThreads.set(key, "thinking");
+				if (activeSessions.has(key)) activeSessions.set(key, "thinking");
 				break;
 			case "INTENT_TOOL_CALL":
 			case "INTENT_FILE_EDIT":
@@ -92,43 +92,41 @@ export function attachPetToSession(events: PetEventSource, contributions?: PetCo
 				if (payload?.requestId) { clearTimeout(interactions.get(payload.requestId)); interactions.delete(payload.requestId); }
 				break;
 			case "TOOL_EXECUTION_START":
-				// Session-scoped approval can bypass USER_APPROVAL for this intent.
 				if (event.caused_by) approvals.delete(event.caused_by);
 				if (payload?.tool_call_id) {
 					let set = tools.get(key);
 					if (!set) { set = new Set(); tools.set(key, set); }
 					set.add(payload.tool_call_id);
 				}
-				activeThreads.set(key, "working");
+				activeSessions.set(key, "working");
 				break;
 			case "TOOL_EXECUTION_END":
-				// Rejections and hook failures can finish without ever starting a tool.
 				if (event.caused_by) approvals.delete(event.caused_by);
 				if (payload?.tool_call_id) tools.get(key)?.delete(payload.tool_call_id);
-				if (activeThreads.has(key)) activeThreads.set(key, "thinking");
+				if (activeSessions.has(key)) activeSessions.set(key, "thinking");
 				if (payload?.is_error) petService.dispatch("tool_error");
 				break;
 			case "COMPACTION_START":
-				activeThreads.set(key, "thinking");
+				activeSessions.set(key, "thinking");
 				break;
 			case "COMPACTION_END":
 				petService.dispatch("compaction");
 				break;
 			case "USER_INTERRUPT":
-				clearThread(key);
-				if (activeThreads.size === 0) petService.dispatch("turn_cancel");
+				clearSession(key);
+				if (activeSessions.size === 0) petService.dispatch("turn_cancel");
 				break;
 			case "AGENT_TURN_COMPLETED":
-				if (payload?.reason === "interaction_pending") { activeThreads.delete(key); tools.delete(key); }
+				if (payload?.reason === "interaction_pending") { activeSessions.delete(key); tools.delete(key); }
 				else {
-					clearThread(key);
-					if (activeThreads.size === 0) {
+					clearSession(key);
+					if (activeSessions.size === 0) {
 						petService.dispatch(payload?.reason === "error" || payload?.reason === "loop_detected" ? "tool_error" : payload?.reason === "aborted" ? "turn_cancel" : "turn_end");
 					}
 				}
 				break;
 			case "AGENT_ERROR":
-				clearThread(key);
+				clearSession(key);
 				petService.dispatch("tool_error");
 				break;
 			default: return;

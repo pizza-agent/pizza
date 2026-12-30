@@ -30,25 +30,25 @@ export class InteractionDelivery {
 	}
 	resume() {
 		if (this.disposed) return;
-		const threadId = this.facade.runtime.getProjection().getDescriptor().thread_id;
+		const sessionId = this.facade.runtime.getProjection().getDescriptor().session_id;
 		const projection = interactionProjection(this.store);
 		for (const [id, entry] of projection.records) {
 			if (
-				entry.threadId !== threadId ||
+				entry.sessionId !== sessionId ||
 				!projection.pendingDelivery.has(id) ||
 				projection.delivered.has(id) ||
 				this.inFlight.has(id)
 			)
 				continue;
-			const runningThreads = this.facade.runtime.getRunningThreadIds?.();
-			if (this.facade.isRunning && (!runningThreads || runningThreads.size === 0 || runningThreads.has(threadId))) {
+			const runningSessions = this.facade.runtime.getRunningSessionIds?.();
+			if (this.facade.isRunning && (!runningSessions || runningSessions.length === 0 || runningSessions.includes(sessionId))) {
 				this.schedule();
 				return;
 			}
 			this.inFlight.add(id);
-			// A single active thread receives answers serially; never switch the UI's thread to deliver.
+			// A single active session receives answers serially; never switch the UI's session to deliver.
 			void this.facade
-				.prompt(interactionReplyMessage(entry.record), undefined, undefined, { source: "interaction", threadId })
+				.prompt(interactionReplyMessage(entry.record), undefined, undefined, { source: "interaction", sessionId })
 				.then(() => {
 					this.inFlight.delete(id);
 					if (this.disposed) return;

@@ -2,7 +2,9 @@
  * Session Projection
  *
  * Session is a query view over EventStore, not a data holder.
- * Builds LLM context from event queries.
+ * Every event carries `session_id`; forks prepend parent context up to
+ * `fork_at_event_id` (same workspace) or `source_ref` (cross workspace)
+ * without copying events.
  */
 
 import type { AgentMessage } from "../agent/types.js";
@@ -36,16 +38,10 @@ const CONTEXT_RELEVANT_EVENT_TYPES: EventType[] = [
 // ============================================================================
 
 /**
- * SessionProjection builds LLM context from EventStore queries.
- *
- * Session is a projection/view over events, not a data holder.
- * Multiple sessions can coexist - same events can belong to multiple session views.
- */
-/**
  * Resolve a cross-workspace fork source into a built context (zero-copy fork).
  * Injected by SessionManager — the projection itself never opens foreign
  * stores. Returns undefined when the source cannot be resolved (workspace
- * deleted, session missing): context then degrades to the session's own range.
+ * deleted, session missing): context then degrades to the session's own events.
  */
 export type ResolveSourceContext = (ref: SessionSourceRef) => BuiltContext | undefined;
 
@@ -55,14 +51,13 @@ export class SessionProjection {
 	readonly descriptor: SessionDescriptor;
 
 	/**
-	 * buildContext() re-scans the whole session event range and re-parses every
-	 * payload — for a long session that is MBs of work, repeated per footer
-	 * render, per get_state, and per turn. Events are append-only, so the built
-	 * result is valid until the persisted store head changes or the descriptor is
-	 * mutated. Cache the last result keyed on both.
+	 * buildContext() scans the session's events and parses payloads — cache
+	 * until the store head changes or the descriptor is mutated.
 	 */
-	private _contextCache: { head: string | undefined; maxTokens: number | undefined; value: BuiltContext } | undefined;
-	/** Frozen parent/source contexts are immutable; cache them per descriptor. */
+	private _contextCache:
+		| { head: string | undefined; maxTokens: number | undefined; upTo: string | undefined; value: BuiltContext }
+		| undefined;
+	/** Frozen parent/source fork prefixes are immutable; cache them per descriptor. */
 	private _parentContextCache: { key: string; value: BuiltContext | undefined } | undefined;
 	private _sourceContextCache: { key: string; value: BuiltContext | undefined } | undefined;
 
@@ -79,52 +74,50 @@ export class SessionProjection {
 	 * Build LLM-usable context message list.
 	 *
 	 * Logic:
-	 * 1. Query all context-relevant events from event_range
-	 * 2. If summary_event_id exists, inject compaction summary first
-	 * 3. Convert events to AgentMessage[] format
-	 * 4. Apply token budget truncation if needed
+	 * 1. Prepend cross-workspace `source_ref` or same-workspace `parent_session_id`
+	 *    context up to `fork_at_event_id` (zero-copy fork)
+	 * 2. Query own context-relevant events tagged with `session_id` (clamped by
+	 *    `up_to_event_id` when invoked as a fork ancestor)
+	 * 3. Apply compaction boundary / summary injection
+	 * 4. Convert events to AgentMessage[] and sanitize tool pairing
+	 * 5. Apply token budget truncation if needed
 	 */
 	buildContext(options?: BuildContextOptions): BuiltContext {
-		// head is read from SQLite: the local sequence allocator does not advance
-		// when another process writes to the same workspace.
 		const cacheKey = this.store.head;
-		if (this._contextCache && this._contextCache.head === cacheKey && this._contextCache.maxTokens === options?.max_tokens) {
+		const upTo = options?.up_to_event_id;
+		if (
+			this._contextCache &&
+			this._contextCache.head === cacheKey &&
+			this._contextCache.maxTokens === options?.max_tokens &&
+			this._contextCache.upTo === upTo
+		) {
 			return this._contextCache.value;
 		}
-		// Zero-copy cross-workspace fork: prepend the SOURCE workspace's context
-		// (read-only, via the injected resolver) instead of cloned events. The
-		// source is frozen — cache the resolution (including failures) so a
-		// missing source store isn't re-probed on every build.
+
 		let sourceContext: BuiltContext | undefined;
 		const srcRef = this.descriptor.source_ref;
 		if (srcRef && this.resolveSourceContext) {
-			const srcKey = `${srcRef.workspace_id}|${srcRef.session_id}`;
+			const srcKey = `${srcRef.workspace_id}|${srcRef.session_id}|${srcRef.fork_at_event_id}`;
 			sourceContext = this._sourceContextCache?.key === srcKey
 				? this._sourceContextCache.value
 				: (this._sourceContextCache = { key: srcKey, value: this.resolveSourceContext(srcRef) }).value;
 		}
 
-		const parentContext = this._buildContextParent(options);
-		const { start, end } = this._getEventRange();
+		const parentContext = this._buildForkParent(options);
+		const upToSeq = this._resolveUpToSequence(upTo);
 		const rawEvents = this.store.query({
-			after: start,
-			before: end,
+			session_id: this.descriptor.session_id,
+			before_sequence: upToSeq !== undefined ? upToSeq + 1 : undefined,
 			types: CONTEXT_RELEVANT_EVENT_TYPES,
-		}).filter((e) => !e.thread_id || e.thread_id === this.descriptor.thread_id);
+		});
 		const events = this._applyCompactionBoundary(rawEvents);
 
-		// Repair tool_use ↔ tool_result pairing: interleaved turns (concurrent
-		// reactors) and crash-truncated executions can leave toolResults that do
-		// not directly follow their assistant tool_use message — strict providers
-		// (Anthropic/Bedrock) reject the whole request for that. The sanitizer
-		// repositions/drops/synthesizes so any log yields a well-formed context.
 		let messages = sanitizeToolPairing([
 			...(sourceContext?.messages ?? []),
 			...(parentContext?.messages ?? []),
 			...eventsToMessages(events),
 		]);
 
-		// Inject compaction summary if present
 		if (this.descriptor.summary_event_id) {
 			const summaryAlreadyInRange = events.some((event) => event.event_id === this.descriptor.summary_event_id);
 			const summaryEvent = this.store.get(this.descriptor.summary_event_id);
@@ -133,7 +126,6 @@ export class SessionProjection {
 					summary: string;
 					tokens_before: number;
 				};
-				// Use compactionSummary message type
 				messages.unshift({
 					role: "compactionSummary",
 					summary: summaryPayload.summary,
@@ -143,7 +135,6 @@ export class SessionProjection {
 			}
 		}
 
-		// Apply token budget if specified
 		if (options?.max_tokens) {
 			messages = sanitizeToolPairing(this._truncateByTokens(messages, options.max_tokens));
 		}
@@ -154,26 +145,28 @@ export class SessionProjection {
 			descriptor: this.descriptor,
 			contextPrefixEventCount: (sourceContext?.events.length ?? 0) + (parentContext?.events.length ?? 0),
 		};
-		this._contextCache = { head: cacheKey, maxTokens: options?.max_tokens, value: built };
+		this._contextCache = { head: cacheKey, maxTokens: options?.max_tokens, upTo, value: built };
 		return built;
 	}
 
 	/**
 	 * Get timeline view for UI display.
 	 *
-	 * Returns all events in the session's event range, ordered by time.
+	 * Returns all events in this session (preceded by fork ancestor timeline up to
+	 * `fork_at_event_id`), ordered by sequence.
 	 */
-	getTimeline(): TimelineEntry[] {
-		const parent = this._getContextParentDescriptor();
-		const parentTimeline = parent
-			? new SessionProjection(this.store, parent, this.resolveSession).getTimeline()
+	getTimeline(upToEventId?: string): TimelineEntry[] {
+		const parent = this._getForkParentDescriptor();
+		const parentCutoff = this._effectiveParentCutoff(upToEventId);
+		const parentTimeline = parent && parentCutoff
+			? new SessionProjection(this.store, parent, this.resolveSession, this.resolveSourceContext).getTimeline(parentCutoff)
 			: [];
-		const { start, end } = this._getEventRange();
+		const upToSeq = this._resolveUpToSequence(upToEventId);
 		const events = this.store.query({
-			after: start,
-			before: end,
+			session_id: this.descriptor.session_id,
+			before_sequence: upToSeq !== undefined ? upToSeq + 1 : undefined,
 			reverse: false,
-		}).filter((e) => !e.thread_id || e.thread_id === this.descriptor.thread_id);
+		});
 
 		return [...parentTimeline, ...events.map((e) => ({
 			event_id: e.event_id,
@@ -186,16 +179,12 @@ export class SessionProjection {
 		}))];
 	}
 
-	/**
-	 * Get the session descriptor.
-	 */
+	/** Get the session descriptor. */
 	getDescriptor(): SessionDescriptor {
 		return this.descriptor;
 	}
 
-	/**
-	 * Update the session descriptor.
-	 */
+	/** Update the session descriptor and invalidate caches. */
 	updateDescriptor(updates: Partial<SessionDescriptor>): void {
 		Object.assign(this.descriptor, updates);
 		this._contextCache = undefined;
@@ -204,68 +193,62 @@ export class SessionProjection {
 	}
 
 	/**
-	 * Fork: create a new session VIEW starting at a specific event.
-	 *
-	 * This is a branch view, not a rewind: the forked range is
-	 * [at_event_id → HEAD] (exclusive of the fork point), so events that
-	 * came after at_event_id remain inside the view. Because the event log
-	 * is immutable and a session range is one contiguous span, "drop
-	 * everything after point E and continue from there" cannot be
-	 * expressed — the descendants of E are unavoidable. If a true rewind
-	 * is ever wanted, it needs a different mechanism (e.g. a summary
-	 * boundary or an exclusion set), not a wider range.
+	 * Fork: create a new session descriptor that inherits this session's context
+	 * up to AND INCLUDING `at_event_id` (zero-copy rewind/branch).
 	 */
 	fork(at_event_id: string): SessionDescriptor {
 		return {
 			session_id: this._generateSessionId(),
-			thread_id: this.descriptor.thread_id,
 			workspace_id: this.store.workspace_id,
-			event_range: {
-				start_event_id: at_event_id,
-				end_event_id: "HEAD",
-			},
 			created_by: "fork",
+			status: "active",
 			parent_session_id: this.descriptor.session_id,
+			fork_at_event_id: at_event_id,
 			created_at: Date.now(),
 		};
-	}
-
-	/**
-	 * Get effective start event_id (ORIGIN if not set).
-	 */
-	getEffectiveStart(): string {
-		return this.descriptor.event_range.start_event_id;
 	}
 
 	// =========================================================================
 	// Private Methods
 	// =========================================================================
 
-	private _getEventRange(): { start: string | undefined; end: string | undefined } {
-		const start = this.descriptor.event_range.start_event_id === "ORIGIN" ? undefined : this.descriptor.event_range.start_event_id;
-		const end = this.descriptor.event_range.end_event_id === "HEAD" ? undefined : this.descriptor.event_range.end_event_id;
-		return { start, end };
+	private _resolveUpToSequence(upToEventId: string | undefined): number | undefined {
+		if (!upToEventId) return undefined;
+		if (upToEventId === "ORIGIN") return -1;
+		return this.store.get(upToEventId)?.sequence;
 	}
 
-	private _getContextParentDescriptor(): SessionDescriptor | undefined {
-		const parentId = this.descriptor.context_parent_session_id;
-		if (!parentId || !this.resolveSession) return undefined;
+	private _getForkParentDescriptor(): SessionDescriptor | undefined {
+		const parentId = this.descriptor.parent_session_id;
+		if (!parentId || !this.descriptor.fork_at_event_id || !this.resolveSession) return undefined;
 		if (parentId === this.descriptor.session_id) return undefined;
 		return this.resolveSession(parentId);
 	}
 
-	private _buildContextParent(options?: BuildContextOptions): BuiltContext | undefined {
-		const parent = this._getContextParentDescriptor();
+	private _effectiveParentCutoff(outerUpTo: string | undefined): string | undefined {
+		const ownCutoff = this.descriptor.fork_at_event_id;
+		if (!ownCutoff || ownCutoff === "ORIGIN") return undefined;
+		if (!outerUpTo) return ownCutoff;
+		if (outerUpTo === "ORIGIN") return undefined;
+		const ownSeq = this.store.get(ownCutoff)?.sequence;
+		const outerSeq = this.store.get(outerUpTo)?.sequence;
+		if (ownSeq !== undefined && outerSeq !== undefined && outerSeq < ownSeq) {
+			return outerUpTo;
+		}
+		return ownCutoff;
+	}
+
+	private _buildForkParent(options?: BuildContextOptions): BuiltContext | undefined {
+		const parent = this._getForkParentDescriptor();
 		if (!parent) return undefined;
-		// The parent session is closed by definition — its event range is
-		// frozen, so its built context is immutable until the descriptor
-		// changes. Cache on the invariants instead of re-scanning the parent
-		// range on every context rebuild.
-		const key = `${parent.session_id}|${parent.event_range.start_event_id}|${parent.event_range.end_event_id}|${parent.summary_event_id ?? ""}`;
+		const cutoff = this._effectiveParentCutoff(options?.up_to_event_id);
+		if (!cutoff) return undefined;
+		const key = `${parent.session_id}|${cutoff}|${parent.summary_event_id ?? ""}`;
 		if (this._parentContextCache?.key === key) return this._parentContextCache.value;
 		const value = new SessionProjection(this.store, parent, this.resolveSession, this.resolveSourceContext).buildContext({
 			...options,
 			max_tokens: undefined,
+			up_to_event_id: cutoff,
 		});
 		this._parentContextCache = { key, value };
 		return value;
@@ -281,8 +264,6 @@ export class SessionProjection {
 				latestCompaction = event;
 				continue;
 			}
-			// Masking is monotonic: furthest boundary + smallest min-chars, so a later
-			// mask never un-masks results an earlier one cleared.
 			const payload = event.payload as { mask_before_event_id?: string; mask_min_chars?: number };
 			const boundary = payload.mask_before_event_id ? this.store.get(payload.mask_before_event_id) : undefined;
 			if (!boundary) continue;
@@ -291,14 +272,6 @@ export class SessionProjection {
 			maskBeforeSequence = Math.max(maskBeforeSequence, boundary.sequence);
 		}
 
-		// Keep mask-mode COMPACTION_END events in the stream: they cost nothing
-		// to compact away (masking rewrites the masked content, not these
-		// events) and they are the ONLY persistent evidence a mask compaction
-		// ever happened. Filtering them out left the chat with zero trace —
-		// mask compaction is instantaneous, so even the "Auto-compacting…"
-		// loader never becomes visible, and users hit a shrinking context with
-		// no explanation. They still convert to compactionSummary messages,
-		// which both the TUI and the web view render as boundary cards.
 		let result = events.filter((event) => event.type !== "COMPACTION_END" || isMaskCompaction(event));
 		if (latestCompaction) {
 			const payload = latestCompaction.payload as { first_kept_event_id?: string };
@@ -318,7 +291,6 @@ export class SessionProjection {
 				const content = typeof payload.content === "string" ? payload.content : "[Content]";
 				return `${content.slice(0, 80)}${content.length > 80 ? "..." : ""}`;
 			}
-
 			case "AGENT_MESSAGE_END": {
 				const payload = event.payload as {
 					stop_reason: string;
@@ -329,31 +301,23 @@ export class SessionProjection {
 				if (cleaned) return `${cleaned.slice(0, 80)}${cleaned.length > 80 ? "..." : ""}`;
 				return `(agent ${payload.stop_reason})`;
 			}
-
 			case "TOOL_EXECUTION_END": {
 				const payload = event.payload as { tool_name: string; is_error: boolean };
 				return `${payload.is_error ? "❌" : "✓"} ${payload.tool_name}`;
 			}
-
 			case "COMPACTION_END":
 				return "📋 Compaction summary applied";
-
 			case "SESSION_CREATED": {
 				const payload = event.payload as { name?: string; created_by: string };
 				return `Session created: ${payload.name ?? payload.created_by}`;
 			}
-
-			case "SESSION_FORKED": {
-				const payload = event.payload as { new_session_id: string };
-				return `Forked to new session`;
-			}
-
+			case "SESSION_FORKED":
+				return "Forked to new session";
 			case "BASH_EXECUTION": {
 				const payload = event.payload as { command?: string; exit_code?: number; cancelled?: boolean };
 				const cmd = (payload.command ?? "").replace(/[\n\t]/g, " ").slice(0, 80);
 				return `[bash]${payload.cancelled ? " (cancelled)" : ""} ${cmd}`;
 			}
-
 			case "USER_INTERRUPT":
 				return "User interrupted";
 			case "USER_APPROVAL":
@@ -420,17 +384,12 @@ export class SessionProjection {
 				return "Context compaction started";
 			case "COMPACTION_ABORTED":
 				return "Context compaction aborted";
-
 			default:
 				return event.type.replace(/_/g, " ").toLowerCase();
 		}
 	}
 
 	private _truncateByTokens(messages: AgentMessage[], maxTokens: number): AgentMessage[] {
-		// Keep system-equivalent messages (summaries) plus the most recent
-		// messages that fit the token budget — measured with the shared
-		// CJK-aware per-message estimator rather than a flat per-message
-		// guess, which used to silently keep ~10x too much context.
 		const systemMessages: AgentMessage[] = [];
 		const otherMessages: AgentMessage[] = [];
 		for (const m of messages) {
@@ -440,9 +399,6 @@ export class SessionProjection {
 				otherMessages.push(m);
 			}
 		}
-
-		// Walk back from the tail until the budget is exhausted. The last
-		// message is always kept so the context never becomes empty.
 		const kept: AgentMessage[] = [];
 		let budget = maxTokens;
 		for (let i = otherMessages.length - 1; i >= 0; i--) {
@@ -463,7 +419,6 @@ export class SessionProjection {
 				return "agent_message";
 			case "AGENT_MESSAGE_START":
 			case "AGENT_MESSAGE_CHUNK":
-				// Message scaffolding (stream lifecycle), not user-visible content.
 				return "other";
 			case "TOOL_EXECUTION_START":
 			case "TOOL_EXECUTION_UPDATE":
@@ -514,7 +469,6 @@ export class SessionProjection {
 			case "USER_FOLLOWUP_DROPPED":
 				return "user_action";
 			case "USER_CONFIG_CHANGE":
-				return "runtime";
 			case "RUNTIME_STARTED":
 			case "RUNTIME_PAUSED":
 			case "RUNTIME_RESUMED":
@@ -522,7 +476,7 @@ export class SessionProjection {
 			case "THINKING_LEVEL_CHANGED":
 			case "SESSION_JUMPED":
 			case "SESSION_RENAMED":
-			case "THREAD_STATUS_CHANGED":
+			case "SESSION_STATUS_CHANGED":
 			case "CUSTOM_MESSAGE":
 			case "BRANCH_SUMMARY":
 			case "COMMAND_EXECUTED":
@@ -534,7 +488,6 @@ export class SessionProjection {
 	}
 
 	private _generateSessionId(): string {
-		// Use UUIDv7-like format
 		const timestamp = Date.now().toString(36);
 		const random = Math.random().toString(36).slice(2, 10);
 		return `sess_${timestamp}_${random}`;

@@ -5,7 +5,7 @@ import type { InteractionRecord, InteractionAnswer, InteractionCard } from "../.
 const projections = new WeakMap<EventStore, InteractionProjection>();
 class InteractionProjection {
 	sequence = 0;
-	records = new Map<string, { threadId?: string; record: InteractionRecord }>();
+	records = new Map<string, { sessionId?: string; record: InteractionRecord }>();
 	origins = new Map<string, InteractionOrigin>();
 	lastSuggestionAt?: number;
 	pendingDelivery = new Set<string>();
@@ -27,7 +27,7 @@ class InteractionProjection {
 					capabilities: InteractionRecord["capabilities"];
 				};
 				this.records.set(e.event_id, {
-					threadId: e.thread_id,
+					sessionId: e.session_id,
 					record: {
 						id: e.event_id,
 						toolCallId: p.toolCallId,
@@ -43,7 +43,7 @@ class InteractionProjection {
 				const p = e.payload as { requestId: string; answer: InteractionAnswer; deliveryRequired?: boolean };
 				if (p.deliveryRequired) this.pendingDelivery.add(p.requestId);
 				const entry = this.records.get(p.requestId);
-				if (entry && entry.threadId === e.thread_id)
+				if (entry && entry.sessionId === e.session_id)
 					entry.record = {
 						...entry.record,
 						answer: p.answer,
@@ -51,12 +51,12 @@ class InteractionProjection {
 					};
 			} else {
 				const { content: text, interaction_origin } = e.payload as UserMessageEvent["payload"];
-				if (e.thread_id) this.origins.set(e.thread_id, interaction_origin ?? "background");
+				if (e.session_id) this.origins.set(e.session_id, interaction_origin ?? "background");
 				if (typeof text === "string" && text.startsWith("[interaction_response]\n")) {
 					try {
 						const id = JSON.parse(text.slice("[interaction_response]\n".length)).requestId;
 						const entry = this.records.get(id);
-						if (entry?.threadId === e.thread_id) this.delivered.add(id);
+						if (entry?.sessionId === e.session_id) this.delivered.add(id);
 					} catch {
 						/* Ordinary user text may share the prefix. */
 					}

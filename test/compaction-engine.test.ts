@@ -1,22 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
+import { SessionScopedStore } from "../src/core/event-store/session-scoped-store.js";
 import { SessionProjection } from "../src/core/projection/session-projection.js";
 import { CompactionEngine } from "../src/core/compaction/compaction-engine.js";
 import type { LLMClient, LLMResponse } from "../src/core/runtime/llm-types.js";
 import type { SessionDescriptor } from "../src/core/projection/types.js";
+import type { EventStore } from "../src/core/event-store/store.js";
 
-function createProjection(store: SqliteEventStore): SessionProjection {
+function makeStore(name: string): EventStore & { close(): void } {
+	const raw = new SqliteEventStore(name, ":memory:");
+	const scoped = new SessionScopedStore(raw, "sess_test");
+	return Object.assign(scoped, { close: () => raw.close() });
+}
+
+function createProjection(store: EventStore): SessionProjection {
 	const descriptor: SessionDescriptor = {
 		session_id: "sess_test",
 		workspace_id: store.workspace_id,
-		event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" },
 		created_by: "user_explicit",
+		status: "active",
 		created_at: Date.now(),
 	};
 	return new SessionProjection(store, descriptor);
 }
 
-function appendAssistant(store: SqliteEventStore, text: string): void {
+function appendAssistant(store: EventStore, text: string): void {
 	store.append({
 		actor_id: "coder_agent",
 		type: "AGENT_MESSAGE_END",
@@ -29,7 +37,7 @@ function appendAssistant(store: SqliteEventStore, text: string): void {
 	});
 }
 
-function appendToolRound(store: SqliteEventStore, id: string, path: string, output: string) {
+function appendToolRound(store: EventStore, id: string, path: string, output: string) {
 	store.append({
 		actor_id: "coder_agent",
 		type: "AGENT_MESSAGE_END",
@@ -47,7 +55,7 @@ function appendToolRound(store: SqliteEventStore, id: string, path: string, outp
 	});
 }
 
-function appendWriteRound(store: SqliteEventStore, id: string, content: string) {
+function appendWriteRound(store: EventStore, id: string, content: string) {
 	const call = store.append({
 		actor_id: "coder_agent",
 		type: "AGENT_MESSAGE_END",
@@ -109,7 +117,7 @@ describe("CompactionEngine tool-result masking", () => {
 	}
 
 	it("hybrid: masks old large tool results without calling the LLM when that is enough", async () => {
-		const store = new SqliteEventStore("compaction-mask", ":memory:");
+		const store = makeStore("compaction-mask");
 		const { big } = seed(store);
 		const llm = failingLlm();
 		const projection = createProjection(store);
@@ -147,7 +155,7 @@ describe("CompactionEngine tool-result masking", () => {
 	});
 
 	it("hybrid: falls back to LLM summary when masking is not enough", async () => {
-		const store = new SqliteEventStore("compaction-mask-fallback", ":memory:");
+		const store = makeStore("compaction-mask-fallback");
 		seed(store);
 		const llm = failingLlm();
 		const engine = new CompactionEngine({
@@ -167,7 +175,7 @@ describe("CompactionEngine tool-result masking", () => {
 	});
 
 	it("hybrid: masks large old tool-call arguments while keeping the path", async () => {
-		const store = new SqliteEventStore("compaction-arg-mask", ":memory:");
+		const store = makeStore("compaction-arg-mask");
 		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "write the generated file" } });
 		const content = "x".repeat(40_000);
 		const callEvent = appendWriteRound(store, "call_write", content);
@@ -211,7 +219,7 @@ describe("CompactionEngine tool-result masking", () => {
 		// compactable boundary — including mask-mode ones. A mask followed by a
 		// summary would then "summarize" only the few events after the mask and
 		// return tokens_after LARGER than tokens_before.
-		const store = new SqliteEventStore("compaction-mask-boundary", ":memory:");
+		const store = makeStore("compaction-mask-boundary");
 		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "important old request" } });
 		appendAssistant(store, "old answer");
 		store.append({
@@ -265,7 +273,7 @@ describe("CompactionEngine tool-result masking", () => {
 	});
 
 	it("summary strategy never masks", async () => {
-		const store = new SqliteEventStore("compaction-summary-only", ":memory:");
+		const store = makeStore("compaction-summary-only");
 		seed(store);
 		const llm = failingLlm();
 		const engine = new CompactionEngine({
@@ -283,7 +291,7 @@ describe("CompactionEngine tool-result masking", () => {
 	});
 
 	it("mask boundaries never move backwards across compactions", async () => {
-		const store = new SqliteEventStore("compaction-mask-monotonic", ":memory:");
+		const store = makeStore("compaction-mask-monotonic");
 		const { recent } = seed(store);
 		const projection = createProjection(store);
 		store.append({
@@ -305,7 +313,7 @@ describe("CompactionEngine tool-result masking", () => {
 
 describe("CompactionEngine", () => {
 	it("generates a summary and returns an event boundary without deleting events", async () => {
-		const store = new SqliteEventStore("compaction-engine", ":memory:");
+		const store = makeStore("compaction-engine");
 		const oldMessage = "old context ".repeat(80);
 		const first = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: oldMessage } });
 		appendAssistant(store, "old answer ".repeat(40));
@@ -348,7 +356,7 @@ describe("CompactionEngine", () => {
 	});
 
 	it("updates an existing compaction summary on subsequent compactions", async () => {
-		const store = new SqliteEventStore("compaction-engine-previous", ":memory:");
+		const store = makeStore("compaction-engine-previous");
 		const kept = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "kept old request" } });
 		store.append({
 			actor_id: "compactor",
@@ -408,7 +416,7 @@ describe("tool-result masking projection semantics", () => {
 	}
 
 	it("a later mask with a higher min-chars does not un-mask earlier results", () => {
-		const store = new SqliteEventStore("mask-min-chars", ":memory:");
+		const store = makeStore("mask-min-chars");
 		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "go" } });
 		appendToolRound(store, "c1", "a.ts", "m".repeat(800));
 		const next = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "next" } });
@@ -419,7 +427,7 @@ describe("tool-result masking projection semantics", () => {
 	});
 
 	it("a summary compaction after a mask keeps masking the retained range and injects only the summary", () => {
-		const store = new SqliteEventStore("mask-then-summary", ":memory:");
+		const store = makeStore("mask-then-summary");
 		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "old" } });
 		const kept = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "kept" } });
 		appendToolRound(store, "c1", "a.ts", "m".repeat(800));
@@ -444,7 +452,7 @@ describe("tool-result masking projection semantics", () => {
 	});
 
 	it("tool_use / tool_result pairing survives masking", () => {
-		const store = new SqliteEventStore("mask-pairing", ":memory:");
+		const store = makeStore("mask-pairing");
 		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "go" } });
 		appendToolRound(store, "c1", "a.ts", "m".repeat(800));
 		const next = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "next" } });

@@ -35,12 +35,12 @@ Pizza records everything it does; use it instead of guessing.
     `~/.pizza/agent/workspaces/*/meta.json`.
   - Schema: table `events` (sequence, event_id, workspace_id, runtime_id,
     actor_id, timestamp, type, payload_json, caused_by, correlation_id,
-    thread_id); sessions/threads index tables sit alongside.
+    session_id); the `sessions` index table sits alongside.
   - Read-only queries while Pizza is running are safe; if the db is locked or a
     `-wal` file is present, copy `events.sqlite*` to a temp dir first and query
     the copy.
   - Useful starting points: recent errors (`type like '%ERROR%'`), the failing
-    session's events (`thread_id`), tool-call payloads around the failure.
+    session's events (`session_id`), tool-call payloads around the failure.
   - `sqlite3` CLI may be missing — fall back to
     `node -e` with `node:sqlite` (`DatabaseSync`), or `python3 -c "import sqlite3..."`.
 - **Debug log**: `tail -n 500 ~/.pizza/agent/pizza-debug.log` for stack traces.

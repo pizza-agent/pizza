@@ -152,8 +152,8 @@ describe("Reactor (event-driven core)", () => {
 				if (name !== "echo") return undefined;
 				return {
 					async execute() {
-						const threadId = runtime!.getProjection().getDescriptor().thread_id;
-						createInteraction(runtime!.store, threadId, "call_1", {
+						const sessionId = runtime!.getProjection().getDescriptor().session_id;
+						createInteraction(runtime!.store, sessionId, "call_1", {
 							title: "Pick one",
 							fields: [
 								{
@@ -210,8 +210,8 @@ describe("Reactor (event-driven core)", () => {
 				if (name !== "echo") return undefined;
 				return {
 					async execute() {
-						const threadId = runtime!.getProjection().getDescriptor().thread_id;
-						createInteraction(runtime!.store, threadId, "call_1", {
+						const sessionId = runtime!.getProjection().getDescriptor().session_id;
+						createInteraction(runtime!.store, sessionId, "call_1", {
 							title: "Pick one",
 							fields: [
 								{
@@ -230,7 +230,7 @@ describe("Reactor (event-driven core)", () => {
 						runtime!.store.append({
 							actor_id: "user",
 							type: "USER_MESSAGE",
-							thread_id: threadId,
+							session_id: sessionId,
 							payload: { content: "never mind, do something else" },
 						});
 						return { content: [{ type: "text", text: "asked" }], is_error: false };
@@ -276,8 +276,8 @@ describe("Reactor (event-driven core)", () => {
 				if (name !== "echo") return undefined;
 				return {
 					async execute() {
-						const threadId = runtime!.getProjection().getDescriptor().thread_id;
-						const record = createInteraction(runtime!.store, threadId, "call_1", {
+						const sessionId = runtime!.getProjection().getDescriptor().session_id;
+						const record = createInteraction(runtime!.store, sessionId, "call_1", {
 							title: "Pick one",
 							fields: [
 								{
@@ -291,7 +291,7 @@ describe("Reactor (event-driven core)", () => {
 								},
 							],
 						});
-						answerInteraction(runtime!.store, threadId, record.id, {
+						answerInteraction(runtime!.store, sessionId, record.id, {
 							kind: "submit",
 							values: { choice: "a" },
 						});
@@ -439,7 +439,7 @@ describe("Reactor (event-driven core)", () => {
 		await runtime.prompt("what did I ask in this session?");
 
 		expect(fresh.parent_session_id).toBeUndefined();
-		expect(fresh.context_parent_session_id).toBeUndefined();
+		expect(fresh.fork_at_event_id).toBeUndefined();
 		expect(capturedPrompt).toBe(basePrompt);
 		expect(capturedPrompt).not.toContain(stale.session_id);
 

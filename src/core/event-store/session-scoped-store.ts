@@ -1,22 +1,22 @@
 /**
- * ThreadScopedStore
+ * SessionScopedStore
  *
  * Wraps an EventStore to automatically tag every appended event with a
- * `thread_id`. This is the isolation mechanism for single-workspace
- * multi-thread: all threads share one SQLite event log, but each thread's
- * events are tagged, and SessionProjection.buildContext() filters by it.
+ * `session_id`. Every session's events share one workspace event log, tagged
+ * with `session_id` so `SessionProjection.buildContext()` and concurrent turns
+ * stay strictly isolated without closing or locking other sessions.
  *
  * Read operations (query, get, subscribe, etc.) delegate to the inner store
- * unchanged — callers add `thread_id` to their own queries when needed.
+ * unchanged — callers add `session_id` to their own queries when needed.
  */
 
 import type { EventBase } from "./types.js";
 import type { EventAppendInput, EventQuery, EventStore, SubscribeOptions } from "./store.js";
 
-export class ThreadScopedStore implements EventStore {
+export class SessionScopedStore implements EventStore {
 	constructor(
 		private readonly inner: EventStore,
-		private readonly threadId: string | (() => string | undefined),
+		private readonly sessionId: string | (() => string | undefined),
 	) {
 		if (inner.flush) this.flush = () => inner.flush!();
 		if (inner.onPersistenceError) this.onPersistenceError = (handler) => inner.onPersistenceError!(handler);
@@ -24,8 +24,8 @@ export class ThreadScopedStore implements EventStore {
 	readonly flush?: () => Promise<void>;
 	readonly onPersistenceError?: (handler: (error: Error) => void) => () => void;
 
-	private _threadId(): string | undefined {
-		return typeof this.threadId === "function" ? this.threadId() : this.threadId;
+	private _sessionId(): string | undefined {
+		return typeof this.sessionId === "function" ? this.sessionId() : this.sessionId;
 	}
 
 	get workspace_id(): string {
@@ -33,13 +33,13 @@ export class ThreadScopedStore implements EventStore {
 	}
 
 	append(event: EventAppendInput): EventBase {
-		const threadId = this._threadId();
-		return this.inner.append(threadId ? { ...event, thread_id: threadId } : event);
+		const sessionId = this._sessionId();
+		return this.inner.append(sessionId ? { ...event, session_id: sessionId } : event);
 	}
 
 	appendBatch(events: EventAppendInput[]): EventBase[] {
-		const threadId = this._threadId();
-		return this.inner.appendBatch(threadId ? events.map((e) => ({ ...e, thread_id: threadId })) : events);
+		const sessionId = this._sessionId();
+		return this.inner.appendBatch(sessionId ? events.map((e) => ({ ...e, session_id: sessionId })) : events);
 	}
 
 	query(filter: EventQuery): EventBase[] {

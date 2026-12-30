@@ -134,23 +134,23 @@ function helpText(): string {
 }
 
 function threadIdFrom(ctx: ExtensionContext): string {
-	const projection = (ctx.sessionManager as { projection?: { getDescriptor?: () => { thread_id?: string } } }).projection;
-	const raw = projection?.getDescriptor?.().thread_id ?? "thread";
+	const projection = (ctx.sessionManager as { projection?: { getDescriptor?: () => { session_id?: string } } }).projection;
+	const raw = projection?.getDescriptor?.().session_id ?? "session";
 	const cleaned = raw.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
-	return cleaned || "thread";
+	return cleaned || "session";
 }
 
 function audit(ctx: ExtensionContext, payload: DesktopAudit): void {
 	const store = ctx.sessionManager?.eventStore;
 	if (!store?.append) return;
-	const threadId = threadIdFrom(ctx);
+	const sessionId = threadIdFrom(ctx);
 	const clean = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined)) as DesktopAudit;
 	try {
 		store.append({
 			actor_id: "runtime",
 			type: "DESKTOP_ACTION",
 			payload: clean,
-			thread_id: threadId,
+			session_id: sessionId,
 		});
 	} catch {
 		// Audit must not hide the action result.

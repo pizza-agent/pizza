@@ -30,7 +30,7 @@ export interface MainAgentRoots { mainDir: string; memoryDir: string }
 export interface SessionPromptOptions {
 	source?: InputSource;
 	/** Refuse delivery when the active conversation changes across an await. */
-	threadId?: string;
+	sessionId?: string;
 	/** The caller has an explicit request for a form; ordinary prompts remain rate-limited. */
 	userRequestedForm?: boolean;
 }
@@ -114,8 +114,8 @@ export class SessionFacade {
 		files?: FileAttachment[],
 		options?: SessionPromptOptions,
 	): Promise<void> {
-		if (options?.threadId && this.runtime.getProjection().getDescriptor().thread_id !== options.threadId) {
-			throw Error("Interaction target thread is not active");
+		if (options?.sessionId && this.runtime.getProjection().getDescriptor().session_id !== options.sessionId) {
+			throw Error("Interaction target session is not active");
 		}
 		if (await this.executeExtensionCommand(text)) return;
 
@@ -138,25 +138,23 @@ export class SessionFacade {
 		}
 
 		const origin = this.mainAgent ? interactionOrigin(text, options?.source, options?.userRequestedForm) : undefined;
-		return this.runtime.prompt(this.expandSlashText(currentText), currentImages, files, options?.threadId, origin);
+		return this.runtime.prompt(this.expandSlashText(currentText), currentImages, files, options?.sessionId, origin);
 	}
 
-	steer(text: string, images?: ImageContent[], files?: FileAttachment[], threadId?: string): void {
-		// Extension commands cannot be queued behind a running turn — execute
-		// them immediately instead of steering the raw "/name" text into it.
+	steer(text: string, images?: ImageContent[], files?: FileAttachment[], sessionId?: string): void {
 		if (this.resolveExtensionCommand(text)) {
 			void this.executeExtensionCommand(text);
 			return;
 		}
-		this.runtime.steer(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined, threadId);
+		this.runtime.steer(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined, sessionId);
 	}
 
-	followUp(text: string, images?: ImageContent[], files?: FileAttachment[], threadId?: string): void {
+	followUp(text: string, images?: ImageContent[], files?: FileAttachment[], sessionId?: string): void {
 		if (this.resolveExtensionCommand(text)) {
 			void this.executeExtensionCommand(text);
 			return;
 		}
-		this.runtime.followUp(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined, threadId);
+		this.runtime.followUp(this.expandSlashText(text), images, files, this.mainAgent ? interactionOrigin(text) : undefined, sessionId);
 	}
 
 	/** Resolve `/name` (first token) to a registered extension command. */
@@ -223,53 +221,40 @@ export class SessionFacade {
 	}
 
 	/** Queued steer/follow-up texts (for pending-message display). Empty when idle. */
-	getQueuedMessages(threadId?: string): { steering: string[]; followUp: string[] } {
-		const entries = this.runtime.getPendingFollowUps(threadId);
+	getQueuedMessages(sessionId?: string): { steering: string[]; followUp: string[] } {
+		const entries = this.runtime.getPendingFollowUps(sessionId);
 		return {
 			steering: entries.filter((e) => e.kind === "steer").map((e) => queuedContentToText(e.content)),
 			followUp: entries.filter((e) => e.kind === "followUp").map((e) => queuedContentToText(e.content)),
 		};
 	}
 
-	/**
-	 * Queued entries WITH their source event ids — the id is the handle for
-	 * per-item cancellation (GUI pending strip). Entries queued without a
-	 * source event (rare: legacy replay) have no id and cannot be cancelled
-	 * individually.
-	 */
-	getQueuedEntries(threadId?: string): Array<{ kind: "steer" | "followUp"; text: string; sourceEventId?: string }> {
-		return this.runtime.getPendingFollowUps(threadId).map((e) => ({
+	getQueuedEntries(sessionId?: string): Array<{ kind: "steer" | "followUp"; text: string; sourceEventId?: string }> {
+		return this.runtime.getPendingFollowUps(sessionId).map((e) => ({
 			kind: e.kind,
 			text: queuedContentToText(e.content),
 			sourceEventId: e.sourceEventId,
 		}));
 	}
 
-	/** Cancel ONE queued entry by source event id. True when removed. */
-	cancelQueuedMessage(sourceEventId: string, threadId?: string): boolean {
-		return this.runtime.cancelQueuedFollowUp(sourceEventId, threadId);
+	cancelQueuedMessage(sourceEventId: string, sessionId?: string): boolean {
+		return this.runtime.cancelQueuedFollowUp(sourceEventId, sessionId);
 	}
 
-	/**
-	 * Promote ONE queued entry to a steer: interrupt the running turn and
-	 * deliver it now instead of waiting for the turn to finish. True when the
-	 * entry was found and injected.
-	 */
-	steerQueuedMessage(sourceEventId: string, threadId?: string): boolean {
-		return this.runtime.steerQueuedFollowUp(sourceEventId, threadId);
+	steerQueuedMessage(sourceEventId: string, sessionId?: string): boolean {
+		return this.runtime.steerQueuedFollowUp(sourceEventId, sessionId);
 	}
 
-	/** Clear the runtime's pending queue; returns the cleared texts by kind. */
-	clearQueuedMessages(threadId?: string): { steering: string[]; followUp: string[] } {
-		const cleared = this.runtime.clearQueuedFollowUps(threadId);
+	clearQueuedMessages(sessionId?: string): { steering: string[]; followUp: string[] } {
+		const cleared = this.runtime.clearQueuedFollowUps(sessionId);
 		return {
 			steering: cleared.steering.map((e) => queuedContentToText(e.content)),
 			followUp: cleared.followUp.map((e) => queuedContentToText(e.content)),
 		};
 	}
 
-	abort(threadId?: string): void {
-		this.runtime.abort(threadId);
+	abort(sessionId?: string): void {
+		this.runtime.abort(sessionId);
 	}
 
 	abortAll(): void {

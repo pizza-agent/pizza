@@ -339,8 +339,8 @@ export class Reactor {
 		// Delegated to TurnState: run_id-scoped (or legacy sequence-scoped)
 		// requeue of undelivered follow-ups. Crash compensation of dangling
 		// turns runs once at startup (workspace lock held), not per reactor.
-		const threadId = this.config.projection.getDescriptor().thread_id;
-		this.turnState.replayFollowUpsFromLog(this.config.store, threadId);
+		const sessionId = this.config.projection.getDescriptor().session_id;
+		this.turnState.replayFollowUpsFromLog(this.config.store, sessionId);
 	}
 
 	/** Stop the reactor. Clears all subscriptions. */
@@ -384,15 +384,15 @@ export class Reactor {
 		const handler = this.handlers[event.type];
 		if (!handler) return;
 
-		// Isolate concurrent turns on different threads: a reactor only processes
-		// events for its own thread (approvals/rejections match by intent_event_id).
-		const turnThread = this.config.projection.getDescriptor().thread_id;
+		// Isolate concurrent turns on different sessions: a reactor only processes
+		// events for its own session (approvals/rejections match by intent_event_id).
+		const turnSession = this.config.projection.getDescriptor().session_id;
 		if (
 			event.type !== "USER_APPROVAL" &&
 			event.type !== "USER_REJECTION" &&
-			event.thread_id &&
-			turnThread &&
-			event.thread_id !== turnThread
+			event.session_id &&
+			turnSession &&
+			event.session_id !== turnSession
 		) {
 			return;
 		}
@@ -1522,11 +1522,11 @@ export class Reactor {
 	 * content.
 	 */
 	private _hasPendingInteraction(): boolean {
-		const threadId = this.config.projection.getDescriptor().thread_id;
-		if (!threadId) return false;
-		const pending = listInteractions(this.config.store, threadId).filter((record) => record.status === "pending");
+		const sessionId = this.config.projection.getDescriptor().session_id;
+		if (!sessionId) return false;
+		const pending = listInteractions(this.config.store, sessionId).filter((record) => record.status === "pending");
 		if (pending.length === 0) return false;
-		const latestUserMessage = this.config.store.query({ types: ["USER_MESSAGE"], thread_id: threadId, limit: 1, reverse: true })[0];
+		const latestUserMessage = this.config.store.query({ types: ["USER_MESSAGE"], session_id: sessionId, limit: 1, reverse: true })[0];
 		if (!latestUserMessage) return true;
 		return pending.some((record) => record.createdAt > latestUserMessage.timestamp);
 	}

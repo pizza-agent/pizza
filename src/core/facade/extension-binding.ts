@@ -107,13 +107,13 @@ export function bindExtensionCore(deps: ExtensionBindingDeps): void {
 	} = deps;
 
 	const currentSessionId = (): string => sessionManager.getActiveSessionId() ?? projection.getDescriptor().session_id;
-	const currentThreadId = (): string => sessionManager.getActiveThreadId() ?? projection.getDescriptor().thread_id;
 	const appendSessionEntry = (entry: { type: string; [key: string]: unknown }): void => {
+		const sid = currentSessionId();
 		store.append({
 			actor_id: "runtime",
 			type: "SESSION_ENTRY_APPENDED",
 			payload: {
-				session_id: currentSessionId(),
+				session_id: sid,
 				entry: {
 					id: `entry_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
 					parentId: store.head ?? null,
@@ -122,7 +122,7 @@ export function bindExtensionCore(deps: ExtensionBindingDeps): void {
 				},
 				leaf_id: store.head ?? null,
 			},
-			thread_id: currentThreadId(),
+			session_id: sid,
 		});
 	};
 
@@ -138,7 +138,7 @@ export function bindExtensionCore(deps: ExtensionBindingDeps): void {
 						data: message.details ?? message.content,
 						display: message.display,
 					},
-					thread_id: currentThreadId(),
+					session_id: currentSessionId(),
 				});
 
 				const runtime = getRuntime();

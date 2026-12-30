@@ -7,19 +7,11 @@
 import type { EventBase } from "../event-store/types.js";
 import type { EventStore } from "../event-store/store.js";
 
-export interface WhySessionRange {
-	/** Inclusive session start. "ORIGIN" means the beginning of the workspace log. */
-	startEventId?: string;
-	/** Inclusive session end. "HEAD" means the latest event. */
-	endEventId?: string;
-}
-
 export interface WhyQuery {
 	path?: string;
 	eventId?: string;
 	toolCallId?: string;
-	threadId?: string;
-	sessionRange?: WhySessionRange;
+	sessionId?: string;
 	/** Maximum evidence bullets. Default 8. */
 	limit?: number;
 }
@@ -137,40 +129,25 @@ function summarize(event: EventBase): string | null {
 	}
 }
 
-function eventInSession(event: EventBase, startSeq: number, endSeq: number): boolean {
-	return event.sequence >= startSeq && event.sequence <= endSeq;
-}
-
-function sessionBounds(store: EventStore, range?: WhySessionRange): { start: number; end: number } {
-	const start = range?.startEventId && range.startEventId !== "ORIGIN"
-		? store.get(range.startEventId)?.sequence ?? 0
-		: 0;
-	const end = range?.endEventId && range.endEventId !== "HEAD"
-		? store.get(range.endEventId)?.sequence ?? store.head_sequence
-		: store.head_sequence;
-	return { start, end };
-}
-
 function isRelevant(event: EventBase): boolean {
 	return RELEVANT_TYPES.has(event.type) && summarize(event) !== null;
 }
 
-function findTarget(store: EventStore, query: WhyQuery, bounds: { start: number; end: number }): EventBase | undefined {
+function findTarget(store: EventStore, query: WhyQuery): EventBase | undefined {
 	if (query.eventId) {
 		const event = store.get(query.eventId);
-		if (!event || !eventInSession(event, bounds.start, bounds.end)) return undefined;
-		if (query.threadId && event.thread_id !== query.threadId) return undefined;
+		if (!event) return undefined;
+		if (query.sessionId && event.session_id !== query.sessionId) return undefined;
 		return event;
 	}
 
 	const candidates = store.query({
-		...(query.threadId ? { thread_id: query.threadId } : {}),
+		...(query.sessionId ? { session_id: query.sessionId } : {}),
 		types: ["FILE_MUTATION_APPLIED", "TOOL_EXECUTION_END", "INTENT_TOOL_CALL"],
 	});
-	const inRange = candidates.filter((event) => eventInSession(event, bounds.start, bounds.end));
 
 	if (query.toolCallId) {
-		return [...inRange]
+		return [...candidates]
 			.reverse()
 			.find((event) => {
 				const payload = asRecord(event.payload);
@@ -180,7 +157,7 @@ function findTarget(store: EventStore, query: WhyQuery, bounds: { start: number;
 
 	const path = normalizePath(query.path);
 	if (!path) return undefined;
-	const mutation = [...inRange]
+	const mutation = [...candidates]
 		.reverse()
 		.find((event) => {
 			if (event.type !== "FILE_MUTATION_APPLIED") return false;
@@ -188,9 +165,7 @@ function findTarget(store: EventStore, query: WhyQuery, bounds: { start: number;
 		});
 	if (mutation) return mutation;
 
-	// Fall back to a tool result that reported this path (older runtimes did not
-	// emit a separate FILE_MUTATION_APPLIED event).
-	return [...inRange]
+	return [...candidates]
 		.reverse()
 		.find((event) => {
 			if (event.type !== "TOOL_EXECUTION_END") return false;
@@ -202,7 +177,6 @@ function findTarget(store: EventStore, query: WhyQuery, bounds: { start: number;
 
 function capEvidence(evidence: WhyEvidence[], limit: number): WhyEvidence[] {
 	if (evidence.length <= limit) return evidence;
-	// Keep the user's request (if present) and the most recent steps.
 	return [evidence[0], ...evidence.slice(-(limit - 1))];
 }
 
@@ -212,29 +186,26 @@ function capEvidence(evidence: WhyEvidence[], limit: number): WhyEvidence[] {
  */
 export function buildWhy(store: EventStore, query: WhyQuery): WhyResult {
 	const limit = Math.max(1, Math.min(query.limit ?? 8, 20));
-	const bounds = sessionBounds(store, query.sessionRange);
-	const target = findTarget(store, query, bounds);
+	const target = findTarget(store, query);
 	if (!target) {
 		const selector = query.path ?? query.eventId ?? query.toolCallId ?? "the requested event";
 		throw new Error(`No provenance found for ${selector}.`);
 	}
 
-	const chain = store.getCausalChain(target.event_id).filter((event) => eventInSession(event, bounds.start, bounds.end));
+	const chain = store.getCausalChain(target.event_id).filter((event) => !query.sessionId || event.session_id === query.sessionId);
 	const relevant = new Map<string, EventBase>();
 	for (const event of chain) {
 		if (isRelevant(event)) relevant.set(event.event_id, event);
 	}
 
-	// `caused_by` may stop at an assistant message; add the nearest preceding user
-	// request within the same session so the answer has a human anchor.
 	const userBefore = store.query({
 		types: ["USER_MESSAGE"],
 		before: target.event_id,
 		reverse: true,
 		limit: 1,
-		...(query.threadId ? { thread_id: query.threadId } : {}),
+		...(query.sessionId ? { session_id: query.sessionId } : {}),
 	})[0];
-	if (userBefore && eventInSession(userBefore, bounds.start, bounds.end)) {
+	if (userBefore) {
 		relevant.set(userBefore.event_id, userBefore);
 	}
 

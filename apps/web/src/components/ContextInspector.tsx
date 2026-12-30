@@ -29,11 +29,11 @@ function EventBadge({ type }: { type: string }) {
 export function ContextInspector({
 	open,
 	onClose,
-	threadId,
+	sessionId,
 }: {
 	open: boolean;
 	onClose: () => void;
-	threadId?: string;
+	sessionId?: string;
 }) {
 	const { t } = useTranslation();
 	const [tab, setTab] = useState<Tab>("pins");
@@ -56,15 +56,15 @@ export function ContextInspector({
 				getEvents({ eventTypes: ["USER_MESSAGE"], limit: 100000, sessionScoped: true }),
 				getContextMemories(),
 			]);
-			setEvents(toInspectorEvents(recentRows, threadId));
-			setPinsEvents(toInspectorEvents(userRows, threadId));
+			setEvents(toInspectorEvents(recentRows, sessionId));
+			setPinsEvents(toInspectorEvents(userRows, sessionId));
 			setMemories(toMemoryItems(memoryRows));
 		} catch (err: unknown) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
 			setLoading(false);
 		}
-	}, [threadId]);
+	}, [sessionId]);
 
 	useEffect(() => {
 		if (!open) return;

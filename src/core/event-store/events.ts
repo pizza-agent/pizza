@@ -356,10 +356,8 @@ export interface BranchSummaryEvent extends EventBase {
  * Session created.
  *
  * The payload carries the full descriptor so the session index is a pure
- * projection of the log: replaying SESSION_* / THREAD_* events rebuilds the
- * index without the snapshot. Older logs may lack the descriptor fields
- * (start_event_id etc.); the reducer falls back to the event envelope
- * (event_id / thread_id / timestamp) for those.
+ * projection of the log: replaying SESSION_* events rebuilds the index
+ * without the snapshot.
  */
 export interface SessionCreatedEvent extends EventBase {
 	type: "SESSION_CREATED";
@@ -367,21 +365,12 @@ export interface SessionCreatedEvent extends EventBase {
 		session_id: string;
 		name?: string;
 		created_by: "user_explicit" | "fork" | "schedule";
+		status?: "active" | "background" | "closed";
 		parent_session_id?: string;
-		context_parent_session_id?: string;
-		/** Context window start boundary (event_id or "ORIGIN"). */
-		start_event_id?: string;
+		/** Inclusive cutoff event in parent_session_id for zero-copy same-workspace forks. */
+		fork_at_event_id?: string;
 		summary_event_id?: string;
 		created_at?: number;
-		/** Previously active session closed by this creation (its end boundary becomes this event). */
-		closes_session_id?: string;
-		/** Present when this creation also created a new thread record. */
-		thread?: {
-			thread_id: string;
-			name?: string;
-			created_at: number;
-			status: "active" | "background" | "closed";
-		};
 		/** Cross-workspace fork provenance (zero-copy fork; see SessionDescriptor.source_ref). */
 		source_ref?: { workspace_id: string; session_id: string; fork_at_event_id: string };
 	};
@@ -402,15 +391,10 @@ export interface SessionForkedEvent extends EventBase {
 	payload: {
 		new_session_id: string;
 		parent_session_id?: string;
-		fork_at_event_id: string;
-		/** Full descriptor fields for index replay (absent in older logs). */
+		fork_at_event_id?: string;
 		name?: string;
-		start_event_id?: string;
 		summary_event_id?: string;
-		context_parent_session_id?: string;
 		created_at?: number;
-		/** Session whose end boundary was closed at this fork (absent when none). */
-		closes_session_id?: string;
 		/** When true, an in-flight reactor turn must keep its current projection rather than adopting this fork. */
 		preserve_running_turn?: boolean;
 		/** Cross-workspace fork provenance (zero-copy fork; see SessionDescriptor.source_ref). */
@@ -418,21 +402,17 @@ export interface SessionForkedEvent extends EventBase {
 	};
 }
 
-/** Agent jumped to another session in the history tree */
+/** Agent jumped/switched to another session in the history tree */
 export interface SessionJumpedEvent extends EventBase {
 	type: "SESSION_JUMPED";
 	payload: {
 		/** The session the agent jumped to (target in the history tree). */
 		target_session_id: string;
-		/** When the target was closed, the new session created to reopen it. */
-		reopened_as?: string;
 		reason?: string;
 		direct?: boolean;
 		background?: boolean;
 		/** When true, an in-flight reactor turn must keep its current projection rather than adopting this jump. */
 		preserve_running_turn?: boolean;
-		/** Session whose end boundary was closed by this jump (absent when none). */
-		closes_session_id?: string;
 	};
 }
 
@@ -445,11 +425,11 @@ export interface SessionRenamedEvent extends EventBase {
 	};
 }
 
-/** Thread status changed (e.g. background thread promoted to active). */
-export interface ThreadStatusChangedEvent extends EventBase {
-	type: "THREAD_STATUS_CHANGED";
+/** Session status changed (e.g. background scheduled session promoted to active). */
+export interface SessionStatusChangedEvent extends EventBase {
+	type: "SESSION_STATUS_CHANGED";
 	payload: {
-		thread_id: string;
+		session_id: string;
 		status: "active" | "background" | "closed";
 	};
 }
@@ -792,7 +772,7 @@ export type TypedEvent =
 	| SessionForkedEvent
 	| SessionJumpedEvent
 	| SessionRenamedEvent
-	| ThreadStatusChangedEvent
+	| SessionStatusChangedEvent
 	| SessionEntryAppendedEvent
 	| CompactionStartEvent
 	| CompactionEndEvent

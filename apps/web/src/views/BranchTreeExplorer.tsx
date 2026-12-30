@@ -503,7 +503,7 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 			}, delayMs);
 		};
 		const unlistenP = subscribeEvents((event) => {
-			const typed = event as { type?: string; _cwd?: string; session_id?: string; thread_id?: string };
+			const typed = event as { type?: string; _cwd?: string; session_id?: string };
 			if (typed._cwd && workspace && !samePath(typed._cwd, workspace)) return;
 			if (
 				typed.type === "SESSION_CREATED" ||
@@ -513,12 +513,8 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 				scheduleRefresh(150);
 			} else if (typed.type === "AGENT_TURN_START" || typed.type === "AGENT_TURN_COMPLETED") {
 				const isStart = typed.type === "AGENT_TURN_START";
-				if (typed.session_id || typed.thread_id) {
-					const matched = nodesRef.current.filter(
-						(n) =>
-							(typed.session_id && n.session_id === typed.session_id) ||
-							(!typed.session_id && typed.thread_id && n.thread_id === typed.thread_id && !n.closed),
-					);
+				if (typed.session_id) {
+					const matched = nodesRef.current.filter((n) => n.session_id === typed.session_id);
 					if (matched.length > 0) {
 						setStreamingIds((prev) => {
 							const next = new Set(prev);
@@ -530,8 +526,6 @@ export default function BranchTreeExplorer({ workspace }: { workspace?: string |
 						});
 					}
 				}
-				// Refresh tree metadata so derived titles, message counts, and
-				// continuation-mapped streaming states stay accurate.
 				scheduleRefresh(isStart ? 300 : 250);
 			}
 		});
@@ -1230,18 +1224,14 @@ function buildHistoryMenuItems(
 		{
 			icon: LogIn,
 			label: t("history.switchHere"),
-			hint: node.closed ? t("history.switchClosedHint") : t("history.switchOpenHint"),
+			hint: t("history.switchOpenHint"),
 			disabled: node.is_active,
 			onClick: handlers.onSwitch,
 		},
 		{
 			icon: CornerUpRight,
 			label: t("history.jumpHere"),
-			hint: node.is_active
-				? undefined
-				: node.closed
-					? t("history.jumpClosedHint")
-					: t("history.jumpOpenHint"),
+			hint: node.is_active ? undefined : t("history.jumpOpenHint"),
 			disabled: node.is_active,
 			onClick: handlers.onJump,
 		},

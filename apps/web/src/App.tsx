@@ -39,7 +39,7 @@ function AppInner() {
 	const [waitingForWorkspace, setWaitingForWorkspace] = useState(true);
 	const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
 	const [streamingCwds, setStreamingCwds] = useState<Set<string>>(new Set());
-	// Track active streaming turns per workspace (cwd -> Set<sessionId|threadId>)
+	// Track active streaming turns per workspace (cwd -> Set<sessionId>)
 	// so completing one session in a workspace never clears the sidebar pulse
 	// while another session in the same workspace is still streaming.
 	const streamingTurnsByCwdRef = useRef<Map<string, Set<string>>>(new Map());
@@ -575,14 +575,12 @@ function AppInner() {
 			if (cancelled) { un1(); return; }
 			unlisteners.push(un1);
 			const un2 = await subscribeEvents((event) => {
-				const typed = event as { type: string; _cwd?: string; session_id?: string; thread_id?: string; payload?: unknown };
+				const typed = event as { type: string; _cwd?: string; session_id?: string; payload?: unknown };
 				// Track per-workspace streaming state for ALL workspaces
 				// so the sidebar can show blinking indicators even for
 				// non-active workspaces and across concurrent sessions.
 				if (typed._cwd && (typed.type === "AGENT_TURN_START" || typed.type === "AGENT_TURN_COMPLETED")) {
-					// Key by thread_id first so an in-turn _session_split (which changes
-					// session_id on the same thread) never strands a stale turn key.
-					const turnKey = typed.thread_id || typed.session_id || "__default";
+					const turnKey = typed.session_id || "__default";
 					const map = streamingTurnsByCwdRef.current;
 					let set = map.get(typed._cwd);
 					if (typed.type === "AGENT_TURN_START") {
@@ -609,7 +607,7 @@ function AppInner() {
 						const nextIsStreaming = next.preserveHistory
 							? current.isStreaming
 							: Boolean(current.runningSessionIds?.includes(next.sessionId));
-						return { ...current, sessionId: next.sessionId, threadId: next.threadId, isStreaming: nextIsStreaming };
+						return { ...current, sessionId: next.sessionId, isStreaming: nextIsStreaming };
 					});
 				}
 				if (typed.type === "AGENT_TURN_START" || typed.type === "AGENT_TURN_COMPLETED") {
@@ -621,9 +619,7 @@ function AppInner() {
 							if (typed.type === "AGENT_TURN_START") running.add(turnSessionId);
 							else running.delete(turnSessionId);
 						}
-						const matchesDisplayed = turnSessionId
-							? turnSessionId === current.sessionId
-							: (!typed.thread_id || typed.thread_id === current.threadId);
+						const matchesDisplayed = !turnSessionId || turnSessionId === current.sessionId;
 						return {
 							...current,
 							runningSessionIds: Array.from(running),

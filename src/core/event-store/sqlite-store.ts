@@ -26,7 +26,7 @@ type EventRow = {
 	payload_json: string;
 	caused_by: string | null;
 	correlation_id: string | null;
-	thread_id: string | null;
+	session_id: string | null;
 	schema_version: number;
 	idempotency_key: string | null;
 };
@@ -35,7 +35,7 @@ type EventRow = {
 export interface MessageToolCallRow {
 	sequence: number;
 	event_id: string;
-	thread_id?: string;
+	session_id?: string;
 	caused_by?: string;
 	call: { id: string; name: string; arguments: Record<string, unknown> };
 }
@@ -279,9 +279,9 @@ export class SqliteEventStore implements EventStore, SessionStore {
 			clauses.push(`actor_id in (${filter.actor_ids.map(() => "?").join(", ")})`);
 			params.push(...filter.actor_ids);
 		}
-		if (filter.thread_id) {
-			clauses.push("thread_id = ?");
-			params.push(filter.thread_id);
+		if (filter.session_id) {
+			clauses.push("session_id = ?");
+			params.push(filter.session_id);
 		}
 		if (filter.caused_by) {
 			clauses.push(`event_id in (
@@ -437,7 +437,7 @@ export class SqliteEventStore implements EventStore, SessionStore {
 				payload_json text not null,
 				caused_by text,
 				correlation_id text,
-				thread_id text,
+				session_id text,
 				schema_version integer not null default 1,
 				idempotency_key text
 			);
@@ -451,13 +451,15 @@ export class SqliteEventStore implements EventStore, SessionStore {
 				where idempotency_key is not null;
 		`);
 
-		// Migrate legacy column name session_hint → thread_id.
-		// session_hint was always NULL in shipped code (isolation was never active),
-		// so this is a safe rename with no data loss.
 		const columns = this.db.prepare("pragma table_info(events)").all() as Array<{ name: string }>;
-		if (columns.some((c) => c.name === "session_hint") && !columns.some((c) => c.name === "thread_id")) {
-			this.db.exec("alter table events rename column session_hint to thread_id");
+		if (!columns.some((c) => c.name === "session_id")) {
+			if (columns.some((c) => c.name === "thread_id")) {
+				this.db.exec("alter table events rename column thread_id to session_id");
+			} else {
+				this.db.exec("alter table events add column session_id text");
+			}
 		}
+		this.db.exec("create index if not exists idx_events_workspace_session_sequence on events(workspace_id, session_id, sequence)");
 	}
 
 	private _normalizeEvent(partial: EventAppendInput, consumeSequence = true): EventBase {
@@ -480,7 +482,7 @@ export class SqliteEventStore implements EventStore, SessionStore {
 		this._prepare(`
 			insert into events (
 				sequence, event_id, workspace_id, runtime_id, actor_id, timestamp, type,
-				payload_json, caused_by, correlation_id, thread_id, schema_version, idempotency_key
+				payload_json, caused_by, correlation_id, session_id, schema_version, idempotency_key
 			) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`).run(
 			event.sequence,
@@ -493,7 +495,7 @@ export class SqliteEventStore implements EventStore, SessionStore {
 			JSON.stringify(event.payload),
 			event.caused_by ?? null,
 			event.correlation_id ?? null,
-			event.thread_id ?? null,
+			event.session_id ?? null,
 			event.schema_version,
 			event.idempotency_key ?? null,
 		);
@@ -565,7 +567,7 @@ export class SqliteEventStore implements EventStore, SessionStore {
 	messageToolCallRows(): MessageToolCallRow[] {
 		if (this._closed) return [];
 		const rows = this._prepare(
-			"select sequence, event_id, thread_id, caused_by, json_extract(payload_json, '$.content') as content_json " +
+			"select sequence, event_id, session_id, caused_by, json_extract(payload_json, '$.content') as content_json " +
 				"from events where workspace_id = ? and type = 'AGENT_MESSAGE_END' " +
 				"and (payload_json like '%\"type\":\"tool_call\"%' or payload_json like '%\"type\": \"tool_call\"%' " +
 				"or payload_json like '%\"type\":\"toolCall\"%' or payload_json like '%\"type\": \"toolCall\"%') " +
@@ -573,7 +575,7 @@ export class SqliteEventStore implements EventStore, SessionStore {
 		).all(this.workspace_id) as Array<{
 			sequence: number;
 			event_id: string;
-			thread_id: string | null;
+			session_id: string | null;
 			caused_by: string | null;
 			content_json: string | null;
 		}>;
@@ -595,7 +597,7 @@ export class SqliteEventStore implements EventStore, SessionStore {
 				out.push({
 					sequence: row.sequence,
 					event_id: row.event_id,
-					thread_id: row.thread_id ?? undefined,
+					session_id: row.session_id ?? undefined,
 					caused_by: row.caused_by ?? undefined,
 					call: { id, name: String(b.name ?? b.tool_name ?? ""), arguments: b.arguments ?? {} },
 				});
@@ -634,7 +636,7 @@ function rowToEvent(row: EventRow): EventBase {
 		payload: JSON.parse(row.payload_json) as unknown,
 		caused_by: row.caused_by ?? undefined,
 		correlation_id: row.correlation_id ?? undefined,
-		thread_id: row.thread_id ?? undefined,
+		session_id: row.session_id ?? undefined,
 		schema_version: row.schema_version,
 		idempotency_key: row.idempotency_key ?? undefined,
 	};

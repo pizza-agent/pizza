@@ -14,14 +14,14 @@ describe("_why command", () => {
 			actor_id: "user",
 			type: "USER_MESSAGE",
 			payload: { content: "fix the login bug" },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		const call = store.append({
 			actor_id: "coder_agent",
 			type: "INTENT_TOOL_CALL",
 			payload: { tool_call_id: "tc_1", tool_name: "cli", arguments: { command: "_edit src/a.ts" } },
 			caused_by: user.event_id,
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		const end = store.append({
 			actor_id: "runtime",
@@ -34,14 +34,14 @@ describe("_why command", () => {
 				duration_ms: 2,
 			},
 			caused_by: call.event_id,
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		store.append({
 			actor_id: "runtime",
 			type: "FILE_MUTATION_APPLIED",
 			payload: { path: "src/a.ts", operation: "modify", diff: "@@ -1 +1 @@\n-a\n+b", tool_call_id: "tc_1" },
 			caused_by: end.event_id,
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		ctx = {
 			sessionManager: {
@@ -49,10 +49,9 @@ describe("_why command", () => {
 				projection: {
 					getDescriptor: () => ({
 						session_id: "s1",
-						thread_id: "thread-a",
 						workspace_id: "provenance-command",
-						event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" },
 						created_by: "user_explicit",
+						status: "active",
 						created_at: 0,
 					}),
 				},

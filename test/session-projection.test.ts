@@ -1,5 +1,5 @@
 /**
- * Session Projection tests
+ * Session Projection & SessionManager tests
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -30,10 +30,9 @@ describe("SessionProjection", () => {
 	function createDescriptor(overrides?: Partial<SessionDescriptor>): SessionDescriptor {
 		return {
 			session_id: "sess_test",
-			thread_id: "thread_test",
 			workspace_id: "test-ws",
-			event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" },
 			created_by: "user_explicit",
+			status: "active",
 			created_at: Date.now(),
 			...overrides,
 		};
@@ -52,11 +51,13 @@ describe("SessionProjection", () => {
 		store.append({
 			actor_id: "user",
 			type: "USER_MESSAGE",
+			session_id: "sess_test",
 			payload: { content: "Hello agent" },
 		});
 		store.append({
 			actor_id: "coder_agent",
 			type: "AGENT_MESSAGE_END",
+			session_id: "sess_test",
 			payload: {
 				content: [{ type: "text", text: "Hello user" }],
 				model: { provider: "anthropic", model_id: "claude-sonnet" },
@@ -77,11 +78,13 @@ describe("SessionProjection", () => {
 		store.append({
 			actor_id: "user",
 			type: "USER_MESSAGE",
+			session_id: "sess_test",
 			payload: { content: "Read file.ts" },
 		});
 		store.append({
 			actor_id: "runtime",
 			type: "AGENT_MESSAGE_END",
+			session_id: "sess_test",
 			payload: {
 				content: [{ type: "tool_call", id: "call_1", name: "read", arguments: { path: "file.ts" } }],
 				model: { provider: "anthropic", model_id: "claude-sonnet" },
@@ -92,6 +95,7 @@ describe("SessionProjection", () => {
 		store.append({
 			actor_id: "runtime",
 			type: "TOOL_EXECUTION_END",
+			session_id: "sess_test",
 			payload: {
 				tool_call_id: "call_1",
 				tool_name: "read",
@@ -104,8 +108,6 @@ describe("SessionProjection", () => {
 		const projection = new SessionProjection(store, createDescriptor());
 		const context = projection.buildContext();
 
-		// user, assistant (tool_use), toolResult — the context sanitizer keeps
-		// the tool_use → tool_result pairing intact.
 		expect(context.messages).toHaveLength(3);
 		expect(context.messages[1].role).toBe("assistant");
 		expect(context.messages[2].role).toBe("toolResult");
@@ -115,6 +117,7 @@ describe("SessionProjection", () => {
 		const summary = store.append({
 			actor_id: "compactor",
 			type: "COMPACTION_END",
+			session_id: "sess_test",
 			payload: {
 				summary: "Compacted context",
 				first_kept_event_id: "evt-keep",
@@ -135,10 +138,11 @@ describe("SessionProjection", () => {
 	});
 
 	it("should treat COMPACTION_END first_kept_event_id as a context boundary", () => {
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "old request" } });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: "sess_test", payload: { content: "old request" } });
 		store.append({
 			actor_id: "coder_agent",
 			type: "AGENT_MESSAGE_END",
+			session_id: "sess_test",
 			payload: {
 				content: [{ type: "text", text: "old response" }],
 				model: { provider: "anthropic", model_id: "claude" },
@@ -146,10 +150,11 @@ describe("SessionProjection", () => {
 				stop_reason: "stop",
 			},
 		});
-		const kept = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "kept request" } });
+		const kept = store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: "sess_test", payload: { content: "kept request" } });
 		store.append({
 			actor_id: "compactor",
 			type: "COMPACTION_END",
+			session_id: "sess_test",
 			payload: {
 				summary: "Old request and response were summarized",
 				first_kept_event_id: kept.event_id,
@@ -168,12 +173,13 @@ describe("SessionProjection", () => {
 	});
 
 	it("should skip non-context events like AGENT_THINKING_START", () => {
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "Hi" } });
-		store.append({ actor_id: "coder_agent", type: "AGENT_THINKING_START", payload: {} });
-		store.append({ actor_id: "coder_agent", type: "AGENT_TURN_START", payload: { message_count: 1 } });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: "sess_test", payload: { content: "Hi" } });
+		store.append({ actor_id: "coder_agent", type: "AGENT_THINKING_START", session_id: "sess_test", payload: {} });
+		store.append({ actor_id: "coder_agent", type: "AGENT_TURN_START", session_id: "sess_test", payload: { message_count: 1 } });
 		store.append({
 			actor_id: "coder_agent",
 			type: "AGENT_MESSAGE_END",
+			session_id: "sess_test",
 			payload: {
 				content: [{ type: "text", text: "response" }],
 				model: { provider: "anthropic", model_id: "claude" },
@@ -181,26 +187,23 @@ describe("SessionProjection", () => {
 				stop_reason: "stop",
 			},
 		});
-		store.append({ actor_id: "coder_agent", type: "AGENT_TURN_END", payload: { tool_calls_count: 0 } });
-		store.append({ actor_id: "coder_agent", type: "AGENT_THINKING_END", payload: {} });
+		store.append({ actor_id: "coder_agent", type: "AGENT_TURN_END", session_id: "sess_test", payload: { tool_calls_count: 0 } });
+		store.append({ actor_id: "coder_agent", type: "AGENT_THINKING_END", session_id: "sess_test", payload: {} });
 
 		const projection = new SessionProjection(store, createDescriptor());
 		const context = projection.buildContext();
 
-		// Only USER_MESSAGE and AGENT_MESSAGE_END should produce messages
 		expect(context.messages).toHaveLength(2);
 		expect(context.messages[0].role).toBe("user");
 		expect(context.messages[1].role).toBe("assistant");
 	});
 
 	it("should apply token budget truncation", () => {
-		// Add many messages
 		for (let i = 0; i < 100; i++) {
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: `Message ${i}` } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: "sess_test", payload: { content: `Message ${i}` } });
 		}
 
 		const projection = new SessionProjection(store, createDescriptor());
-		// "Message i" is ~3-4 tokens each; a 50-token budget keeps ~12-16 messages.
 		const context = projection.buildContext({ max_tokens: 50 });
 
 		expect(context.messages.length).toBeLessThan(100);
@@ -208,11 +211,12 @@ describe("SessionProjection", () => {
 	});
 
 	it("should return timeline entries", () => {
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "Hello" } });
-		store.append({ actor_id: "coder_agent", type: "AGENT_THINKING_START", payload: {} });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: "sess_test", payload: { content: "Hello" } });
+		store.append({ actor_id: "coder_agent", type: "AGENT_THINKING_START", session_id: "sess_test", payload: {} });
 		store.append({
 			actor_id: "coder_agent",
 			type: "AGENT_MESSAGE_END",
+			session_id: "sess_test",
 			payload: {
 				content: [{ type: "text", text: "Hi" }],
 				model: { provider: "anthropic", model_id: "claude" },
@@ -231,18 +235,26 @@ describe("SessionProjection", () => {
 		expect(timeline[2].summary).toBe("Hi");
 	});
 
-	it("should fork session from a specific event", () => {
-		const e1 = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "A" } });
-		const e2 = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "B" } });
-		const e3 = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "C" } });
+	it("should truly zero-copy fork/rewind from a midpoint event (excluding later parent events)", () => {
+		const mgr = new SessionManager(store, store);
+		const parent = mgr.createSession("user_explicit", "parent");
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: parent.session_id, payload: { content: "A" } });
+		const e2 = store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: parent.session_id, payload: { content: "B" } });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: parent.session_id, payload: { content: "C (discarded in fork)" } });
 
-		const projection = new SessionProjection(store, createDescriptor());
-		const forked = projection.fork(e2.event_id);
+		const forked = mgr.forkAt(e2.event_id);
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: forked.session_id, payload: { content: "D (new branch)" } });
 
-		expect(forked.event_range.start_event_id).toBe(e2.event_id);
-		expect(forked.event_range.end_event_id).toBe("HEAD");
+		expect(forked.fork_at_event_id).toBe(e2.event_id);
 		expect(forked.created_by).toBe("fork");
-		expect(forked.parent_session_id).toBe("sess_test");
+		expect(forked.parent_session_id).toBe(parent.session_id);
+
+		const forkMsgs = mgr.getSessionProjection(forked.session_id)!.buildContext().messages.map((m: any) => m.content);
+		expect(forkMsgs).toEqual(["A", "B", "D (new branch)"]);
+
+		const parentMsgs = mgr.getSessionProjection(parent.session_id)!.buildContext().messages.map((m: any) => m.content);
+		expect(parentMsgs).toEqual(["A", "B", "C (discarded in fork)"]);
+		mgr.dispose();
 	});
 });
 
@@ -288,174 +300,62 @@ describe("SessionManager", () => {
 		expect(list.length).toBe(2);
 	});
 
-	it("should switch sessions", () => {
+	it("should switch sessions and keep events strictly isolated by session_id", () => {
 		const mgr = new SessionManager(store, store);
 		const s1 = mgr.createSession("user_explicit", "Session 1");
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: s1.session_id, payload: { content: "before switch" } });
 		const s2 = mgr.createSession("user_explicit", "Session 2");
-
-		expect(mgr.getActiveSessionId()).toBe(s2.session_id);
-
-		mgr.switchTo(s1.session_id);
-		expect(mgr.getActiveSessionId()).toBe(s1.session_id);
-	});
-
-	it("should close the previous open session when switching directly", () => {
-		const mgr = new SessionManager(store, store);
-		const s1 = mgr.createSession("user_explicit", "Session 1");
-		store.append({
-			actor_id: "user",
-			type: "USER_MESSAGE",
-			payload: { content: "before switch" },
-			thread_id: s1.thread_id,
-		});
-		const s2 = mgr.createSession("user_explicit", "Session 2", { closeActive: false });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: s2.session_id, payload: { content: "in s2" } });
 
 		mgr.switchToExistingSession(s1.session_id, "return");
-		store.append({
-			actor_id: "user",
-			type: "USER_MESSAGE",
-			payload: { content: "after switch" },
-			thread_id: s1.thread_id,
-		});
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: s1.session_id, payload: { content: "after switch" } });
 
-		expect(mgr.getSession(s2.session_id)?.event_range.end_event_id).not.toBe("HEAD");
-		const s2Messages = mgr.getSessionProjection(s2.session_id)!.buildContext().messages;
-		const s2Text = s2Messages.map((message) => ("content" in message ? message.content : undefined));
-		expect(s2Text).not.toContain("after switch");
+		const s1Text = mgr.getSessionProjection(s1.session_id)!.buildContext().messages.map((m: any) => m.content);
+		const s2Text = mgr.getSessionProjection(s2.session_id)!.buildContext().messages.map((m: any) => m.content);
+		expect(s1Text).toEqual(["before switch", "after switch"]);
+		expect(s2Text).toEqual(["in s2"]);
 	});
 
-	it("should switch directly to closed sessions for viewing", () => {
-		const mgr = new SessionManager(store, store);
-		const s1 = mgr.createSession("user_explicit", "Session 1");
-		mgr.createSession("user_explicit", "Session 2");
-
-		const switched = mgr.switchToExistingSession(s1.session_id, "view historical session");
-		expect(switched.session_id).toBe(s1.session_id);
-		expect(mgr.getActiveSessionId()).toBe(s1.session_id);
-	});
-
-	it("should continue a closed active session with inherited context", () => {
-		const mgr = new SessionManager(store, store);
-		const s1 = mgr.createSession("user_explicit", "Session 1");
-		store.append({
-			actor_id: "user",
-			type: "USER_MESSAGE",
-			payload: { content: "old context" },
-			thread_id: s1.thread_id,
-		});
-		const s2 = mgr.createSession("user_explicit", "Session 2");
-		store.append({
-			actor_id: "user",
-			type: "USER_MESSAGE",
-			payload: { content: "other branch gap" },
-			thread_id: s2.thread_id,
-		});
-
-		mgr.switchToExistingSession(s1.session_id, "view historical session");
-		const continuation = mgr.ensureActiveSessionWritable("continue");
-		store.append({
-			actor_id: "user",
-			type: "USER_MESSAGE",
-			payload: { content: "new continuation" },
-			thread_id: continuation!.thread_id,
-		});
-
-		expect(continuation?.session_id).not.toBe(s1.session_id);
-		expect(continuation?.context_parent_session_id).toBe(s1.session_id);
-		expect(continuation?.thread_id).not.toBe(s1.thread_id);
-		const messages = mgr.getSessionProjection(continuation!.session_id)!.buildContext().messages;
-		const text = messages.map((message) => ("content" in message ? message.content : undefined));
-		expect(text).toContain("old context");
-		expect(text).toContain("new continuation");
-		expect(text).not.toContain("other branch gap");
-	});
-
-	it("should create scheduled sessions in isolated threads", () => {
-		const mgr = new SessionManager(store, store);
-		const user = mgr.createSession("user_explicit", "User");
-		const userThreadId = user.thread_id;
-
-		const scheduleThread = mgr.createThread("Scheduled task", "schedule");
-		const schedule = mgr.getSession(mgr.getActiveSessionId()!)!;
-
-		expect(schedule.created_by).toBe("schedule");
-		expect(schedule.thread_id).toBe(scheduleThread.thread_id);
-		expect(schedule.thread_id).not.toBe(userThreadId);
-		expect(mgr.getSession(user.session_id)?.event_range.end_event_id).toBe("HEAD");
-	});
-
-	it("marks scheduler-created threads as background", () => {
+	it("marks scheduler-created sessions as background", () => {
 		const mgr = new SessionManager(store, store);
 		mgr.createSession("user_explicit", "User");
-		const bg = mgr.createThread("Scheduled task", "schedule");
+		const bg = mgr.createSession("schedule", "Scheduled task");
 		expect(bg.status).toBe("background");
-		const normal = mgr.createThread("Chat", "user_explicit");
+		const normal = mgr.createSession("user_explicit", "Chat");
 		expect(normal.status).toBe("active");
 	});
 
-	it("does not auto-select a leftover background thread as active on reload", () => {
-		const userThreadId: string[] = [];
+	it("does not auto-select a leftover background session as active on reload", () => {
+		let userSessionId = "";
 		{
 			const mgr = new SessionManager(store, store);
 			const user = mgr.createSession("user_explicit", "User");
-			userThreadId.push(user.thread_id);
-			// Scheduler creates a background thread + session, then restores the
-			// previous interactive session (as rpc-mode dispatch does).
-			mgr.createThread("Scheduled task", "schedule");
+			userSessionId = user.session_id;
+			mgr.createSession("schedule", "Scheduled task");
 			mgr.switchToExistingSession(user.session_id, "schedule complete", { background: true });
-			expect(mgr.getActiveThreadId()).toBe(user.thread_id);
+			expect(mgr.getActiveSessionId()).toBe(userSessionId);
 			mgr.dispose();
 		}
-		// Reopen (simulates sidecar restart / _loadIndex).
 		const mgr2 = new SessionManager(store, store);
-		expect(mgr2.getActiveThreadId()).toBe(userThreadId[0]);
+		expect(mgr2.getActiveSessionId()).toBe(userSessionId);
 		mgr2.dispose();
 	});
 
-	it("deterministically picks the most recently used interactive thread on reload", () => {
-		// Use fake timers to give each session/thread a distinct created_at so
-		// the "most recently used" selection is unambiguous (no same-ms ties).
+	it("restores the switched-to session as active on reload", () => {
 		vi.useFakeTimers();
 		try {
-			let expectedThreadId = "";
-			{
-				const mgr = new SessionManager(store, store);
-				vi.setSystemTime(new Date("2026-08-10T10:00:00Z"));
-				const a = mgr.createThread("A", "user_explicit");
-				vi.setSystemTime(new Date("2026-08-10T11:00:00Z"));
-				mgr.createThread("B", "user_explicit");
-				// Thread A gets the newest session -> it must be selected on reload.
-				vi.setSystemTime(new Date("2026-08-10T12:00:00Z"));
-				mgr.createSession("user_explicit", "latest-in-A", { threadId: a.thread_id });
-				expectedThreadId = a.thread_id;
-				mgr.dispose();
-			}
-			const mgr2 = new SessionManager(store, store);
-			expect(mgr2.getActiveThreadId()).toBe(expectedThreadId);
-			mgr2.dispose();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it("restores the switched-to thread as active on reload", () => {
-		vi.useFakeTimers();
-		try {
-			let threadA = "";
 			let sessionA = "";
 			{
 				const mgr = new SessionManager(store, store);
 				vi.setSystemTime(new Date("2026-08-10T10:00:00Z"));
-				threadA = mgr.createThread("A", "user_explicit").thread_id;
-				sessionA = mgr.getActiveSessionId()!;
+				sessionA = mgr.createSession("user_explicit", "A").session_id;
 				vi.setSystemTime(new Date("2026-08-10T11:00:00Z"));
-				mgr.createThread("B", "user_explicit");
+				mgr.createSession("user_explicit", "B");
 				mgr.switchToExistingSession(sessionA, "history tree switch");
 				mgr.dispose();
 			}
 
 			const reloaded = new SessionManager(store, store);
-			expect(reloaded.getActiveThreadId()).toBe(threadA);
 			expect(reloaded.getActiveSessionId()).toBe(sessionA);
 			reloaded.dispose();
 		} finally {
@@ -463,25 +363,22 @@ describe("SessionManager", () => {
 		}
 	});
 
-	it("rebuilds the switched-to thread as active when the snapshot is missing", () => {
+	it("rebuilds the switched-to session as active when the snapshot is missing", () => {
 		vi.useFakeTimers();
 		try {
-			let threadA = "";
 			let sessionA = "";
 			{
 				const mgr = new SessionManager(store, store);
 				vi.setSystemTime(new Date("2026-08-10T10:00:00Z"));
-				threadA = mgr.createThread("A", "user_explicit").thread_id;
-				sessionA = mgr.getActiveSessionId()!;
+				sessionA = mgr.createSession("user_explicit", "A").session_id;
 				vi.setSystemTime(new Date("2026-08-10T11:00:00Z"));
-				mgr.createThread("B", "user_explicit");
+				mgr.createSession("user_explicit", "B");
 				mgr.switchToExistingSession(sessionA, "history tree switch");
 				mgr.dispose();
 			}
 
 			store.clearSessionIndex();
 			const rebuilt = new SessionManager(store, store);
-			expect(rebuilt.getActiveThreadId()).toBe(threadA);
 			expect(rebuilt.getActiveSessionId()).toBe(sessionA);
 			rebuilt.dispose();
 		} finally {
@@ -489,35 +386,16 @@ describe("SessionManager", () => {
 		}
 	});
 
-	it("promotes a background thread to active when the user navigates into it", () => {
+	it("promotes a background session to active only on user-initiated navigation", () => {
 		const mgr = new SessionManager(store, store);
 		const user = mgr.createSession("user_explicit", "User");
-		const bg = mgr.createThread("Scheduled task", "schedule");
+		const bg = mgr.createSession("schedule", "Scheduled task");
 		expect(bg.status).toBe("background");
-		// Scheduler restored the user session after the background run.
 		mgr.switchToExistingSession(user.session_id, "schedule complete", { background: true });
-		expect(mgr.getActiveThreadId()).toBe(user.thread_id);
-		// Later the user opens the scheduled session from the history tree.
-		const bgSession = mgr.listSessions().find((s) => s.thread_id === bg.thread_id)!.session_id;
-		mgr.switchToExistingSession(bgSession, "history tree row click");
-		expect(mgr.getActiveThreadId()).toBe(bg.thread_id);
-		expect(mgr.getActiveThread()?.status).toBe("active");
-	});
-
-	it("does not promote a background thread on a scheduler-driven switch", () => {
-		const mgr = new SessionManager(store, store);
-		mgr.createSession("user_explicit", "User");
-		const bg = mgr.createThread("Scheduled task", "schedule");
-		const bgSession = mgr.getActiveSessionId()!;
-		// A pinned scheduled run hops into its own session every fire; that must
-		// not turn the background thread into an interactive one.
-		mgr.switchToExistingSession(bgSession, "scheduled task", { background: true });
-		expect(mgr.getActiveThread()?.status).toBe("background");
-		// The same switch made by the user does promote it — including when the
-		// session is already the active one (the scheduler put us here).
-		mgr.switchToExistingSession(bgSession, "history tree row click");
-		expect(mgr.getActiveThread()?.status).toBe("active");
-		expect(mgr.getActiveThreadId()).toBe(bg.thread_id);
+		mgr.switchToExistingSession(bg.session_id, "scheduled task", { background: true });
+		expect(mgr.getSession(bg.session_id)?.status).toBe("background");
+		mgr.switchToExistingSession(bg.session_id, "history tree row click");
+		expect(mgr.getSession(bg.session_id)?.status).toBe("active");
 	});
 
 	it("should throw when switching to non-existent session", () => {
@@ -532,79 +410,36 @@ describe("SessionManager", () => {
 		const desc = mgr.createSession("user_explicit", "Old Name");
 
 		mgr.renameSession(desc.session_id, "New Name");
-		const updated = mgr.getSession(desc.session_id);
-		expect(updated?.name).toBe("New Name");
+		expect(mgr.getSession(desc.session_id)?.name).toBe("New Name");
 	});
 
-	it("should fork sessions", () => {
-		const mgr = new SessionManager(store, store);
-		mgr.createSession("user_explicit", "Original");
-		const event = store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "fork point" } });
-
-		const forked = mgr.forkAt(event.event_id);
-		expect(forked.created_by).toBe("fork");
-		expect(forked.parent_session_id).toBeDefined();
-		expect(mgr.getActiveSessionId()).toBe(forked.session_id);
-	});
-
-	it("should fork a session while preserving history and freezing the source", () => {
+	it("should fork a session while preserving history without freezing the source", () => {
 		const mgr = new SessionManager(store, store);
 		const source = mgr.createSession("user_explicit", "Original");
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "source message" } });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: source.session_id, payload: { content: "source message" } });
 
 		const forked = mgr.forkFromSession(source.session_id);
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "fork message" } });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: forked.session_id, payload: { content: "fork message" } });
+		// Source remains independently writable without leaking into the fork!
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: source.session_id, payload: { content: "post-fork source" } });
 
-		const sourceProjection = mgr.getSessionProjection(source.session_id)!;
-		const forkProjection = mgr.getSessionProjection(forked.session_id)!;
-		const textContents = (messages: ReturnType<typeof sourceProjection.buildContext>["messages"]) =>
-			messages.map((message) => ("content" in message ? message.content : undefined));
-		expect(source.event_range.end_event_id).not.toBe("HEAD");
-		expect(forked.event_range.start_event_id).toBe(source.event_range.start_event_id);
-		expect(textContents(sourceProjection.buildContext().messages)).toEqual(["source message"]);
-		expect(textContents(forkProjection.buildContext().messages)).toEqual([
-			"source message",
-			"fork message",
-		]);
+		const sourceText = mgr.getSessionProjection(source.session_id)!.buildContext().messages.map((m: any) => m.content);
+		const forkText = mgr.getSessionProjection(forked.session_id)!.buildContext().messages.map((m: any) => m.content);
+		expect(sourceText).toEqual(["source message", "post-fork source"]);
+		expect(forkText).toEqual(["source message", "fork message"]);
 	});
 
 	it("should fork without preserving history when preserveHistory is false", () => {
 		const mgr = new SessionManager(store, store);
 		const source = mgr.createSession("user_explicit", "Original");
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "source message" } });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: source.session_id, payload: { content: "source message" } });
 
 		const forked = mgr.forkFromSession(source.session_id, { preserveHistory: false });
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "fork message" } });
+		store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: forked.session_id, payload: { content: "fork message" } });
 
-		const forkProjection = mgr.getSessionProjection(forked.session_id)!;
-		const textContents = (messages: ReturnType<typeof forkProjection.buildContext>["messages"]) =>
-			messages.map((message) => ("content" in message ? message.content : undefined));
-		// Fork should NOT include the source's "source message" — only "fork message"
-		expect(forked.event_range.start_event_id).not.toBe(source.event_range.start_event_id);
-		expect(textContents(forkProjection.buildContext().messages)).toEqual(["fork message"]);
-	});
-
-	it("should fork preserving history by default (backward compat)", () => {
-		const mgr = new SessionManager(store, store);
-		const source = mgr.createSession("user_explicit", "Original");
-		store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "source message" } });
-
-		const forked = mgr.forkFromSession(source.session_id);
-		expect(forked.event_range.start_event_id).toBe(source.event_range.start_event_id);
-	});
-
-	it("should not close an open session in another thread when forking", () => {
-		const mgr = new SessionManager(store, store);
-		mgr.createThread("A", "user_explicit");
-		const sessionA = mgr.getActiveSessionId()!;
-		mgr.createThread("B", "user_explicit");
-		const sessionB = mgr.getActiveSessionId()!;
-
-		mgr.forkFromSession(sessionA);
-
-		expect(mgr.getSession(sessionB)?.event_range.end_event_id).toBe("HEAD");
-		expect(mgr.getSession(sessionA)?.event_range.end_event_id).not.toBe("HEAD");
-		expect(mgr.getActiveSessionId()).not.toBe(sessionB);
+		const forkText = mgr.getSessionProjection(forked.session_id)!.buildContext().messages.map((m: any) => m.content);
+		expect(forked.fork_at_event_id).toBeUndefined();
+		expect(forkText).toEqual(["fork message"]);
 	});
 
 	it("should persist sessions to disk", () => {

@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { getEvents, sendCommandAwait, sendCommandRaw, subscribeEvents, subscribeSidecarExit } from "@/lib/transport";
 import {
 	fileChangeFromMutationEvent,
-	fileChangesForThread,
+	fileChangesForSession,
 	fileChangesFromToolEnd,
 	mergeFileChanges,
 	type FileChange,
@@ -62,7 +62,6 @@ interface SessionCacheEntry {
 	key: string;
 	workspace: string;
 	sessionId: string;
-	threadId?: string;
 	items: TimelineItem[];
 	pageState: { start: number; token: string };
 	seenIds: Set<string>;
@@ -452,11 +451,11 @@ function attachFileChanges(items: TimelineItem[], changes: FileChange[], options
  * active thread. Session event ranges can overlap with another thread's
  * HEAD, so payload-only attachment would leak other conversations' paths.
  */
-async function loadHistoricalFileChanges(threadId: string | undefined): Promise<FileChange[]> {
-	if (!threadId) return [];
+async function loadHistoricalFileChanges(sessionId: string | undefined): Promise<FileChange[]> {
+	if (!sessionId) return [];
 	try {
 		const events = await getEvents({ eventTypes: ["FILE_MUTATION_APPLIED"], limit: 1000, sessionScoped: true });
-		return fileChangesForThread(events, threadId);
+		return fileChangesForSession(events, sessionId);
 	} catch {
 		return [];
 	}
@@ -603,12 +602,12 @@ export default function AgentView({
 		const start = typeof data?.start === "number" ? data.start : 0;
 		const token = typeof data?.structureToken === "string" ? data.structureToken : "";
 		let history = buildTimelineFromMessages(messages, tRef.current, start);
-		const historicalChanges = await loadHistoricalFileChanges(sessionRef.current.threadId ?? stateRef.current?.threadId);
+		const effectiveSessionId = targetSessionId ?? sessionRef.current.sessionId ?? stateRef.current?.sessionId;
+		const historicalChanges = await loadHistoricalFileChanges(effectiveSessionId);
 		if (historicalChanges.length > 0) history = attachFileChanges(history, historicalChanges, { deferUnmatched: start > 0 });
 		// Mid-turn load: persisted history has no trace of an in-flight
 		// message, so append a streaming placeholder ONLY when this specific
 		// session is still streaming — chunks adopt it, turn-end finalizes it.
-		const effectiveSessionId = targetSessionId ?? sessionRef.current.sessionId ?? stateRef.current?.sessionId;
 		const isTargetStreaming = effectiveSessionId
 			? Boolean(
 				stateRef.current?.runningSessionIds?.includes(effectiveSessionId) ||
@@ -657,7 +656,7 @@ export default function AgentView({
 				return;
 			}
 			let window_ = buildTimelineFromMessages(messages, tRef.current, newStart);
-			const historicalChanges = await loadHistoricalFileChanges(stateRef.current?.threadId);
+			const historicalChanges = await loadHistoricalFileChanges(sessionRef.current.sessionId ?? stateRef.current?.sessionId);
 			if (generation !== historyGenerationRef.current) { cancelAnchor(); return; }
 			// Always defer unmatched in prepend windows: a change whose card
 			// lives in the already-loaded tail must not synthesize a duplicate
@@ -700,11 +699,11 @@ export default function AgentView({
 	const itemsRef = useRef<TimelineItem[]>([]);
 	const stateRef = useRef<RpcSessionState | null>(state);
 	// Events can arrive back-to-back before React commits a state snapshot.
-	const sessionRef = useRef<ChatSessionIdentity>({ sessionId: state?.sessionId, threadId: state?.threadId });
-	const sessionSnapshotRef = useRef({ workspace, sessionId: state?.sessionId, threadId: state?.threadId });
-	if (sessionSnapshotRef.current.workspace !== workspace || sessionSnapshotRef.current.sessionId !== state?.sessionId || sessionSnapshotRef.current.threadId !== state?.threadId) {
-		sessionSnapshotRef.current = { workspace, sessionId: state?.sessionId, threadId: state?.threadId };
-		sessionRef.current = { sessionId: state?.sessionId, threadId: state?.threadId };
+	const sessionRef = useRef<ChatSessionIdentity>({ sessionId: state?.sessionId });
+	const sessionSnapshotRef = useRef({ workspace, sessionId: state?.sessionId });
+	if (sessionSnapshotRef.current.workspace !== workspace || sessionSnapshotRef.current.sessionId !== state?.sessionId) {
+		sessionSnapshotRef.current = { workspace, sessionId: state?.sessionId };
+		sessionRef.current = { sessionId: state?.sessionId };
 	}
 	const historyGenerationRef = useRef(0);
 	itemsRef.current = items;
@@ -714,10 +713,8 @@ export default function AgentView({
 	const activeScopeRef = useRef<string>(sessionScopeKey(workspace ?? "", sessionRef.current.sessionId));
 	activeScopeRef.current = sessionScopeKey(workspace ?? "", sessionRef.current.sessionId);
 
-	const saveSessionToCache = useCallback((ws: string, sessionId: string | undefined, threadId: string | undefined) => {
+	const saveSessionToCache = useCallback((ws: string, sessionId: string | undefined) => {
 		if (!sessionId) return;
-		// Never cache an unloaded / mid-load empty view — returning to it later
-		// would restore a blank screen instead of fetching persisted history.
 		if ((loadingHistoryRef.current || !sessionLoadedRef.current) && itemsRef.current.length === 0) return;
 		const key = sessionScopeKey(ws, sessionId);
 		const cache = sessionCacheRef.current;
@@ -726,7 +723,6 @@ export default function AgentView({
 			key,
 			workspace: ws,
 			sessionId,
-			threadId,
 			items: itemsRef.current,
 			pageState: { ...pageStateRef.current },
 			seenIds: new Set(seenIdsRef.current),
@@ -740,23 +736,9 @@ export default function AgentView({
 		}
 	}, []);
 
-	const findCachedSession = useCallback((ws: string, sessionId?: string, threadId?: string): SessionCacheEntry | undefined => {
-		const cache = sessionCacheRef.current;
-		if (sessionId) {
-			const exact = cache.get(sessionScopeKey(ws, sessionId));
-			if (exact) return exact;
-		}
-		if (!sessionId && threadId) {
-			let match: SessionCacheEntry | undefined;
-			for (const entry of cache.values()) {
-				if (samePath(entry.workspace, ws) && entry.threadId === threadId) {
-					if (match) return undefined; // ambiguous: multiple cached sessions share this thread
-					match = entry;
-				}
-			}
-			return match;
-		}
-		return undefined;
+	const findCachedSession = useCallback((ws: string, sessionId?: string): SessionCacheEntry | undefined => {
+		if (!sessionId) return undefined;
+		return sessionCacheRef.current.get(sessionScopeKey(ws, sessionId));
 	}, []);
 
 	const deltaBufferRef = useRef<StreamDeltaBuffer<TimelineItem> | null>(null);
@@ -864,7 +846,7 @@ export default function AgentView({
 			setLoadingHistory(false);
 			// Save current conversation under the old workspace (and its session cache).
 			if (prevWs !== null) {
-				saveSessionToCache(prevWs, sessionRef.current.sessionId, sessionRef.current.threadId);
+				saveSessionToCache(prevWs, sessionRef.current.sessionId);
 				itemsByWs.current.set(prevWs, itemsRef.current);
 				pageStateByWs.current.set(prevWs, pageStateRef.current);
 				seenIdsByWs.current.set(prevWs, seenIdsRef.current);
@@ -994,8 +976,7 @@ export default function AgentView({
 		let bgSessionEntry: SessionCacheEntry | undefined;
 		if (isForCurrent && !belongsToCurrentSession) {
 			if (!isRenderEvent) return;
-			const eventThreadId = typeof event.thread_id === "string" ? event.thread_id : undefined;
-			bgSessionEntry = findCachedSession(currentWs, eventSessionId, eventThreadId);
+			bgSessionEntry = findCachedSession(currentWs, eventSessionId);
 			if (!bgSessionEntry) return;
 		}
 		const isVisibleActive = isForCurrent && !bgSessionEntry;
@@ -1510,7 +1491,7 @@ export default function AgentView({
 				// and returning to it is instantaneous with zero lost tokens.
 				if (prevSession.sessionId && prevSession.sessionId !== transition.sessionId) {
 					const oldScope = sessionScopeKey(currentWs, prevSession.sessionId);
-					saveSessionToCache(currentWs, prevSession.sessionId, prevSession.threadId);
+					saveSessionToCache(currentWs, prevSession.sessionId);
 					activeScopeRef.current = sessionScopeKey(currentWs, transition.sessionId);
 					deltaBufferRef.current?.flush(oldScope);
 				} else {
@@ -2176,7 +2157,7 @@ export default function AgentView({
 			<ContextInspector
 				open={contextInspectorOpen}
 				onClose={() => setContextInspectorOpen(false)}
-				threadId={state?.threadId}
+				sessionId={state?.sessionId}
 			/>
 		</div>
 	);

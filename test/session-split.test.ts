@@ -148,7 +148,7 @@ describe("session_split", () => {
 			});
 
 			// First user message + first split -> creates a new session
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "开新session做XXX" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: sessionManager.getActiveSessionId(), payload: { content: "开新session做XXX" } });
 			const first = extSessionManager.splitSession!("intent_shift");
 			expect(first).toBeDefined();
 			expect(first!.already_split).toBeUndefined();
@@ -180,12 +180,12 @@ describe("session_split", () => {
 				sessionManager,
 			});
 
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "task A" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: sessionManager.getActiveSessionId(), payload: { content: "task A" } });
 			const first = extSessionManager.splitSession!("intent_shift");
 			expect(first!.already_split).toBeUndefined();
 
 			// New user message in the new session, then split again -> allowed
-			store.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content: "unrelated task B" } });
+			store.append({ actor_id: "user", type: "USER_MESSAGE", session_id: sessionManager.getActiveSessionId(), payload: { content: "unrelated task B" } });
 			const second = extSessionManager.splitSession!("topic_change");
 			expect(second!.already_split).toBeUndefined();
 			expect(second!.session_id).not.toBe(first!.session_id);

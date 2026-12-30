@@ -125,21 +125,8 @@ export interface CreateSessionFacadeOptions {
 	store?: import("../event-store/async-storage.js").SessionEventStore;
 	/** Override workspace id when opening a session from another workspace. */
 	workspaceId?: string;
-	/** Existing projection session id to activate before prompting. */
+	/** Session id to activate (or create verbatim if absent) before prompting. */
 	sessionId?: string;
-	/**
-	 * Caller-supplied thread id — the isolation key for multi-tenant SDK use.
-	 *
-	 * Map your own tenant/user identity onto it (e.g. `user-1024`): events are
-	 * tagged with it and context is filtered by it, so different ids share one
-	 * event log without ever seeing each other's history. Passing the same id
-	 * again resumes that user's conversation, so no external mapping table is
-	 * needed. Omit for single-user (local) embedding — the most recent
-	 * interactive thread is selected as before.
-	 *
-	 * Takes precedence over `sessionId` when both are given.
-	 */
-	threadId?: string;
 	/** Existing projection session to fork into the target workspace before prompting. */
 	forkFrom?: ForkSource;
 	/** Whether this is a continuation of an existing session (affects model selection). */
@@ -269,7 +256,6 @@ export async function createSessionFacade(
 			storagePath: options.storagePath,
 			store: options.store,
 			sessionId: options.sessionId,
-			threadId: options.threadId,
 			forkFrom: options.forkFrom,
 		});
 	} catch (error) {
@@ -334,7 +320,7 @@ export async function createSessionFacade(
 		: undefined;
 	// Do not delegate local process execution to shell-disabled, headless,
 	// customized backend or isolated SDK sessions.
-	const processes = options.enableProcesses && !isMainAgent && !options.threadId &&
+	const processes = options.enableProcesses && !isMainAgent &&
 		shell && !shell.operations && !shell.policy && toolsOption.builtins.has("_process")
 		? new ProcessManager({
 			cwd, shell,
@@ -373,7 +359,7 @@ export async function createSessionFacade(
 	}).filter((command) => toolsOption.builtins.has(command.name as never));
 	// This overview intentionally spans personal threads. Never widen an
 	// explicit tool allowlist or expose it to thread-isolated SDK tenants.
-	if (isMainAgent && !options.threadId && !options.tools) {
+	if (isMainAgent && !options.tools) {
 		builtinCommands.push(createOpenTasksCommand(store, mainDir, agentDir, () => schedulerEngineSlot));
 	}
 	const commandRegistry = new CommandRegistry({
@@ -467,14 +453,14 @@ export async function createSessionFacade(
 
 	const approvalSettings = settingsManager.getApprovalSettings();
 	// ── Runtime ────────────────────────────────────────────────────────────
-	const currentThreadId = (): string => sessionManager.getActiveThreadId() ?? projection.getDescriptor().thread_id;
+	const currentSessionId = (): string => sessionManager.getActiveSessionId() ?? projection.getDescriptor().session_id;
 	runtime = new EventSourcedRuntime({
 		cwd,
 		agentDir,
 		store,
 		ownsStore: true,
 		sessionManager,
-		threadId: currentThreadId,
+		sessionId: currentSessionId,
 		toolRegistry: toolAssembly.toolRegistry,
 		llmClient: llmClient as NonNullable<typeof llmClient>,
 		systemPrompt: toolAssembly.systemPrompt,
@@ -559,7 +545,7 @@ export async function createSessionFacade(
 
 	const mainAgent = isMainAgent ? { mainDir, memoryDir: memoryDir ?? getMainMemoryDir(mainDir) } : undefined;
 	let dreaming: SessionFacade["dreaming"];
-	if (mainAgent && options.enableDreaming && !options.threadId && !options.tools) {
+	if (mainAgent && options.enableDreaming && !options.tools) {
 		const { MainDreaming } = await import("../scheduler/dreaming.js");
 		const mainRuntime = runtime;
 		dreaming = new MainDreaming({

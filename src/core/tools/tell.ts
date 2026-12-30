@@ -213,7 +213,6 @@ export function createTellToolDefinition(
 			const descriptor = ctx?.sessionManager?.projection?.getDescriptor();
 			const origin = descriptor && {
 				workspaceId: descriptor.workspace_id,
-				threadId: descriptor.thread_id,
 				sessionId: descriptor.session_id,
 			};
 			if (!params.message) {

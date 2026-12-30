@@ -23,10 +23,10 @@ afterEach(() => {
 function dir() { const value = mkdtempSync(join(tmpdir(), "pizza-branch-check-")); dirs.push(value); return value; }
 function store(path = ":memory:") { const value = new SqliteEventStore("branch-check", path); stores.push(value); return value; }
 function descriptor(): SessionDescriptor {
-	return { session_id: "session", thread_id: "thread", workspace_id: "branch-check", event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" }, created_by: "user_explicit", created_at: 0 };
+	return { session_id: "session", workspace_id: "branch-check", created_by: "user_explicit", status: "active", created_at: 0 };
 }
 function user(db: SqliteEventStore, content: string) {
-	return db.append({ actor_id: "user", type: "USER_MESSAGE", payload: { content } });
+	return db.append({ actor_id: "user", type: "USER_MESSAGE", session_id: "session", payload: { content } });
 }
 
 describe("branch context caching and replay validation", () => {
@@ -53,11 +53,18 @@ describe("branch context caching and replay validation", () => {
 	});
 
 	it("invalidates cached context on descriptor update without a new event", () => {
-		const db = store(); user(db, "first"); const second = user(db, "second");
+		const db = store();
+		const first = user(db, "first");
+		const summary = db.append({
+			actor_id: "compactor",
+			type: "COMPACTION_END",
+			session_id: "other_session",
+			payload: { summary: "Summary", first_kept_event_id: first.event_id, tokens_before: 100, tokens_after: 10 },
+		});
 		const projection = new SessionProjection(db, descriptor());
-		expect(projection.buildContext().messages).toHaveLength(2);
-		projection.updateDescriptor({ event_range: { start_event_id: "ORIGIN", end_event_id: second.event_id } });
 		expect(projection.buildContext().messages).toHaveLength(1);
+		projection.updateDescriptor({ summary_event_id: summary.event_id });
+		expect(projection.buildContext().messages).toHaveLength(2);
 	});
 
 	it("does not revive pre-compaction usage when compaction and assistant share a timestamp", () => {

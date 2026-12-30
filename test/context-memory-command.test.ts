@@ -23,7 +23,7 @@ describe.sequential("_context memory commands", () => {
 			actor_id: "user",
 			type: "USER_MESSAGE",
 			payload: { content: "We need to keep the public API stable." },
-			thread_id: "thread-a",
+			session_id: "s1",
 		});
 		eventId = event.event_id;
 		ctx = {
@@ -33,10 +33,9 @@ describe.sequential("_context memory commands", () => {
 				projection: {
 					getDescriptor: () => ({
 						session_id: "s1",
-						thread_id: "thread-a",
 						workspace_id: "ws1",
-						event_range: { start_event_id: "ORIGIN", end_event_id: "HEAD" },
 						created_by: "user_explicit",
+						status: "active",
 						created_at: 0,
 					}),
 				},

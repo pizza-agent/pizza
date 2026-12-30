@@ -204,7 +204,7 @@ describe("runRpcModeWithFacade", () => {
 		facade.runtime.setLlmClient({ complete: client });
 		const manager = facade.runtime.sessionManager!;
 		facade.runtime.store.append({ type: "USER_MESSAGE", actor_id: "user", timestamp: new Date(2026, 4, 1, 12).getTime(), payload: { content: "A small milestone." } });
-		manager.createThread("blank");
+		manager.createSession("user_explicit", "blank");
 		const selected = manager.getActiveSessionId();
 		void runRpcModeWithFacade(facade);
 		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
@@ -314,8 +314,8 @@ describe("runRpcModeWithFacade", () => {
  it("lists and answers dynamic cards through RPC, dispatching exactly one follow-up", async () => {
 		const facade = createFacade();
 		const store = facade.runtime.store;
-		const threadId = facade.runtime.getProjection().getDescriptor().thread_id;
-		const record = createInteraction(store, threadId, "interaction-call", {
+		const sessionId = facade.runtime.getProjection().getDescriptor().session_id;
+		const record = createInteraction(store, sessionId, "interaction-call", {
 			title: "Your name?",
 			fields: [{ id: "name", type: "text", label: "Name", required: true }],
 		});
@@ -326,7 +326,7 @@ describe("runRpcModeWithFacade", () => {
 				createContext: () => ({ sessionManager: { eventStore: store } }),
 			},
 		});
-		const prompt = vi.spyOn(facade, "prompt").mockImplementation(async text => {store.append({type:"USER_MESSAGE",actor_id:"user",thread_id:threadId,payload:{content:text}});});
+		const prompt = vi.spyOn(facade, "prompt").mockImplementation(async text => {store.append({type:"USER_MESSAGE",actor_id:"user",session_id:sessionId,payload:{content:text}});});
 		void runRpcModeWithFacade(facade);
 		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
 		rpcIo.lineHandler!(JSON.stringify({ id: "list", type: "interaction_list" }));
@@ -357,8 +357,8 @@ describe("runRpcModeWithFacade", () => {
 			await vi.waitFor(() => expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id, success: true })));
 		}
 		expect(prompt).toHaveBeenCalledTimes(1);
-		expect(prompt).toHaveBeenCalledWith(expect.stringContaining('"name":"Tom"'),undefined,undefined,{source:"interaction",threadId});
-        const next = createInteraction(store, threadId, "next-card", { title: "Next?", actions: [{ id: "go", label: "Go" }] });
+		expect(prompt).toHaveBeenCalledWith(expect.stringContaining('"name":"Tom"'),undefined,undefined,{source:"interaction",sessionId});
+        const next = createInteraction(store, sessionId, "next-card", { title: "Next?", actions: [{ id: "go", label: "Go" }] });
         vi.spyOn(facade, "isRunning", "get").mockReturnValue(true);
         const followUp = vi.spyOn(facade, "followUp").mockImplementation(() => {});
         rpcIo.lineHandler!(JSON.stringify({ id: "during-turn", type: "interaction_respond", requestId: next.id, answer: { kind: "skip" } }));
@@ -367,14 +367,14 @@ describe("runRpcModeWithFacade", () => {
         expect(prompt).toHaveBeenCalledOnce();
     });
 
- it("rejects interaction delivery if the active thread changes during a durability barrier",async()=>{
-  const facade=createFacade();const threadId=facade.runtime.getProjection().getDescriptor().thread_id;
+ it("rejects interaction delivery if the active session changes during a durability barrier",async()=>{
+  const facade=createFacade();const sessionId=facade.runtime.getProjection().getDescriptor().session_id;
   let release!:()=>void;const barrier=new Promise<void>(resolve=>{release=resolve;});
   const flush=vi.fn(()=>barrier);Object.defineProperty(facade.runtime.store,"flush",{value:flush});
-  const result=facade.prompt("answer",undefined,undefined,{source:"interaction",threadId});
-  const failed=expect(result).rejects.toThrow("target thread");
+  const result=facade.prompt("answer",undefined,undefined,{source:"interaction",sessionId});
+  const failed=expect(result).rejects.toThrow("target session");
   await vi.waitFor(()=>expect(flush).toHaveBeenCalled());
-  facade.runtime.sessionManager!.createThread("Other");release();await failed;
+  facade.runtime.sessionManager!.createSession("user_explicit", "Other");release();await failed;
   expect(facade.runtime.store.query({types:["USER_MESSAGE"]})).toHaveLength(0);
  });
 
@@ -395,8 +395,8 @@ describe("runRpcModeWithFacade", () => {
 		const manager = facade.runtime.sessionManager!;
 		const extensionSession = facade.extensionRunner!.createContext().sessionManager;
 		const a = manager.getActiveSession().getDescriptor();
-		const origin = { workspaceId: a.workspace_id, threadId: a.thread_id, sessionId: a.session_id };
-		manager.createThread("B");
+		const origin = { workspaceId: a.workspace_id, sessionId: a.session_id };
+		manager.createSession("user_explicit", "B");
 		const visible = manager.getActiveSessionId();
 		expect(extensionSession.projection?.getDescriptor().session_id).toBe(visible);
 		void runRpcModeWithFacade(facade);
@@ -426,7 +426,7 @@ describe("runRpcModeWithFacade", () => {
 		expect(users.map((event) => event.payload)).toMatchObject([
 			{ interaction_origin: "background" }, { interaction_origin: "requested" },
 		]);
-		rpcIo.lineHandler!(JSON.stringify({ ...cmd, id: "wrong", origin: { ...origin, threadId: "other" } }));
+		rpcIo.lineHandler!(JSON.stringify({ ...cmd, id: "wrong", origin: { ...origin, workspaceId: "other" } }));
 		await vi.waitFor(() => expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "wrong", success: false })));
 		expect(facade.runtime.store.query({ types: ["USER_MESSAGE"] })).toHaveLength(2);
 	});
@@ -721,9 +721,6 @@ describe("runRpcModeWithFacade", () => {
 
 		const sessionB = manager.getActiveSessionId()!;
 		expect(sessionB).not.toBe(sessionA);
-		expect(manager.getSession(sessionB)!.thread_id).not.toBe(manager.getSession(sessionA)!.thread_id);
-		// Session A must stay open so its streaming tail stays inside its range.
-		expect(manager.getSession(sessionA)!.event_range.end_event_id).toBe("HEAD");
 
 		// get_state for session B reports isStreaming: false while listing session A in runningSessionIds.
 		rpcIo.lineHandler!(JSON.stringify({ id: "state-b", type: "get_state" }));
@@ -810,15 +807,13 @@ describe("runRpcModeWithFacade", () => {
 		await p1;
 
 		const session2 = facade.runtime.createSession()!.session_id;
-		expect(manager.getSession(session1)!.thread_id).toBe(manager.getSession(session2)!.thread_id);
-		expect(manager.getSession(session1)!.event_range.end_event_id).not.toBe("HEAD");
 
 		// Start a streaming turn in session 2.
 		rpcIo.outputLines = [];
 		rpcIo.lineHandler!(JSON.stringify({ id: "p2", type: "prompt", message: "second topic" }));
 		await vi.waitFor(() => expect(resolvers.has("second topic")).toBe(true));
 
-		// Switch to closed session 1 (same thread!) while session 2 is streaming — must NOT block or close session 2.
+		// Switch to session 1 while session 2 is streaming — must NOT block or interrupt session 2.
 		rpcIo.lineHandler!(JSON.stringify({ id: "sw-1", type: "history_tree", action: "switch", sessionId: session1 }));
 		await vi.waitFor(() => {
 			expect(parseOutputLines()).toContainEqual(
@@ -832,9 +827,8 @@ describe("runRpcModeWithFacade", () => {
 			);
 		});
 		expect(manager.getActiveSessionId()).toBe(session1);
-		expect(manager.getSession(session2)!.event_range.end_event_id).toBe("HEAD");
 
-		// get_state for session 1 reports isStreaming: false (even though session 2 shares its thread_id!).
+		// get_state for session 1 reports isStreaming: false while listing session 2 in runningSessionIds.
 		rpcIo.lineHandler!(JSON.stringify({ id: "st-1", type: "get_state" }));
 		await vi.waitFor(() => {
 			expect(parseOutputLines()).toContainEqual(
@@ -849,7 +843,7 @@ describe("runRpcModeWithFacade", () => {
 			);
 		});
 
-		// Fork from session 1 while session 2 is streaming on the same thread — must isolate on a fresh thread.
+		// Fork from session 1 while session 2 is streaming — isolated natively by session_id.
 		rpcIo.lineHandler!(JSON.stringify({ id: "fk-1", type: "history_tree", action: "fork", sessionId: session1 }));
 		await vi.waitFor(() => {
 			expect(parseOutputLines()).toContainEqual(
@@ -862,8 +856,7 @@ describe("runRpcModeWithFacade", () => {
 			);
 		});
 		const forkedId = (parseOutputLines().find((r) => r.id === "fk-1")?.data as { session_id?: string })?.session_id!;
-		expect(manager.getSession(forkedId)!.thread_id).not.toBe(manager.getSession(session2)!.thread_id);
-		expect(manager.getSession(session2)!.event_range.end_event_id).toBe("HEAD");
+		expect(forkedId).not.toBe(session2);
 
 		// Resolve session 2's turn — its events carry session_id: session2 and land exclusively in session 2!
 		resolvers.get("second topic")!(makeTextResponse("second reply intact"));
@@ -942,7 +935,7 @@ describe("runRpcModeWithFacade", () => {
 			expect(parseOutputLines()).toContainEqual(expect.objectContaining({ id: "list", success: true, data: { tasks: [] } }));
 		});
 
-		sessions.createThread("Other chat");
+		sessions.createSession("user_explicit", "Other chat");
 		const visible = sessions.getActiveSessionId();
 		const prompt = vi.spyOn(facade, "prompt");
 		await processes.onCompletion!({
@@ -952,11 +945,11 @@ describe("runRpcModeWithFacade", () => {
 		expect(prompt).toHaveBeenCalledTimes(1);
 		expect(prompt.mock.calls[0][0]).toContain("test-task failed (exit 7)");
 		expect(prompt.mock.calls[0][0]).not.toContain("sensitive-command");
-		expect(prompt.mock.calls[0][3]).toMatchObject({ threadId: original.thread_id, source: "agent" });
+		expect(prompt.mock.calls[0][3]).toMatchObject({ sessionId: original.session_id, source: "agent" });
 		expect(sessions.getActiveSessionId()).toBe(visible);
 	});
 
-	it("keeps pinned scheduled tasks on the resolved continuation instead of the visible session", async () => {
+	it("keeps pinned scheduled tasks on the pinned session instead of the visible session", async () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
 		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
@@ -1036,9 +1029,7 @@ describe("runRpcModeWithFacade", () => {
 			const tasks = (listResponse?.data as { tasks?: Array<{ id: string; runCount?: number; sessionTarget?: { kind: string; sessionId?: string } }> } | undefined)?.tasks ?? [];
 			const task = tasks.find((candidate) => candidate.id === taskId);
 			expect(task?.runCount).toBe(1);
-			expect(task?.sessionTarget).toEqual({ kind: "pinned", sessionId: expect.any(String) });
-			expect(task?.sessionTarget?.sessionId).not.toBe(sessionA);
-			expect(task?.sessionTarget?.sessionId).not.toBe(sessionB);
+			expect(task?.sessionTarget).toEqual({ kind: "pinned", sessionId: sessionA });
 		});
 
 		rpcIo.outputLines = [];
@@ -1053,9 +1044,7 @@ describe("runRpcModeWithFacade", () => {
 			const historyResponse = parseOutputLines().find((record) => record.id === "hist-fixed" && record.command === "schedule_history");
 			const runs = (historyResponse?.data as { runs?: Array<{ status: string; sessionId?: string }> } | undefined)?.runs ?? [];
 			expect(runs[0]?.status).toBe("ok");
-			expect(runs[0]?.sessionId).toBeDefined();
-			expect(runs[0]?.sessionId).not.toBe(sessionA);
-			expect(runs[0]?.sessionId).not.toBe(sessionB);
+			expect(runs[0]?.sessionId).toBe(sessionA);
 		});
 
 		expect(manager.getActiveSessionId()).toBe(sessionB);
@@ -1754,10 +1743,10 @@ describe("runRpcModeWithFacade", () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
 		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
-		const threadId = facade.runtime.getProjection().getDescriptor().thread_id;
+		const sessionId = facade.runtime.getProjection().getDescriptor().session_id;
 		const store = facade.runtime.store;
 		for (let i = 0; i < 10; i++) {
-			store.append({ type: "USER_MESSAGE", actor_id: "user", thread_id: threadId, payload: { content: `message-${i}` } });
+			store.append({ type: "USER_MESSAGE", actor_id: "user", session_id: sessionId, payload: { content: `message-${i}` } });
 		}
 
 		const send = async (id: string, extra: Record<string, unknown> = {}) => {

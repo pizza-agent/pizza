@@ -613,7 +613,7 @@ export const browserBuiltinCommand: CliCommandDefinition<BrowserParsedStep> = {
 					actor_id: "runtime",
 					type: "BROWSER_ACTION",
 					payload: { action, outcome, ...(reason ? { reason } : {}) },
-					thread_id: ctx.sessionManager.projection?.getDescriptor().thread_id,
+					session_id: ctx.sessionManager.projection?.getDescriptor().session_id,
 				});
 			} catch { /* Do not retry a completed action on audit failure. */ }
 		};

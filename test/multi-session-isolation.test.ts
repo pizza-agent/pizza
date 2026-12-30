@@ -1,25 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
-import { ThreadScopedStore } from "../src/core/event-store/thread-scoped-store.js";
+import { SessionScopedStore } from "../src/core/event-store/session-scoped-store.js";
 import { SessionManager } from "../src/core/projection/session-manager.js";
 import { SessionProjection } from "../src/core/projection/session-projection.js";
 import type { AgentMessage } from "../src/core/agent/types.js";
 
 /**
- * Prove that two threads sharing one EventStore are isolated:
- * each thread's buildContext() only sees its own events (tagged by thread_id).
- *
- * Model: Thread = isolation unit (thread_id on events). Session = branch within
- * a thread (event_range). Two threads each get one session here.
+ * Prove that two sessions sharing one EventStore are strictly isolated:
+ * each session's buildContext() only sees its own events (tagged by session_id).
  */
-describe("multi-thread isolation", () => {
+describe("multi-session isolation", () => {
 	function setup() {
 		const store = new SqliteEventStore("ws_test", ":memory:");
 		const sessionManager = new SessionManager(store, store);
 		return { store, sessionManager };
 	}
 
-	function appendUserMessage(scopedStore: ThreadScopedStore, text: string) {
+	function appendUserMessage(scopedStore: SessionScopedStore, text: string) {
 		scopedStore.append({
 			actor_id: "user",
 			type: "USER_MESSAGE",
@@ -27,7 +24,7 @@ describe("multi-thread isolation", () => {
 		});
 	}
 
-	function appendAssistantMessage(scopedStore: ThreadScopedStore, text: string) {
+	function appendAssistantMessage(scopedStore: SessionScopedStore, text: string) {
 		scopedStore.append({
 			actor_id: "coder_agent",
 			type: "AGENT_MESSAGE_END",
@@ -50,18 +47,14 @@ describe("multi-thread isolation", () => {
 		});
 	}
 
-	it("thread A does not see thread B's events", () => {
+	it("session A does not see session B's events", () => {
 		const { store, sessionManager } = setup();
 
-		// Two threads, each with its own first session
-		const threadA = sessionManager.createThread();
-		const descA = sessionManager.getSession(sessionManager.getActiveSessionId()!)!;
-		const threadB = sessionManager.createThread();
-		const descB = sessionManager.getSession(sessionManager.getActiveSessionId()!)!;
+		const descA = sessionManager.createSession("user_explicit", "A");
+		const descB = sessionManager.createSession("user_explicit", "B");
 
-		// Tag events by thread via ThreadScopedStore
-		const scopedA = new ThreadScopedStore(store, threadA.thread_id);
-		const scopedB = new ThreadScopedStore(store, threadB.thread_id);
+		const scopedA = new SessionScopedStore(store, descA.session_id);
+		const scopedB = new SessionScopedStore(store, descB.session_id);
 
 		appendUserMessage(scopedA, "hello from A");
 		appendAssistantMessage(scopedA, "response A");
@@ -69,14 +62,12 @@ describe("multi-thread isolation", () => {
 		appendUserMessage(scopedB, "hello from B");
 		appendAssistantMessage(scopedB, "response B");
 
-		// buildContext for A sees only A's events (thread_id filter)
 		const textsA = textOf(new SessionProjection(store, descA).buildContext().messages);
 		expect(textsA).toContain("hello from A");
 		expect(textsA).toContain("response A");
 		expect(textsA).not.toContain("hello from B");
 		expect(textsA).not.toContain("response B");
 
-		// buildContext for B sees only B's events
 		const textsB = textOf(new SessionProjection(store, descB).buildContext().messages);
 		expect(textsB).toContain("hello from B");
 		expect(textsB).toContain("response B");
@@ -84,18 +75,15 @@ describe("multi-thread isolation", () => {
 		expect(textsB).not.toContain("response A");
 	});
 
-	it("threads share the same SQLite store but have independent event counts", () => {
+	it("sessions share the same SQLite store with independent event counts", () => {
 		const { store, sessionManager } = setup();
 
-		const threadA = sessionManager.createThread();
-		const descA = sessionManager.getSession(sessionManager.getActiveSessionId()!)!;
-		const threadB = sessionManager.createThread();
-		const descB = sessionManager.getSession(sessionManager.getActiveSessionId()!)!;
+		const descA = sessionManager.createSession("user_explicit", "A");
+		const descB = sessionManager.createSession("user_explicit", "B");
 
-		const scopedA = new ThreadScopedStore(store, threadA.thread_id);
-		const scopedB = new ThreadScopedStore(store, threadB.thread_id);
+		const scopedA = new SessionScopedStore(store, descA.session_id);
+		const scopedB = new SessionScopedStore(store, descB.session_id);
 
-		// A has 4 content events, B has 2
 		appendUserMessage(scopedA, "a1");
 		appendAssistantMessage(scopedA, "a1-resp");
 		appendUserMessage(scopedA, "a2");
@@ -104,7 +92,6 @@ describe("multi-thread isolation", () => {
 		appendUserMessage(scopedB, "b1");
 		appendAssistantMessage(scopedB, "b1-resp");
 
-		// Each projection sees only its own thread's context-relevant events
 		expect(new SessionProjection(store, descA).buildContext().messages.length).toBe(4);
 		expect(new SessionProjection(store, descB).buildContext().messages.length).toBe(2);
 	});

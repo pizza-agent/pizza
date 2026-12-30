@@ -264,7 +264,7 @@ export class TurnState {
 	 * compensation — safe to call at any reactor start, including with
 	 * concurrent processes on the same workspace).
 	 */
-	replayFollowUpsFromLog(store: EventStore, threadId?: string): FollowUpEntry[] {
+	replayFollowUpsFromLog(store: EventStore, sessionId?: string): FollowUpEntry[] {
 		// Only this run's events can carry a live follow-up buffer: entries
 		// queued before OUR run's RUNTIME_STARTED belong to a dead process run.
 		// Scope every scan to events after it — a long-lived workspace log
@@ -312,7 +312,7 @@ export class TurnState {
 		);
 		const recovered: FollowUpEntry[] = [];
 		for (const f of followups) {
-			if (threadId && f.thread_id && f.thread_id !== threadId) continue;
+			if (sessionId && f.session_id && f.session_id !== sessionId) continue;
 			if (existingIds.has(f.event_id)) continue;
 			if (deliveredCausedBy.has(f.event_id)) continue;
 			if (droppedIds.has(f.event_id)) continue;
