@@ -50,6 +50,9 @@ jobs:
         run: npm run build
       - name: Run tests
         run: npm test
+      - name: Windows CLI smoke
+        if: runner.os == 'Windows'
+        run: node dist/src/cli.js --version
 
   test-windows:
     name: Test (windows-latest, Node 22)
