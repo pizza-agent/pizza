@@ -74,6 +74,8 @@ import type {
 	RpcSkillInfo,
 	RpcThemeInfo,
 } from "./rpc-types.js";
+import { handleMobile, type MobileMain } from "../../src/core/account/mobile-session.js";
+import { mobileApprovals, mobileDirectory, mobileSessions } from "./mobile.js";
 import { AccountError, CloudAccount } from "../../src/core/account/cloud-account.js";
 import { APP_NAME, getAgentDir, getThemesDir } from "../../src/config.js";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
@@ -1250,10 +1252,82 @@ export async function runRpcModeWithFacade(
 	const historyTreeCache = new Map<string, ReturnType<typeof buildHistoryTreeNodes>>();
 
 	const account = new CloudAccount(getAgentDir(), options?.sessionStorageAgentDir);
+	const mobileSession: MobileMain = {
+		session: () => {
+			const sessionId = displayedSession().getDescriptor().session_id;
+			const running = facade.runtime.isSessionRunning(sessionId);
+			const turnId = running ? facade.runtime.store.query({
+				session_id: sessionId, types: ["USER_MESSAGE"], reverse: true, limit: 1,
+			})[0]?.event_id : undefined;
+			return { sessionId, running, turnId };
+		},
+		// Read this thread's own visible chat only. Model context also contains
+		// inherited prompts, injected summaries and background instructions.
+		messages: () => facade.runtime.store.query({
+			session_id: displayedSession().getDescriptor().session_id,
+			types: ["USER_MESSAGE", "AGENT_MESSAGE_END"], reverse: true, limit: 80,
+		}).flatMap(event => {
+			const payload = event.payload as { content?: unknown; interaction_origin?: string };
+			if (payload.interaction_origin === "background") return [];
+			const role = event.type === "USER_MESSAGE" ? "user" as const : "assistant" as const;
+			const text = extractMessageText(payload.content).slice(0, 8192);
+			return text && !text.startsWith("[interaction_response]") ? [{ role, text }] : [];
+		}).slice(0, 30).reverse(),
+		prompt: (sessionId, text) => {
+			if (foregroundSession) throw new Error("Session busy");
+			recoverUnresolvedFacadeModel(facade, options);
+			const turn = facade.prompt(text, undefined, undefined, { source: "rpc", sessionId });
+			trackForegroundPrompt(turn.catch(() => {}));
+			return turn;
+		},
+		stop: sessionId => facade.abort(sessionId),
+		details: () => {
+			const current = displayedSession().getDescriptor().session_id;
+			return {
+				approvals: mobileApprovals(facade.runtime, current),
+				sessions: mobileSessions(facade.runtime, current, extractMessageText),
+			};
+		},
+		decide: (sessionId, intentId, allow) => {
+			const item = mobileApprovals(facade.runtime, sessionId).find(item => item.id === intentId);
+			if (!item || (item.desktopOnly && allow)) return false;
+			if (allow) facade.runtime.approve(intentId, { scope: "once" });
+			else facade.runtime.reject(intentId);
+			return true;
+		},
+		activate: target => {
+			const manager = facade.runtime.sessionManager;
+			if (!manager || foregroundSession) return false;
+			if (target) {
+				if (!manager.listSessions().some(d => d.session_id === target && d.status === "active")) return false;
+				manager.switchToExistingSession(target, "mobile", { preserveRunningTurn: true });
+				facade.runtime.refreshSystemPromptForCurrentSession();
+			} else {
+				facade.runtime.createSession();
+			}
+			return true;
+		},
+	};
+	const mobile = isMain ? account.attachMobile(mobileSession, mobileDirectory(
+		options?.sessionStorageAgentDir ?? getAgentDir(), descriptor.workspace_id, () => account.mobileGrant(),
+	)) : undefined;
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
 		const id = command.id;
 
 		switch (command.type) {
+			case "mobile_alerts": {
+				if (!mobile || !/^ws_[0-9a-f]{12}$/.test(command.workspaceId) || !Array.isArray(command.items)) {
+					return error(id, command.type, "Workspace unavailable");
+				}
+				mobile.pending(command.workspaceId, command.items);
+				return success(id, command.type);
+			}
+			case "mobile_session": {
+				if (isMain || command.workspaceId !== descriptor.workspace_id || !command.access || command.access !== account.mobileGrant()) {
+					return error(id, command.type, "Workspace unavailable");
+				}
+				return success(id, command.type, handleMobile(mobileSession, command.request, () => {}));
+			}
 			case "account":
 				try {
 					return success(id, "account", await account.request(command.request));
@@ -1922,13 +1996,26 @@ export async function runRpcModeWithFacade(
 			case "set_follow_up_mode":
 				return success(id, "set_follow_up_mode");
 			case "approve":
-				facade.runtime.approve(command.intentEventId);
-				return success(id, "approve");
+			case "reject": {
+				// Another desktop window or phone may have already responded.
+				const runtime = facade.runtime;
+				const session = runtime.store.get(command.intentEventId)?.session_id;
+				if (!session || !runtime.pendingApprovalIds(session).includes(command.intentEventId)) {
+					return error(id, command.type, "Approval is no longer pending");
+				}
+				if (command.type === "approve") runtime.approve(command.intentEventId);
+				else runtime.reject(command.intentEventId);
+				return success(id, command.type);
+			}
 
-			case "reject":
-				facade.runtime.reject(command.intentEventId);
-				return success(id, "reject");
-
+			case "get_git_commit_co_author":
+				return success(id, command.type, { enabled: facade.settingsManager.getGlobalGitCommitCoAuthor() });
+			case "set_git_commit_co_author": {
+				if (typeof command.enabled !== "boolean") return error(id, command.type, "Expected a boolean");
+				const settings = facade.settingsManager;
+				if (!await settings.setGitCommitCoAuthor(command.enabled)) return error(id, command.type, "Could not save Git attribution");
+				return success(id, command.type, { enabled: settings.getGlobalGitCommitCoAuthor() });
+			}
 			case "set_safe_mode": {
 				const enabled = !!command.enabled;
 				facade.runtime.setSafeMode(enabled);
@@ -2466,11 +2553,26 @@ export async function runRpcModeWithFacade(
 		}))
 		: undefined;
 	interactionDelivery?.resume();
+	let lastPending = "[]";
 	const unsubscribeEvents = facade.subscribe((event) => {
 		output(event);
+		mobile?.changed();
+		if ((mobile || process.env.PIZZA_GATEWAY_SOCKET) &&
+			["INTENT_TOOL_CALL", "USER_APPROVAL", "USER_REJECTION", "TOOL_EXECUTION_END", "AGENT_TURN_COMPLETED"].includes(event.type)) {
+			// Let the reactor finish registering/clearing its live waiter first.
+			setImmediate(() => {
+				const items = facade.runtime.getRunningSessionIds().flatMap(sessionId =>
+					facade.runtime.pendingApprovalIds(sessionId).map(intentId => ({ sessionId, intentId })));
+				const key = JSON.stringify(items);
+				if (lastPending === key) return;
+				lastPending = key;
+				mobile?.pending("main", items);
+				if (process.env.PIZZA_GATEWAY_SOCKET) output({ type: "mobile_pending", payload: { active: items.length, items } });
+			});
+		}
 	});
 	const unsubscribePet = petService.subscribe((snapshot) => output({ type: "pet_state", ...snapshot }));
-	unsubscribe = () => { unsubscribeEvents(); unsubscribePet(); };
+	unsubscribe = () => { mobile?.close(); unsubscribeEvents(); unsubscribePet(); };
 	registerSignalHandlers();
 
 	const onInputEnd = () => {

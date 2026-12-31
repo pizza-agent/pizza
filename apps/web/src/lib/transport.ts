@@ -780,6 +780,14 @@ export async function abortBash(runId?: string): Promise<void> {
 	try { await sendCommandAwait({ type: "abort_bash", runId }, 5000); } catch { /* ignore */ }
 }
 
+/** Keep the desktop preference on this machine even when an SSH project is open. */
+export async function gitCommitCoAuthor(enabled?: boolean): Promise<boolean> {
+	const command = enabled === undefined ? { type: "get_git_commit_co_author" } : { type: "set_git_commit_co_author", enabled };
+	const result = await sendCommandAwait<{ enabled: boolean }>(command, 5000, isTauri());
+	if (!result.success || typeof result.data?.enabled !== "boolean") throw new Error(result.error ?? "Git attribution unavailable");
+	return result.data.enabled;
+}
+
 // --- Tool approval (safe mode) ---
 
 /** Approve a pending tool call awaiting user approval. */

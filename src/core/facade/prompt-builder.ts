@@ -33,7 +33,7 @@ export interface PromptBuilderDeps {
 	/** Shell fallback of the cli tool; undefined when disabled. */
 	shell: ShellOptions | undefined;
 	/** Whether the Co-Authored-By: Pizza trailer is auto-appended to git commits. */
-	gitCommitCoAuthor?: boolean;
+	gitCommitCoAuthor?: () => boolean;
 }
 
 export type PromptBuilder = (definitions: ExtensionToolDefinition[]) => string;
@@ -74,7 +74,7 @@ export function createPromptBuilder(deps: PromptBuilderDeps): PromptBuilder {
 
 		// Git attribution: the spawnHook already appends the trailer; the model
 		// only needs to know not to add its own (git dedupes anyway).
-		if (deps.gitCommitCoAuthor && shell) {
+		if (shell && deps.gitCommitCoAuthor?.()) {
 			promptGuidelines.push(
 				"When you run git commit, a 'Co-Authored-By: pizza-agent[bot]' trailer is automatically appended — do not add the trailer yourself",
 			);

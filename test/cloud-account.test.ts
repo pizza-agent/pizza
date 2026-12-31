@@ -93,6 +93,40 @@ describe("Pizza cloud account", () => {
 		}
 	}
 
+	it("scopes mobile opt-in to the current desktop login and keeps offline tests disconnected", async () => {
+		http.mockResolvedValueOnce(login());
+		const host = account.attachMobile({
+			session: () => ({ sessionId: "main", running: false }), messages: () => [],
+			prompt: async () => {}, stop: () => {},
+		});
+		expect((await authorize()).mobile).toEqual({ enabled: false, connected: false });
+		vi.stubEnv("PIZZA_OFFLINE", "1");
+		const enable = { op: "mobile", userId: alice.id, enabled: true } as const;
+		await expect(account.request({ ...enable, userId: bob.id })).rejects.toThrow("changed");
+		await expect(new CloudAccount(dir).request(enable)).rejects.toThrow("unavailable");
+		expect((await account.request(enable)).mobile).toEqual({ enabled: true, connected: false });
+		expect(host.connected).toBe(false);
+		expect(account.mobileGrant()).toBeUndefined();
+		vi.stubEnv("PIZZA_OFFLINE", "0");
+		expect(account.mobileGrant()).toBeTruthy();
+		const db = new (loadDatabaseSync())(join(dir, "account-clerk.sqlite"));
+		try {
+			expect(db.prepare("SELECT mobile_enabled FROM device").get()?.mobile_enabled).toBe(1);
+			db.exec("UPDATE device SET mobile_enabled = 2");
+			expect((await account.request({ op: "status" })).mobile).toEqual({ enabled: true, connected: false });
+			expect(account.mobileGrant()).toBeTruthy();
+		} finally { db.close(); }
+		expect((await account.request({ ...enable, enabled: false })).mobile?.enabled).toBe(false);
+		expect(account.mobileGrant()).toBeUndefined();
+		vi.stubEnv("PIZZA_OFFLINE", "1");
+		await account.request(enable);
+		await account.request({ op: "logout", userId: alice.id });
+		vi.stubEnv("PIZZA_OFFLINE", "0");
+		http.mockResolvedValueOnce(login(bob));
+		expect((await authorize()).mobile?.enabled).toBe(false);
+		host.close();
+	});
+
 	it("caches the account photo across restarts, rename and refresh, then replaces it when the provider changes it", async () => {
 		const user = { ...alice, avatarUrl: "https://img.clerk.com/photo" };
 		const image = (body: string) => new Response(body, { headers: { "Content-Type": "image/jpeg" } });

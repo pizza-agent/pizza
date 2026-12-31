@@ -259,6 +259,7 @@ export interface GatewayStatusResult extends GatewayMessageBase {
 		cwd: string;
 		busy: boolean;
 		queueLength: number;
+		pendingApprovals?: number;
 		lastActivityMs: number;
 	}>;
 	/** Recent delegations (newest first, bounded) — the inflight ledger. */

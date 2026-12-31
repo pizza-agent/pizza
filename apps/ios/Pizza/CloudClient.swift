@@ -1,0 +1,617 @@
+import Foundation
+import Observation
+
+struct CloudComputer: Decodable, Identifiable, Equatable {
+	let id: String
+	let name: String
+	let system: String
+	let source: String?
+}
+
+struct CloudWorkspace: Decodable, Identifiable, Equatable {
+	let id: String
+	let name: String
+	let pending: Int?
+}
+
+struct CloudThread: Decodable, Identifiable {
+	let id: String
+	let title: String
+	let running: Bool
+	let pending: Int
+	var label: String { title.isEmpty ? "会话 · " + id.suffix(6) : title }
+}
+
+struct CloudApproval: Decodable, Identifiable, Equatable {
+	let id: String
+	let tool: String
+	let risk: String
+	let category: String
+	let detail: String
+	let desktopOnly: Bool
+
+	var action: String {
+		switch category {
+		case "file_write": "写入文件"
+		case "file_delete": "删除文件"
+		case "file_read": "读取文件"
+		case "network": "访问网络"
+		case "shell_safe", "shell_moderate", "shell_dangerous": "执行命令"
+		default: "调用工具"
+		}
+	}
+}
+
+struct CloudChat: Decodable {
+	let sessions: [CloudThread]?
+	let approvals: [CloudApproval]?
+	struct Message: Decodable {
+		let role: String
+		let text: String
+	}
+	let messages: [Message]
+	let sessionId: String
+	let running: Bool
+	let turnId: String?
+}
+
+private struct RelayFrame: Decodable {
+	let type: String
+	let devices: [CloudComputer]?
+	let approval: ApprovalRoute?
+	let items: [CloudWorkspace]?
+	let mainPending: Int?
+	let control: Bool?
+	let workspaceId: String?
+	let deviceId: String?
+	let subscription: String?
+	let error: String?
+	let id: String?
+}
+
+struct CloudProfile: Decodable {
+	struct Usage: Decodable {
+		struct Row: Decodable {
+			let day: String
+			let slot: Int?
+			let calls, input, output, cacheRead, cacheWrite: Int
+		}
+		let rows: [Row]
+	}
+	let user: PizzaUser
+	let revision: Int
+	let usage: Usage
+
+	struct Day: Identifiable {
+		let id: Date
+		var calls = 0
+		var tokens = 0
+	}
+
+	var week: [Day] {
+		let calendar = Calendar.current
+		let today = calendar.startOfDay(for: Date())
+		let start = calendar.date(byAdding: .day, value: -6, to: today)!
+		let end = calendar.date(byAdding: .day, value: 1, to: today)!
+		let formatter = DateFormatter()
+		formatter.locale = Locale(identifier: "en_US_POSIX")
+		formatter.timeZone = TimeZone(secondsFromGMT: 0)
+		formatter.dateFormat = "yyyy-MM-dd"
+		var days = (0..<7).map { Day(id: calendar.date(byAdding: .day, value: $0, to: start)!) }
+		let legacy = formatter.copy() as! DateFormatter
+		legacy.timeZone = calendar.timeZone
+		for row in usage.rows {
+			guard let day = (row.slot == nil ? legacy : formatter).date(from: row.day) else { continue }
+			let instant = day.addingTimeInterval(Double(row.slot ?? 0) * 900)
+			if instant >= start && instant < end,
+				let index = days.firstIndex(where: { calendar.isDate($0.id, inSameDayAs: instant) }) {
+				days[index].calls += row.calls
+				days[index].tokens += row.input + row.output + row.cacheRead + row.cacheWrite
+			}
+		}
+		return days.contains { $0.calls > 0 || $0.tokens > 0 } ? days : []
+	}
+}
+
+@MainActor @Observable
+final class CloudClient {
+	private(set) var user: PizzaUser?
+	private(set) var profile: CloudProfile?
+	private(set) var signingIn = false
+	private(set) var deleting = false
+	private(set) var exchanging = false
+	var notice: String?
+	private var credentials: PizzaSession?
+	private var attempt: PizzaLogin?
+	private var loginTask: Task<Void, Never>?
+
+	private(set) var online = false
+	private(set) var computers: [CloudComputer] = []
+	private(set) var selected: CloudComputer?
+	private(set) var chat: CloudChat?
+	private(set) var workspaces: [CloudWorkspace] = []
+	private(set) var workspace: CloudWorkspace?
+	private(set) var mainPending = 0
+	var otherPending: Int {
+		workspaces.filter { $0.id != workspace?.id }.reduce(workspace == nil ? 0 : mainPending) { $0 + ($1.pending ?? 0) }
+	}
+	private(set) var supportsWorkspaces = false
+	private(set) var unavailable = false
+	private(set) var handled = Set<String>()
+	var approvals: [CloudApproval] { (chat?.approvals ?? []).filter { !handled.contains($0.id) } }
+	var workspaceName: String { workspace?.name ?? "常驻助理" }
+	var thread: CloudThread? { chat?.sessions?.first { $0.id == chat?.sessionId } }
+	private(set) var waiting = false
+	private var socket: URLSessionWebSocketTask?
+	private var reader: Task<Void, Never>?
+	private var heartbeat: Task<Void, Never>?
+	private var awaitingHeartbeat = false
+	private var retry: Task<Void, Never>?
+	private var subscription = ""
+	private var drafts: [String: String] = [:]
+	private var pending: (id: String, key: String?, text: String?, intent: String?)?
+	private var timeout: Task<Void, Never>?
+
+	private(set) var alert: ApprovalRoute?
+	private var seenAlerts = [ApprovalRoute]()
+	private var dismissAlert: Task<Void, Never>?
+	private var target: ApprovalRoute?
+	private(set) var requestedThread: CloudThread?
+	private var switchingThread = false
+	var review: CloudApproval?
+	var navigation = UUID()
+
+	func registerPush(_ deviceToken: String?, environment: String) async throws -> Bool {
+		guard let session = credentials else { throw LoginError.expired }
+		var input: [String: Any] = ["enabled": deviceToken != nil, "environment": environment]
+		input["token"] = deviceToken
+		let data = try await AccountAPI.post("push", input, token: session.token)
+		struct Result: Decodable { let enabled: Bool }
+		return try JSONDecoder().decode(Result.self, from: data).enabled
+	}
+
+	func showAlert(_ route: ApprovalRoute) {
+		guard user != nil, !seenAlerts.contains(route), computers.contains(where: { $0.source == route.source }) else { return }
+		seenAlerts.append(route)
+		if seenAlerts.count > 128 { seenAlerts.removeFirst() }
+		alert = route
+		dismissAlert?.cancel()
+		dismissAlert = Task {
+			try? await Task.sleep(for: .seconds(10))
+			if !Task.isCancelled { alert = nil }
+		}
+	}
+
+	func dismissBanner() {
+		dismissAlert?.cancel()
+		alert = nil
+	}
+
+	func openApproval(_ route: ApprovalRoute) {
+		guard user != nil else { return }
+		guard !waiting else { notice = "请等当前操作完成后再查看审批。"; return }
+		dismissBanner()
+		review = nil
+		requestedThread = nil
+		switchingThread = false
+		target = route
+		navigation = UUID()
+		if online { locateApproval() }
+		else { open() }
+	}
+
+	private func locateApproval() {
+		guard let route = target else { return }
+		guard let device = computers.first(where: { $0.source == route.source }) else {
+			cancelTarget()
+			notice = "发起审批的电脑已离线，或不属于当前账号。"
+			return
+		}
+		// First select Main for an authenticated, current workspace directory.
+		// A notification by itself cannot open a path or issue an RPC.
+		select(device, locating: true)
+	}
+
+	func cancelTarget() {
+		target = nil
+		requestedThread = nil
+		switchingThread = false
+	}
+
+	func switchForReview() {
+		guard let thread = requestedThread, thread.id == target?.sessionId, !waiting else { return }
+		requestedThread = nil
+		switchingThread = true
+		activate(thread)
+	}
+
+	private func resolveTarget() {
+		guard let route = target, let device = selected, device.source == route.source, connected, supportsWorkspaces else { return }
+		if let id = route.workspaceId, workspace == nil {
+			guard let project = workspaces.first(where: { $0.id == id }) else {
+				cancelTarget()
+				notice = "工作区已不可用。"
+				return
+			}
+			select(device, workspace: project, locating: true)
+			return
+		}
+		guard route.workspaceId == workspace?.id, let chat else { return }
+		if chat.sessionId != route.sessionId {
+			if switchingThread { return }
+			if let thread = chat.sessions?.first(where: { $0.id == route.sessionId && $0.pending > 0 }) {
+				requestedThread = thread
+				return
+			}
+		} else if chat.running, let item = approvals.first(where: { $0.id == route.intentId }) {
+			cancelTarget()
+			review = item
+			return
+		}
+		cancelTarget()
+		notice = "这项审批已处理或已失效。"
+	}
+
+	// A desktop login has a stable source across WebSocket reconnects. Bind
+	// edits to the original thread, including late callbacks from the keyboard.
+	var draftKey: String? {
+		guard let selected, let chat else { return nil }
+		return [selected.source ?? selected.id, workspace?.id ?? "main", chat.sessionId].joined(separator: "/")
+	}
+	func draft(for key: String) -> String { drafts[key] ?? "" }
+	func editDraft(_ text: String, for key: String) {
+		guard key == draftKey else { return }
+		drafts[key] = text.isEmpty ? nil : text
+	}
+	var sendingPrompt: Bool { pending?.key != nil }
+	var connected: Bool { online && selected.map { computers.contains($0) } == true }
+
+	func restore() {
+		guard credentials == nil, !signingIn else { return }
+		do {
+			guard let saved = try AccountAPI.read() else { return }
+			if saved.expired { try AccountAPI.save(nil); return }
+			activate(saved)
+		} catch { notice = LoginError.storage.localizedDescription }
+	}
+
+	func login() {
+		guard credentials == nil else { return }
+		authorize()
+	}
+
+	func deleteAccount() {
+		guard let session = credentials, !session.expired else { logout(expired: true); return }
+		authorize(deletingSession: session)
+	}
+
+	private func authorize(deletingSession: PizzaSession? = nil) {
+		guard !signingIn else { return }
+		notice = nil
+		signingIn = true
+		loginTask = Task {
+			defer {
+				signingIn = false
+				deleting = false
+				attempt = nil
+				exchanging = false
+				loginTask = nil
+			}
+			do {
+				let login = PizzaLogin()
+				attempt = login
+				let proof = try await login.authorize()
+				try Task.checkCancellation()
+				guard credentials?.token == deletingSession?.token else { return }
+				attempt = nil
+				if let current = deletingSession {
+					// Once submitted, deletion can't be cancelled. Disconnect before
+					// the Worker revokes this socket so we can report the HTTP result.
+					deleting = true
+					disconnect()
+					let data = try await AccountAPI.post("delete", proof, token: current.token)
+					guard try JSONDecoder().decode([String: Bool].self, from: data)["ok"] == true else {
+						throw LoginError.unavailable
+					}
+					if credentials?.token == current.token { logout(deleted: true) }
+					return
+				}
+				exchanging = true
+				let data = try await AccountAPI.post("exchange", proof)
+				let session = try JSONDecoder().decode(PizzaSession.self, from: data)
+				guard !Task.isCancelled else {
+					_ = try? await AccountAPI.post("logout", [:], token: session.token)
+					return
+				}
+				do { try AccountAPI.save(session) }
+				catch {
+					_ = try? await AccountAPI.post("logout", [:], token: session.token)
+					throw error
+				}
+				activate(session)
+			} catch LoginError.expired {
+				if !Task.isCancelled, credentials?.token == deletingSession?.token { logout(expired: true) }
+			} catch {
+				guard !Task.isCancelled, credentials?.token == deletingSession?.token else { return }
+				notice = (error as? LoginError ?? .unavailable).localizedDescription
+				if deleting { deleting = false; open() }
+			}
+		}
+	}
+
+	func cancelLogin() {
+		guard !deleting else { return }
+		loginTask?.cancel()
+		attempt?.cancel()
+	}
+
+	private func activate(_ session: PizzaSession) {
+		credentials = session
+		user = session.user
+		open()
+	}
+
+	func logout(expired: Bool = false, deleted: Bool = false) {
+		cancelLogin()
+		let token = credentials?.token
+		disconnect()
+		credentials = nil
+		cancelTarget()
+		dismissBanner()
+		seenAlerts.removeAll()
+		review = nil
+		user = nil
+		profile = nil
+		selected = nil
+		workspace = nil
+		supportsWorkspaces = false
+		workspaces = []
+		handled.removeAll()
+		computers = []
+		drafts.removeAll()
+		chat = nil
+		notice = deleted ? "Pizza 账号已删除，所有设备已退出登录。" : expired ? LoginError.expired.localizedDescription : nil
+		do { try AccountAPI.save(nil) } catch { notice = LoginError.storage.localizedDescription }
+		if !expired, !deleted, let token {
+			Task {
+				do { _ = try await AccountAPI.post("logout", [:], token: token) }
+				catch {
+					if credentials == nil { notice = "本机已退出，云端会话未能撤销，将自动到期。" }
+				}
+			}
+		}
+	}
+
+	func sync() async {
+		guard !deleting, let token = credentials?.token else { return }
+		do {
+			let data = try await AccountAPI.post("sync", ["events": [], "slots": true, "summary": true], token: token)
+			let updated = try JSONDecoder().decode(CloudProfile.self, from: data)
+			guard credentials?.token == token, updated.user.id == user?.id,
+				updated.revision >= (profile?.revision ?? 0) else { return }
+			profile = updated
+			user = updated.user
+		} catch LoginError.expired {
+			if credentials?.token == token { logout(expired: true) }
+		} catch {
+			if credentials?.token == token && profile == nil { notice = "未能同步账号用量，请下拉刷新。" }
+		}
+	}
+
+	func open() {
+		guard !deleting, let session = credentials, socket == nil else { return }
+		if session.expired { logout(expired: true); return }
+		retry?.cancel()
+		var parts = URLComponents(url: AccountAPI.origin.appending(path: "api/account/relay/phone"), resolvingAgainstBaseURL: false)!
+		parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+		var request = URLRequest(url: parts.url!)
+		request.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
+		let task = AccountAPI.transport.webSocketTask(with: request)
+		task.maximumMessageSize = 512 * 1024
+		socket = task
+		awaitingHeartbeat = false
+		task.resume()
+		write(["type": "ping"])
+		reader = Task {
+			do {
+				while !Task.isCancelled {
+					let packet = try await task.receive()
+					guard socket === task else { return }
+					awaitingHeartbeat = false
+					if case .string(let text) = packet { try receive(Data(text.utf8)) }
+				}
+			} catch {
+				guard socket === task else { return }
+				if task.closeCode.rawValue == 4001 || (task.response as? HTTPURLResponse)?.statusCode == 401 {
+					logout(expired: true)
+				} else {
+					disconnected(task)
+				}
+			}
+		}
+		heartbeat = Task {
+			while !Task.isCancelled {
+				try? await Task.sleep(for: .seconds(25))
+				guard socket === task, !Task.isCancelled else { return }
+				if session.expired { logout(expired: true); return }
+				if awaitingHeartbeat { disconnected(task); return }
+				awaitingHeartbeat = true
+				write(["type": "ping"])
+			}
+		}
+		if profile == nil { Task { await sync() } }
+	}
+
+	func disconnect() {
+		socket?.cancel(with: .goingAway, reason: nil)
+		socket = nil
+		online = false
+		reader?.cancel()
+		heartbeat?.cancel()
+		retry?.cancel()
+		clearPending()
+	}
+
+	private func disconnected(_ task: URLSessionWebSocketTask) {
+		guard socket === task else { return }
+		disconnect()
+		retry = Task {
+			try? await Task.sleep(for: .seconds(15))
+			if !Task.isCancelled { open() }
+		}
+	}
+
+	func refresh() async {
+		if online { write(["type": "list"]) }
+		else { disconnect(); open() }
+		await sync()
+	}
+
+	func select(_ device: CloudComputer?, workspace project: CloudWorkspace? = nil, locating: Bool = false) {
+		if !locating { cancelTarget() }
+		review = nil
+		clearPending()
+		if selected?.id != device?.id {
+			workspaces = []
+			mainPending = 0
+			supportsWorkspaces = false
+		}
+		selected = device
+		workspace = project
+		unavailable = false
+		handled.removeAll()
+		subscription = UUID().uuidString
+		chat = nil
+		notice = nil
+		if let device {
+			var frame = ["type": "select", "deviceId": device.id, "subscription": subscription]
+			frame["workspaceId"] = project?.id
+			write(frame)
+		} else {
+			write(["type": "leave"])
+		}
+	}
+
+	private func receive(_ data: Data) throws {
+		let frame = try JSONDecoder().decode(RelayFrame.self, from: data)
+		if frame.type == "expired" { logout(expired: true); return }
+		if frame.type == "approval", let route = frame.approval {
+			showAlert(route)
+			return
+		}
+		if frame.type == "devices" {
+			let wasConnected = connected
+			computers = frame.devices ?? []
+			online = true
+			if !connected { clearPending() }
+			if target != nil && (!wasConnected || !connected) { locateApproval() }
+			else if !wasConnected && connected { select(selected, workspace: workspace) }
+			return
+		}
+		guard let selected, frame.deviceId == selected.id, frame.subscription == subscription else { return }
+		if frame.type == "workspaces" {
+			mainPending = frame.mainPending ?? 0
+			supportsWorkspaces = frame.control == true
+			workspaces = frame.items ?? []
+			if let workspace {
+				if let updated = workspaces.first(where: { $0.id == workspace.id }) {
+					self.workspace = updated
+				} else {
+					select(selected)
+					notice = "此工作区已不可用，已返回常驻助理。"
+				}
+			}
+		} else if frame.type == "snapshot" || frame.type == "unavailable" {
+			guard workspace?.id == frame.workspaceId else { return }
+			unavailable = frame.type == "unavailable"
+			if unavailable { chat = nil; cancelTarget(); return }
+			let next = try JSONDecoder().decode(CloudChat.self, from: data)
+			handled.formIntersection(next.approvals?.map(\.id) ?? [])
+			chat = next
+		} else if frame.type == "result" {
+			if let error = frame.error {
+				if switchingThread { cancelTarget() }
+				notice = switch error {
+				case "busy": "电脑正在处理其他任务。"
+				case "invalid": "请发送普通文字，手机端不支持斜杠命令。"
+				case "stale": "会话或审批状态已变化，请核对电脑上的最新状态。"
+				default: "电脑未能完成请求，请检查桌面端。"
+				}
+			}
+			if let pending, frame.id == pending.id {
+				if frame.error == nil {
+					if let key = pending.key, drafts[key] == pending.text { drafts[key] = nil }
+					if let intent = pending.intent { handled.insert(intent) }
+				}
+				clearPending()
+			}
+		}
+		if frame.type == "snapshot" || frame.type == "workspaces" { resolveTarget() }
+	}
+
+	func submitDraft(_ key: String) {
+		guard draftKey == key, chat?.running == false, connected, !waiting else { return }
+		let draft = MessageDraft(text: draft(for: key))
+		guard draft.valid else { return }
+		send(["type": "prompt", "text": draft.text])
+	}
+
+	func stopTask(_ turn: String, for key: String) {
+		guard draftKey == key, chat?.running == true, chat?.turnId == turn else { return }
+		send(["type": "stop", "turnId": turn])
+	}
+
+	func decide(_ approval: CloudApproval, allow: Bool) {
+		guard supportsWorkspaces, let turn = chat?.turnId, chat?.running == true,
+			approvals.contains(approval), !allow || !approval.desktopOnly else { return }
+		send(["type": "decision", "intentId": approval.id, "turnId": turn, "decision": allow ? "allow" : "deny"])
+	}
+
+	func activate(_ thread: CloudThread?) {
+		guard supportsWorkspaces else { return }
+		if let thread {
+			guard chat?.sessions?.contains(where: { $0.id == thread.id }) == true else { return }
+			send(["type": "activate", "targetId": thread.id])
+		} else {
+			send(["type": "create"])
+		}
+	}
+
+	private func send(_ fields: [String: String]) {
+		guard connected, let selected, let chat, !waiting else { return }
+		let id = UUID().uuidString
+		var frame = fields
+		frame["id"] = id
+		frame["deviceId"] = selected.id
+		frame["sessionId"] = chat.sessionId
+		frame["workspaceId"] = workspace?.id
+		frame["subscription"] = subscription
+		let prompt = fields["type"] == "prompt"
+		pending = (id, prompt ? draftKey : nil, fields["text"], fields["intentId"])
+		notice = nil
+		waiting = true
+		timeout = Task {
+			try? await Task.sleep(for: .seconds(15))
+			guard pending?.id == id else { return }
+			clearPending()
+			if switchingThread { cancelTarget() }
+			notice = "尚未收到电脑回执，请先检查会话。消息不会自动重发。"
+		}
+		write(frame)
+	}
+
+	private func clearPending() {
+		timeout?.cancel()
+		pending = nil
+		waiting = false
+	}
+
+	private func write(_ frame: [String: String]) {
+		guard let task = socket, let data = try? JSONEncoder().encode(frame) else { return }
+		Task {
+			guard task === socket else { return }
+			do { try await task.send(.string(String(decoding: data, as: UTF8.self))) }
+			catch { disconnected(task) }
+		}
+	}
+}

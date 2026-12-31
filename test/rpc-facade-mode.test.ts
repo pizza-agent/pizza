@@ -1,4 +1,5 @@
 import { createInteraction } from "../src/core/interaction/store.js";
+import { CloudAccount } from "../src/core/account/cloud-account.js";
 import { initializeMainAgent } from "../src/core/agent/main-agent.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -142,6 +143,45 @@ describe("runRpcModeWithFacade", () => {
 			if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
 		}
 		vi.restoreAllMocks();
+	});
+
+	it("exposes a text-only view of the foreground Main session to the desktop mobile host", async () => {
+		const attach = vi.spyOn(CloudAccount.prototype, "attachMobile");
+		const facade = createFacade();
+		const mainDir = makeTempDir();
+		initializeMainAgent(mainDir);
+		Object.defineProperty(facade, "mainAgent", { value: { mainDir, memoryDir: join(mainDir, "memory") } });
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+		const [main] = attach.mock.calls[0];
+		const { session_id } = facade.getProjection().getDescriptor();
+		expect(main.session()).toEqual({ sessionId: session_id, running: false });
+		await main.prompt(session_id, "hello from iPhone");
+		await vi.waitFor(() => expect(main.session().running).toBe(false));
+		expect(main.messages()).toEqual([
+			{ role: "user", text: "hello from iPhone" },
+			{ role: "assistant", text: "rpc facade done" },
+		]);
+	});
+
+	it("reads and toggles the Git co-author default and rejects non-boolean values", async () => {
+		const facade = createFacade();
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const request = async (id: string, enabled?: unknown) => {
+			const type = enabled === undefined ? "get_git_commit_co_author" : "set_git_commit_co_author";
+			rpcIo.lineHandler!(JSON.stringify({ id, type, enabled }));
+			return vi.waitFor(() => {
+				const response = parseOutputLines().find(row => row.id === id);
+				expect(response).toBeDefined();
+				return response;
+			});
+		};
+		expect(await request("default")).toMatchObject({ success: true, data: { enabled: true } });
+		expect(await request("disable", false)).toMatchObject({ success: true, data: { enabled: false } });
+		expect(await request("invalid", "true")).toMatchObject({ success: false });
+		expect(await request("after")).toMatchObject({ data: { enabled: false } });
+		expect(await request("enable", true)).toMatchObject({ data: { enabled: true } });
 	});
 
 	it("scopes Radar to the attached workspace", async () => {

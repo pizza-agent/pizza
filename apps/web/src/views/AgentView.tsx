@@ -85,6 +85,8 @@ const CHAT_RENDER_EVENT_TYPES = new Set<string>([
 	"AGENT_MESSAGE_END",
 	"AGENT_TURN_COMPLETED",
 	"INTENT_TOOL_CALL",
+	"USER_APPROVAL",
+	"USER_REJECTION",
 	"TOOL_EXECUTION_START",
 	"TOOL_EXECUTION_UPDATE",
 	"TOOL_EXECUTION_END",
@@ -1314,6 +1316,14 @@ export default function AgentView({
 						}
 					: undefined;
 				toolCardUpsert(toolCallId, toolName, argsStr, approval);
+				break;
+			}
+			case "USER_APPROVAL":
+			case "USER_REJECTION": {
+				const intent = (event.payload as { intent_event_id?: string }).intent_event_id;
+				if (intent) updateItems(prev => prev.map(item => item.pendingApproval?.intentEventId === intent
+					? { ...item, pendingApproval: { ...item.pendingApproval, status: event.type === "USER_APPROVAL" ? "approved" : "rejected" } }
+					: item));
 				break;
 			}
 			case "TOOL_EXECUTION_START": {

@@ -14,7 +14,7 @@ const policy = [
 	"worker-src 'self' blob:",
 	"style-src 'self' 'unsafe-inline'",
 	"img-src 'self' data: blob: https://img.clerk.com https://avatars.githubusercontent.com https://lh3.googleusercontent.com",
-	// Clerk submits consent to the Frontend API, then redirects to Pizza's loopback listener.
+	// iPhone returns to this origin. Desktop still uses the loopback listener.
 	`form-action 'self' ${clerk} http://127.0.0.1:*/callback`,
 ].join("; ");
 

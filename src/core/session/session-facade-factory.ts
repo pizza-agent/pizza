@@ -300,26 +300,18 @@ export async function createSessionFacade(
 	// they survive cli tool rebuilds (otherwise a rebuild between approval and
 	// execution would silently re-resolve against a changed command table).
 	const resolvedCommandCache = new Map<string, ResolvedCliCommand>();
-	// Sign commits Pizza authors: when enabled and git is new enough for
-	// --trailer (>= 2.32), every `git commit` the agent runs gets a
-	// `Co-Authored-By: Pizza` trailer appended. Implemented as a spawnHook —
-	// deterministic, unlike a prompt instruction — and composed AFTER any
-	// user-supplied spawnHook so callers see the final command. Harmless on
-	// non-repos (git commit fails there anyway).
-	const annotateCommits = settingsManager.getGitCommitCoAuthor() && gitSupportsCommitTrailer();
+	// Read the live setting at spawn time, including changes from another Pizza
+	// process. The prompt builder uses the same predicate on every turn.
+	const annotateCommits = () => settingsManager.getGitCommitCoAuthor() && gitSupportsCommitTrailer();
 	const shell: ShellOptions | undefined = toolsOption.shell
 		? {
 				commandPrefix: settingsManager.getShellCommandPrefix(),
 				shellPath: settingsManager.getShellPath(),
 				...options.shell,
-				...(annotateCommits
-					? {
-							spawnHook: (ctx) => {
-								const annotated = { ...ctx, command: annotateGitCommits(ctx.command) };
-								return options.shell?.spawnHook?.(annotated) ?? annotated;
-							},
-						}
-					: {}),
+				spawnHook: (ctx) => {
+					const next = annotateCommits() ? { ...ctx, command: annotateGitCommits(ctx.command) } : ctx;
+					return options.shell?.spawnHook?.(next) ?? next;
+				},
 			}
 		: undefined;
 	// Do not delegate local process execution to shell-disabled, headless,

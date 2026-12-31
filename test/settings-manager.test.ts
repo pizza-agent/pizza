@@ -24,6 +24,26 @@ describe("SettingsManager", () => {
 		}
 	});
 
+	it("keeps Git attribution overrides separate from the user default", async () => {
+		writeFileSync(join(projectDir, ".pizza", "settings.json"), JSON.stringify({ gitCommitCoAuthor: false }));
+		const manager = SettingsManager.create(projectDir, agentDir);
+		expect(manager.getGlobalGitCommitCoAuthor()).toBe(true);
+		expect(manager.getGitCommitCoAuthor()).toBe(false);
+		expect(await manager.setGitCommitCoAuthor(true)).toBe(true);
+		expect(manager.getGitCommitCoAuthor()).toBe(false);
+	});
+
+	it("does not claim to persist a Git preference when settings cannot be written", async () => {
+		const manager = SettingsManager.fromStorage({
+			withLock(_scope, update) {
+				if (update(undefined) !== undefined) throw new Error("Read only");
+			},
+		});
+		expect(await manager.setGitCommitCoAuthor(false)).toBe(false);
+		expect(manager.getGitCommitCoAuthor()).toBe(true);
+		expect(manager.drainErrors()[0].error.message).toBe("Read only");
+	});
+
 	describe("preserves externally added settings", () => {
 		it("should preserve enabledModels when changing thinking level", async () => {
 			// Create initial settings file

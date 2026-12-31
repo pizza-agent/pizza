@@ -25,7 +25,8 @@ import { homedir } from "node:os";
 import { RpcClient } from "../rpc/rpc-client.js";
 import { resolveCliSpawn } from "../rpc/cli-spawn.js";
 import { adapterProxyEnv, ChannelSupervisor } from "./channel-supervisor.js";
-import { atomicWriteJson, listKnownWorkspaces, pruneEmptyWorkspaceDirs } from "../../src/core/event-store/workspace.js";
+import { atomicWriteJson, deriveWorkspaceId, listKnownWorkspaces, pruneEmptyWorkspaceDirs } from "../../src/core/event-store/workspace.js";
+import type { MobilePending } from "../protocol/mobile.js";
 import { prefetchLoginShellPath } from "../../src/utils/login-shell-path.js";
 import { normalizeCwd, scheduledCwdsOnDisk } from "./scheduler-guard.js";
 import { acquireGatewayLock, readGatewayOwner, type GatewayLockInfo } from "./gateway-lock.js";
@@ -175,6 +176,8 @@ interface PoolEntry {
 	lastActivity: number;
 	/** Owned commands pin this runtime even with no desktop subscribers. */
 	activeProcesses?: number;
+	pendingApprovals?: number;
+	mobileAlerts?: MobilePending[];
 	/**
 	 * Set while a tell-driven turn is in flight, so concurrent tells queue.
 	 * Async tells hold it too (they release it in the background when the turn
@@ -371,11 +374,31 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 		}
 	}
 
+	// A backgrounded iPhone has no watch subscription. Forward only live IDs
+	// to the existing Main agent, without waking any project or loading chats.
+	function forwardApprovals(entry: PoolEntry, items: MobilePending[]) {
+		if (!mainDir || entry.cwd === mainDir) return;
+		const main = pool.get(mainDir);
+		if (!main) return;
+		void main.client.sendCommand({ type: "mobile_alerts", workspaceId: deriveWorkspaceId(entry.cwd), items }, 5000)
+			.catch(() => { /* Main startup replays live requests. */ });
+	}
+
 	/** Attach the (single) event forwarder for a workspace's agent, if not already. */
 	function ensureForwarder(cwd: string, entry: PoolEntry): void {
 		if (eventForwarders.has(cwd)) return;
 		const unsubscribe = entry.client.onEvent((event) => {
-			const frame = event as { type?: string; payload?: { active?: number } };
+			const frame = event as { type?: string; payload?: { active?: number; items?: MobilePending[] } };
+			if (frame?.type === "mobile_pending") {
+				const count = frame.payload?.active;
+				if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) entry.pendingApprovals = count;
+				const items = frame.payload?.items;
+				if (Array.isArray(items)) {
+					entry.mobileAlerts = items;
+					forwardApprovals(entry, items);
+				}
+				return;
+			}
 			if (frame?.type === "PROCESS_CHANGED") {
 				const count = frame.payload?.active;
 				if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) entry.activeProcesses = count;
@@ -648,6 +671,9 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 			spawnedAt: Date.now(),
 		};
 		pool.set(cwd, entry);
+		if (isMainAgent) {
+			for (const other of pool.values()) if (other.mobileAlerts?.length) forwardApprovals(other, other.mobileAlerts);
+		}
 		scheduleIdleEviction(entry);
 		ensureForwarder(cwd, entry);
 		// If the agent process dies on its own (crash, OOM, etc.), evict the dead
@@ -727,6 +753,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 		const entry = pool.get(cwd);
 		if (!entry) return;
 		pool.delete(cwd);
+		if (entry.mobileAlerts?.length) forwardApprovals(entry, []);
 		if (entry.idleTimer) clearTimeout(entry.idleTimer);
 		// Reject any queued waiters.
 		for (const waiter of entry.queue) {
@@ -1660,6 +1687,7 @@ function nextMessageId(): string {
 						cwd: e.cwd,
 						busy: e.busy,
 						queueLength: e.queue.length,
+						...(e.pendingApprovals && { pendingApprovals: e.pendingApprovals }),
 						lastActivityMs: now - e.lastActivity,
 					})),
 					tells: (parsed as GatewayStatusRequest).activeOnly

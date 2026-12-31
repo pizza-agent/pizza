@@ -1,0 +1,275 @@
+import XCTest
+
+@MainActor
+final class LocalRelayUITests: XCTestCase {
+	// Only interact with the system sign-in prompt for the local simulator fixture.
+	private func respondToLogin(continueLogin: Bool = true) {
+		let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+		let alert = springboard.alerts.containing(.staticText, identifier: nil)
+			.matching(NSPredicate(format: "label CONTAINS '127.0.0.1'")).firstMatch
+		let labels = continueLogin ? ["继续", "Continue"] : ["取消", "Cancel"]
+		let action = alert.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+		XCTAssertTrue(action.waitForExistence(timeout: 8))
+		action.tap()
+	}
+
+	#if DEBUG && targetEnvironment(simulator)
+	func testDeleteFixtureAccount() throws {
+		guard ProcessInfo.processInfo.environment["PIZZA_TEST_DELETE"] == "1",
+			ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] == "18764" else {
+			throw XCTSkip("Only run against a disposable local account fixture.")
+		}
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = "18764"
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+		app.launch()
+		func tap(_ name: String) {
+			let button = app.buttons[name]
+			XCTAssertTrue(button.waitForExistence(timeout: 12))
+			button.tap()
+		}
+		tap("login.pizza")
+		respondToLogin()
+		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
+		tap("cloud.account")
+		XCTAssertTrue(app.descendants(matching: .any)["隐私政策"].waitForExistence(timeout: 5))
+		tap("删除账号")
+		tap("取消")
+		XCTAssertTrue(app.buttons["退出登录"].exists)
+		tap("删除账号")
+		tap("验证身份并删除")
+		respondToLogin()
+		XCTAssertTrue(app.staticTexts["Pizza 账号已删除，所有设备已退出登录。"].waitForExistence(timeout: 15))
+		app.terminate()
+		app.launchArguments.removeFirst()
+		app.launch()
+		XCTAssertTrue(app.buttons["login.pizza"].waitForExistence(timeout: 8))
+	}
+	#endif
+
+	func testComposer() throws {
+		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
+			throw XCTSkip("Requires the local relay fixture.")
+		}
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+		app.launch()
+		func tap(_ name: String) {
+			let button = app.buttons[name]
+			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
+			button.tap()
+		}
+		func capture(_ name: String) {
+			let shot = XCTAttachment(screenshot: app.screenshot())
+			shot.name = name
+			shot.lifetime = .keepAlways
+			add(shot)
+		}
+		tap("login.pizza")
+		respondToLogin()
+		tap("cloud.MacBook Pro")
+		let field = app.textViews["cloud.composer"]
+		XCTAssertTrue(field.waitForExistence(timeout: 10))
+		let send = app.buttons["发送消息"]
+		XCTAssertFalse(send.isEnabled)
+		capture("input")
+		field.tap()
+		app.typeText("/help")
+		XCTAssertTrue(app.staticTexts["composer.command"].waitForExistence(timeout: 3))
+		XCTAssertFalse(send.isEnabled)
+		app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5))
+		let initial = "Check the recent changes.\nRun the following test:"
+		app.typeText(initial)
+		XCTAssertEqual(field.value as? String, initial)
+		tap("composer.code")
+		app.typeText("npm test -- --run")
+		let code = initial + "\n\u{60}\u{60}\u{60}\nnpm test -- --run\n\u{60}\u{60}\u{60}\n"
+		XCTAssertEqual(field.value as? String, code)
+		capture("multiline")
+		tap("composer.expand")
+		let editor = app.textViews["composer.expanded"]
+		XCTAssertTrue(editor.waitForExistence(timeout: 5))
+		XCTAssertEqual(editor.value as? String, code)
+		capture("expanded")
+		app.typeText(" --watch=false")
+		let edited = code.replacingOccurrences(of: "--run", with: "--run --watch=false")
+		XCTAssertEqual(editor.value as? String, edited)
+		tap("完成")
+		XCTAssertTrue(field.waitForExistence(timeout: 5))
+		XCTAssertEqual(field.value as? String, edited)
+		tap("发送消息")
+		XCTAssertTrue(app.staticTexts["MacBook Pro 已收到任务。"].waitForExistence(timeout: 6))
+		XCTAssertTrue(app.buttons["停止任务"].exists)
+		field.tap()
+		app.typeText("next step")
+		XCTAssertFalse(send.isEnabled)
+		capture("draft")
+		XCTAssertTrue(app.staticTexts["MacBook Pro 已收到任务。"].isHittable)
+		tap("composer.dismiss")
+		tap("停止任务")
+		XCTAssertTrue(app.staticTexts["MacBook Pro 已停止任务。"].waitForExistence(timeout: 5))
+		XCTAssertEqual(field.value as? String, "next step")
+		XCTAssertTrue(send.isEnabled)
+		tap("cloud.workspaces")
+		tap("project.ws_123456abcdef")
+		XCTAssertTrue(app.buttons["cloud.approval.check"].waitForExistence(timeout: 6))
+		XCTAssertNotEqual(field.value as? String, "next step")
+		tap("cloud.workspaces")
+		tap("project.main")
+		XCTAssertTrue(field.waitForExistence(timeout: 5))
+		XCTAssertEqual(field.value as? String, "next step")
+	}
+
+	func testApprovalNotification() throws {
+		let env = ProcessInfo.processInfo.environment
+		guard let port = env["PIZZA_TEST_WORKER_PORT"], env["PIZZA_TEST_PUSH"] == "1" else {
+			throw XCTSkip("Requires the isolated notification simulator fixture.")
+		}
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+		app.launch()
+		func tap(_ name: String) {
+			let button = app.buttons[name]
+			XCTAssertTrue(button.waitForExistence(timeout: 15), name)
+			button.tap()
+		}
+		tap("login.pizza")
+		respondToLogin()
+		tap("cloud.notifications")
+		let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+		if app.buttons["允许通知"].waitForExistence(timeout: 2) {
+			tap("允许通知")
+			let allow = board.buttons.matching(NSPredicate(format: "label == 'Allow' OR label == '允许'")).firstMatch
+			if allow.waitForExistence(timeout: 5) { allow.tap() }
+		}
+		tap("完成")
+		func send(_ text: String) {
+			let field = app.descendants(matching: .any)["cloud.composer"]
+			XCTAssertTrue(field.waitForExistence(timeout: 8))
+			field.tap()
+			app.typeText(text)
+			tap("发送消息")
+		}
+		tap("cloud.Mac mini")
+		send("notify")
+		tap("cloud.alert")
+		XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 8))
+		tap("稍后")
+		tap("返回我的电脑")
+		tap("cloud.MacBook Pro")
+		send("push")
+		XCUIDevice.shared.press(.home)
+		let notification = board.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '有操作等待审批'")).firstMatch
+		XCTAssertTrue(notification.waitForExistence(timeout: 12))
+		let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+		attachment.name = "push"
+		attachment.lifetime = .keepAlways
+		add(attachment)
+		notification.tap()
+		XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 12))
+		XCTAssertTrue(app.buttons["approval.once"].exists)
+		XCTAssertTrue(app.buttons["拒绝"].exists)
+	}
+
+	func testRelay() throws {
+		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
+			throw XCTSkip("Start the local Worker fixture and set TEST_RUNNER_PIZZA_TEST_WORKER_PORT.")
+		}
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+		app.launch()
+		func capture(_ name: String) {
+			let attachment = XCTAttachment(screenshot: app.screenshot())
+			attachment.name = name
+			attachment.lifetime = .keepAlways
+			add(attachment)
+		}
+		func tap(_ name: String) {
+			let button = app.buttons[name]
+			XCTAssertTrue(button.waitForExistence(timeout: 10))
+			button.tap()
+		}
+		tap("login.pizza")
+		respondToLogin(continueLogin: false)
+		XCTAssertTrue(app.staticTexts["已取消授权。"].waitForExistence(timeout: 6))
+		tap("login.pizza")
+		respondToLogin()
+		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
+		XCTAssertTrue(app.staticTexts["Tom"].waitForExistence(timeout: 5))
+		let usage = app.descendants(matching: .any)["cloud.usage.total"]
+		if ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] == "1" {
+			XCTAssertFalse(usage.waitForExistence(timeout: 3))
+			XCTAssertFalse(app.staticTexts["账号用量"].exists)
+			capture("empty")
+			return
+		}
+		XCTAssertTrue(usage.waitForExistence(timeout: 5))
+		XCTAssertTrue(usage.label.contains("14 次调用"))
+		capture("devices")
+		tap("cloud.MacBook Pro")
+		let field = app.descendants(matching: .any)["cloud.composer"]
+		XCTAssertTrue(app.staticTexts["这里是 MacBook Pro。需要我帮你检查最近的代码改动吗？"].waitForExistence(timeout: 5))
+		field.tap()
+		app.typeText("Check the tests")
+		tap("发送消息")
+		XCTAssertTrue(app.staticTexts["MacBook Pro 已收到任务。"].waitForExistence(timeout: 5))
+		tap("cloud.switch")
+		tap("cloud.Mac mini")
+		XCTAssertTrue(app.staticTexts["这里是 Mac mini。构建环境已就绪。"].waitForExistence(timeout: 5))
+		XCTAssertFalse(app.staticTexts["MacBook Pro 已收到任务。"].exists)
+		XCTAssertFalse(app.buttons["停止任务"].exists)
+		field.tap()
+		app.typeText("on mini")
+		tap("cloud.switch")
+		tap("cloud.MacBook Pro")
+		XCTAssertTrue(app.buttons["停止任务"].waitForExistence(timeout: 5))
+		XCTAssertFalse(String(describing: field.value).contains("on mini"))
+		capture("live")
+		tap("停止任务")
+		XCTAssertTrue(app.staticTexts["MacBook Pro 已停止任务。"].waitForExistence(timeout: 5))
+		tap("cloud.workspaces")
+		XCTAssertTrue(app.buttons["project.ws_123456abcdef"].waitForExistence(timeout: 5))
+		capture("workspaces")
+		tap("project.ws_123456abcdef")
+		tap("cloud.approval.check")
+		XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 5))
+		capture("approval")
+		tap("approval.once")
+		tap("确认允许")
+		XCTAssertTrue(app.staticTexts["已允许本次测试。"].waitForExistence(timeout: 6))
+		tap("cloud.sessions")
+		tap("thread.docs")
+		XCTAssertTrue(app.staticTexts["项目文档已整理。"].waitForExistence(timeout: 6))
+		field.tap()
+		app.typeText("test")
+		tap("发送消息")
+		XCTAssertTrue(app.staticTexts["请求运行测试：test"].waitForExistence(timeout: 8))
+		tap("cloud.approval.check")
+		tap("拒绝")
+		XCTAssertTrue(app.staticTexts["已拒绝本次测试。"].waitForExistence(timeout: 6))
+		tap("cloud.sessions")
+		tap("cloud.create")
+		XCTAssertTrue(app.staticTexts["新会话已就绪。"].waitForExistence(timeout: 6))
+		tap("cloud.workspaces")
+		tap("project.main")
+		XCTAssertTrue(app.staticTexts["MacBook Pro 已停止任务。"].waitForExistence(timeout: 5))
+		tap("cloud.switch")
+		tap("cloud.Mac mini")
+		XCTAssertTrue(app.staticTexts["这里是 Mac mini。构建环境已就绪。"].waitForExistence(timeout: 5))
+		XCTAssertEqual(field.value as? String, "on mini")
+		app.launchArguments.removeFirst()
+		app.terminate()
+		app.launch()
+		tap("cloud.account")
+		tap("退出登录")
+		tap("退出此账号")
+		XCTAssertTrue(app.buttons["login.pizza"].waitForExistence(timeout: 5))
+	}
+}

@@ -274,6 +274,41 @@ describe("gateway server", () => {
 		}
 	});
 
+	it("forwards workspace approval references to Main without a watching phone", async () => {
+		const socketPath = uniqueSocketPath();
+		const mainDir = mkdtempSync(join(tmpdir(), "pizza-alert-main-"));
+		const project = mkdtempSync(join(tmpdir(), "pizza-alert-project-"));
+		sockets.push(socketPath, mainDir, project);
+		const listeners = new Map<string, (event: unknown) => void>();
+		const commands: RpcCommand[] = [];
+		server = createGatewayServer({
+			socketPath, mainDir, agentDir: mainDir, schedulerGuardInterval: 0, agentHealthCheckInterval: 0,
+			createAgent: cwd => ({
+				async start() {}, async stop() {}, async prompt() {}, async followUp() {}, async waitForIdle() {},
+				async getLastAssistantText() { return "ok"; },
+				onEvent(listener) { listeners.set(cwd, listener); return () => {}; },
+				onExit: () => () => {},
+				async sendCommand(command) {
+					if (cwd === mainDir && command.type === "mobile_alerts") commands.push(command);
+					return { type: "response", command: command.type, success: true } as RpcResponse;
+				},
+			}),
+		});
+		await server.start();
+		const start = async (to: string) => {
+			const reply = JSON.parse(await sendAndWait(socketPath, { type: "tell", id: basename(to), to, message: "test" }));
+			expect(reply.type).toBe("tell_result");
+		};
+		await start(project);
+		const items = [{ sessionId: "thread", intentId: "action" }];
+		listeners.get(project)!({ type: "mobile_pending", payload: { active: 1, items } });
+		expect(commands).toHaveLength(0);
+		await start(mainDir);
+		expect(commands).toEqual([{ type: "mobile_alerts", workspaceId: expect.stringMatching(/^ws_[0-9a-f]{12}$/), items }]);
+		listeners.get(project)!({ type: "mobile_pending", payload: { active: 0, items: [] } });
+		expect(commands.at(-1)).toMatchObject({ type: "mobile_alerts", items: [] });
+	});
+
 	it("emits a watchdog alert from the forwarded agent event stream", async () => {
 		const socketPath = uniqueSocketPath();
 		sockets.push(socketPath);

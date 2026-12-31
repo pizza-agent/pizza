@@ -1021,10 +1021,27 @@ export class SettingsManager {
 		return this.settings.gitCommitCoAuthor ?? true;
 	}
 
-	setGitCommitCoAuthor(enabled: boolean): void {
+	/** Settings UIs edit the user default. Project overrides still apply at execution time. */
+	getGlobalGitCommitCoAuthor(): boolean {
+		this.reloadIfChanged();
+		return this.globalSettings.gitCommitCoAuthor ?? true;
+	}
+
+	async setGitCommitCoAuthor(enabled: boolean): Promise<boolean> {
+		this.reloadIfChanged();
+		if (this.globalSettingsLoadError) return false;
+		const previous = this.globalSettings.gitCommitCoAuthor;
 		this.globalSettings.gitCommitCoAuthor = enabled;
 		this.markModified("gitCommitCoAuthor");
 		this.save();
+		await this.flush();
+		// A failed queued write leaves the field dirty. Keep the UI and
+		// running shell on the previous value instead of reporting success.
+		if (!this.modifiedFields.has("gitCommitCoAuthor")) return true;
+		this.modifiedFields.delete("gitCommitCoAuthor");
+		this.globalSettings.gitCommitCoAuthor = previous;
+		this.recomputeMerged();
+		return false;
 	}
 
 	setShellCommandPrefix(prefix: string | undefined): void {

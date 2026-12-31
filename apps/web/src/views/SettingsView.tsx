@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Card, Badge, Button } from "@/components/ui";
+import { Card, Badge, Button, MiniSwitch } from "@/components/ui";
 import { normalizeAuthLoginAnswer } from "@/lib/auth-login";
 import { confirmDialog } from "@/lib/confirm";
 import { Z } from "@/lib/z-index";
@@ -31,6 +31,7 @@ import {
 	setSchedulerPolicy,
 	getNetwork,
 	setNetwork,
+	gitCommitCoAuthor,
 	getApprovalPolicy,
 	setApprovalPolicy,
 	getExtensionMenus,
@@ -121,6 +122,41 @@ function SettingsRow({ title, description, children }: { title: string; descript
 			</div>
 			<div className="flex shrink-0 items-center gap-2">{children}</div>
 		</div>
+	);
+}
+
+function GitSettings() {
+	const { t } = useTranslation();
+	const [enabled, setEnabled] = useState<boolean>();
+	const [saving, setSaving] = useState(false);
+	const [failed, setFailed] = useState(false);
+	useEffect(() => {
+		let active = true;
+		gitCommitCoAuthor().then(value => {
+			if (active) setEnabled(value);
+		}).catch(() => { if (active) setFailed(true); });
+		return () => { active = false; };
+	}, []);
+	async function save(value: boolean) {
+		setSaving(true);
+		setFailed(false);
+		try {
+			setEnabled(await gitCommitCoAuthor(value));
+		} catch {
+			setFailed(true);
+		} finally {
+			setSaving(false);
+		}
+	}
+	const title = t("settings.general.gitCoAuthor");
+	return (
+		<SettingsSection title="Git">
+			<SettingsRow title={title} description={t("settings.general.gitCoAuthorHint")}>
+				<MiniSwitch aria-label={title} checked={enabled ?? true} disabled={saving || enabled === undefined}
+					onChange={value => void save(value)} />
+			</SettingsRow>
+			{failed && <p role="alert" className="px-4 py-2 text-xs text-danger">{t("settings.general.gitCoAuthorError")}</p>}
+		</SettingsSection>
 	);
 }
 
@@ -234,6 +270,8 @@ function GeneralPage() {
 					</div>
 				</SettingsRow>
 			</SettingsSection>
+
+			<GitSettings />
 
 			<SettingsSection title={t("settings.network.title")} description={t("settings.network.subtitle")}>
 				<SettingsRow title={t("settings.network.proxy")}>

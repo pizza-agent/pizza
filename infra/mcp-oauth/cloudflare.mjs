@@ -10,5 +10,8 @@ export class GoogleOAuthSession extends DurableObject {
 export class PizzaAccount extends DurableObject {
 	constructor(ctx, env) { super(ctx, env); this.account = new AccountStore(ctx, env); }
 	fetch(request) { return this.account.fetch(request); }
+	webSocketMessage(ws, message) { this.account.relay.message(ws, message); }
+	webSocketClose(ws) { this.account.relay.close(ws); }
+	webSocketError(ws) { this.account.relay.close(ws); }
 }
 export default worker;

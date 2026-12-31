@@ -1,0 +1,315 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		EA0000000000000000000006 /* Pizza project */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				TargetAttributes = {
+					EA0000000000000000000001 = { CreatedOnToolsVersion = 16.0; };
+					EA0000000000000000000002 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = EA0000000000000000000001 /* Pizza */;
+					};
+				};
+			};
+			buildConfigurationList = EA0000000000000000000003 /* Build configuration list for Project */;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = "zh-Hans";
+			knownRegions = ("zh-Hans", Base, en);
+			hasScannedForEncodings = 0;
+			mainGroup = EA0000000000000000000004 /* Root */;
+			productRefGroup = EA0000000000000000000005 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EA0000000000000000000001 /* Pizza */,
+				EA0000000000000000000002 /* PizzaUITests */,
+			);
+		};
+
+		EA0000000000000000000004 /* Root */ = {
+			isa = PBXGroup;
+			children = (
+				EA0000000000000000000007 /* Pizza sources */,
+				EA0000000000000000000008 /* PizzaUITests sources */,
+				EA0000000000000000000005 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+
+		EA0000000000000000000005 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				EA0000000000000000000009 /* Pizza.app */,
+				EA000000000000000000000A /* PizzaUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		EA0000000000000000000009 /* Pizza.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Pizza.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+
+		EA0000000000000000000007 /* Pizza sources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Pizza;
+			sourceTree = "<group>";
+		};
+
+		EA0000000000000000000001 /* Pizza */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EA000000000000000000000B /* Build configuration list for Pizza */;
+			buildPhases = (
+				EA000000000000000000000C /* Pizza Sources */,
+				EA000000000000000000000D /* Pizza Frameworks */,
+				EA000000000000000000000E /* Pizza Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (
+				EA0000000000000000000007 /* Pizza sources */,
+			);
+			name = Pizza;
+			productName = Pizza;
+			productReference = EA0000000000000000000009 /* Pizza.app */;
+			productType = "com.apple.product-type.application";
+		};
+
+		EA000000000000000000000C /* Pizza Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		EA000000000000000000000D /* Pizza Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		EA000000000000000000000E /* Pizza Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		EA000000000000000000000A /* PizzaUITests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = PizzaUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+
+		EA0000000000000000000008 /* PizzaUITests sources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PizzaUITests;
+			sourceTree = "<group>";
+		};
+
+		EA0000000000000000000002 /* PizzaUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EA000000000000000000000F /* Build configuration list for PizzaUITests */;
+			buildPhases = (
+				EA0000000000000000000010 /* PizzaUITests Sources */,
+				EA0000000000000000000011 /* PizzaUITests Frameworks */,
+				EA0000000000000000000012 /* PizzaUITests Resources */,
+			);
+			buildRules = ();
+			dependencies = (
+				EA0000000000000000000013 /* Test dependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				EA0000000000000000000008 /* PizzaUITests sources */,
+			);
+			name = PizzaUITests;
+			productName = PizzaUITests;
+			productReference = EA000000000000000000000A /* PizzaUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+
+		EA0000000000000000000010 /* PizzaUITests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		EA0000000000000000000011 /* PizzaUITests Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		EA0000000000000000000012 /* PizzaUITests Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		EA0000000000000000000013 /* Test dependency */ = {
+			isa = PBXTargetDependency;
+			target = EA0000000000000000000001 /* Pizza */;
+			targetProxy = EA0000000000000000000014 /* Proxy */;
+		};
+
+		EA0000000000000000000014 /* Proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA0000000000000000000006 /* Pizza project */;
+			proxyType = 1;
+			remoteGlobalIDString = EA0000000000000000000001;
+			remoteInfo = Pizza;
+		};
+
+		EA0000000000000000000015 /* Project Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEVELOPMENT_TEAM = 7A9LHDMTV5;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+
+		EA0000000000000000000016 /* Project Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEVELOPMENT_TEAM = 7A9LHDMTV5;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+
+		EA0000000000000000000003 /* Build configuration list for Project */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EA0000000000000000000015 /* Project Debug */,
+				EA0000000000000000000016 /* Project Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		EA0000000000000000000017 /* Pizza Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				CODE_SIGN_ENTITLEMENTS = Pizza.entitlements;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.pizza.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.1.0;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				ENABLE_PREVIEWS = YES;
+				SUPPORTS_MACCATALYST = NO;
+			};
+			name = Debug;
+		};
+
+		EA0000000000000000000018 /* Pizza Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				CODE_SIGN_ENTITLEMENTS = Pizza.entitlements;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.pizza.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.1.0;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				ENABLE_PREVIEWS = YES;
+				SUPPORTS_MACCATALYST = NO;
+			};
+			name = Release;
+		};
+
+		EA000000000000000000000B /* Build configuration list for Pizza */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EA0000000000000000000017 /* Pizza Debug */,
+				EA0000000000000000000018 /* Pizza Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		EA0000000000000000000019 /* PizzaUITests Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.pizza.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Pizza;
+			};
+			name = Debug;
+		};
+
+		EA000000000000000000001A /* PizzaUITests Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.pizza.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Pizza;
+			};
+			name = Release;
+		};
+
+		EA000000000000000000000F /* Build configuration list for PizzaUITests */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EA0000000000000000000019 /* PizzaUITests Debug */,
+				EA000000000000000000001A /* PizzaUITests Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = EA0000000000000000000006 /* Pizza project */;
+}
