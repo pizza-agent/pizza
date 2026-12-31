@@ -74,6 +74,7 @@ import type {
 	RpcSkillInfo,
 	RpcThemeInfo,
 } from "./rpc-types.js";
+import { AccountError, CloudAccount } from "../../src/core/account/cloud-account.js";
 import { APP_NAME, getAgentDir, getThemesDir } from "../../src/config.js";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
 
@@ -649,6 +650,8 @@ function getFacadeSessionState(facade: SessionFacade, projection: SessionProject
  */
 export interface RunRpcModeOptions {
 	processes?: import("../../src/core/processes/manager.js").ProcessManager;
+	/** May differ from the account directory when sessions are stored elsewhere. */
+	sessionStorageAgentDir?: string;
 	/**
 	 * Inject the SchedulerEngine into the facade's cli tool so the agent's
 	 * `_cron` built-in command can manage schedules. Created in this mode
@@ -1245,10 +1248,17 @@ export async function runRpcModeWithFacade(
 	let historyTreeCacheSeq = -1;
 	const historyTreeCache = new Map<string, ReturnType<typeof buildHistoryTreeNodes>>();
 
+	const account = new CloudAccount(getAgentDir(), options?.sessionStorageAgentDir);
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
 		const id = command.id;
 
 		switch (command.type) {
+			case "account":
+				try {
+					return success(id, "account", await account.request(command.request));
+				} catch (e) {
+					return error(id, "account", e instanceof AccountError ? e.message : "unavailable");
+				}
 			case "delegation_reply":
 				await enqueueSessionWork(() => deliverDelegationReply(facade, command.origin, command.message, command.inReplyTo));
 				return success(id, "delegation_reply");

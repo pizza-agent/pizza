@@ -1,7 +1,10 @@
+import { brand } from './brand.js';
+
 export const copy = {
  en: {
+	...brand.en,
   nav: ['Meet Pizza', 'Apps', 'Questions'], skip: 'Skip to content', source: 'View source', language: '切换到中文', theme: 'Change color theme', menu: 'Open menu',
-  eyebrow: 'Your event-driven AI sidekick', title: ['A little Pizza.', 'A lot done.'], intro: 'Your desktop companion for code, ideas, and everyday work. Keeps the conversation going, with your apps connected.', download: 'Get Pizza', watch: 'See it in action',
+  eyebrow: 'Your event-driven AI sidekick', download: 'Get Pizza', watch: 'See it in action',
   productTitle: 'Good work starts with a conversation.', productBody: 'Go from a rough idea to something real. Pizza works in your projects, keeps the context, and helps you carry the work forward.', play: 'Play the desktop demo', close: 'Close demo', demo: 'Pizza desktop demonstration', demoCaption: 'Watch Pizza update a homepage and a quickstart guide across two workspaces in one request. 60 seconds · Chinese on-screen text · Music only.',
   appsTitle: 'Your favorite apps. On the same page.', appsBody: 'Bring your files, conversations, and projects into the work. Connect an app, sign in, and let Pizza help with the next step.', appsLink: 'Explore app connections', appsNote: 'Connections depend on your Pizza version, account permissions, and provider setup.',
   whyTitle: 'A sidekick with an open door.', whyBody: 'Open source means you can see how Pizza works, make it your own, and help shape what comes next.', whyLink: 'Come build with us',
@@ -15,8 +18,9 @@ export const copy = {
   downloadTitle: 'Save a seat for Pizza.', downloadBody: 'A desktop companion for whatever you’re working on next.', platforms: ['Apple Silicon', 'Windows x64', 'Linux x64'], release: 'Release notes & other packages', cli: 'Prefer the terminal?', copied: 'Copied', copy: 'Copy install command', copyError: 'Select and copy the command below.', footer: 'Made for the work you care about.', links: ['Source code', 'Report an issue', 'License'], footerNote: 'Open source. Yours to make your own.',
  },
  zh: {
+	...brand.zh,
   nav: ['认识 Pizza', '应用连接', '常见问题'], skip: '跳转到正文', source: '查看源码', language: 'Switch to English', theme: '切换明暗主题', menu: '打开导航',
-  eyebrow: '事件驱动的开源 AI 工作伙伴', title: ['来一份 Pizza，', '事情有着落。'], intro: '写代码、找资料、整理想法。一个常驻桌面的 AI 伙伴，记得前面的工作，也连接你常用的应用。', download: '下载 Pizza', watch: '看看它如何工作',
+  eyebrow: '事件驱动的开源 AI 工作伙伴', download: '下载 Pizza', watch: '看看它如何工作',
   productTitle: '好想法，聊着聊着就做出来了。', productBody: '从一句想法开始，在真实项目里推进。Pizza 跟得上你的上下文，也帮你把下一步落到实处。', play: '播放桌面演示', close: '关闭演示', demo: 'Pizza 桌面版操作演示', demoCaption: '看 Pizza 如何用一条指令，让两个工作区分别更新官网文案和入门指南。60 秒 · 配乐版',
   appsTitle: '熟悉的应用，聊到一起。', appsBody: '文件、对话、项目，不必来回切换。连接你常用的应用，登录账号，让 Pizza 帮你处理接下来的工作。', appsLink: '了解应用连接', appsNote: '可用连接取决于 Pizza 版本、账号权限和服务商配置。',
   whyTitle: '好伙伴，也应该是开放的。', whyBody: '代码公开，选择自由。你可以看清 Pizza 如何工作，把它改成自己的样子，也可以一起参与它的下一步。', whyLink: '一起把 Pizza 做得更好',

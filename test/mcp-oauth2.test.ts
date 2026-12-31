@@ -275,6 +275,26 @@ describe("OAuth credential and authorization binding", () => {
 		}
 	});
 
+	it.each([true, false])("shares the final callback page with a browser retry only during exchange (success=%s)", async (success) => {
+		const server = await OAuthCallbackServer.listen({ deferSuccess: true, timeoutMs: 1000 });
+		try {
+			const issuer = "https://auth.example";
+			const url = server.redirectUrl + "?state=one&code=original&iss=" + encodeURIComponent(issuer);
+			const callback = server.waitForCallback("one", "/callback", { expected: issuer, required: true });
+			const first = fetch(url);
+			expect((await callback).code).toBe("original");
+			const retry = fetch(url);
+			expect((await fetch(url.replace("original", "other"))).status).toBe(400);
+			expect((await fetch(url.replace("auth.example", "other.example"))).status).toBe(400);
+			server.complete(success ? { ok: true } : { ok: false, message: "Exchange failed" });
+			const [original, repeated] = await Promise.all([first, retry]);
+			expect(original.ok).toBe(success);
+			expect(repeated.status).toBe(original.status);
+			expect(await repeated.text()).toBe(await original.text());
+			expect((await fetch(url)).status).toBe(400);
+		} finally { await server.close(); }
+	});
+
 	it.each([true, false])("validates an error response's issuer before displaying provider text (advertised=%s)", async (required) => {
 		const callback = await OAuthCallbackServer.listen({ timeoutMs: 1000 });
 		try {

@@ -10,6 +10,8 @@
     "refresh:release": "node scripts/refresh-release.mjs"
   },
   "dependencies": {
+    "@clerk/localizations": "^4.30.0",
+    "@clerk/react": "^6.22.4",
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
     "@fontsource-variable/manrope": "^5.2.8",
     "@phosphor-icons/react": "^2.1.10",

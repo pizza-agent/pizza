@@ -1,12 +1,10 @@
 @import '@fontsource-variable/manrope';
 @import '@fontsource-variable/jetbrains-mono';
 @import 'tailwindcss';
+@import './palette.css';
 
 /* Native editorial layout: variance 7 / motion 4 / density 3.
    Radius rules: media 24px, controls pill, code 10px. Layers: header 2, dialog native top layer. */
-:root { color-scheme: light dark; --page:#f8f7f4; --surface:#eeece7; --raised:#fdfcf9; --ink:#24231f; --muted:#66635d; --line:#dcd8d0; --accent:#b94324; --accent-hover:#a2361c; --accent-wash:#f3e0d5; --on-accent:#fffaf4; --shadow:rgba(92,65,40,.10); font-family:'Manrope Variable','PingFang SC','Microsoft YaHei',sans-serif; }
-:root[data-theme='dark'] { color-scheme:dark; --page:#1d1d1b; --surface:#272724; --raised:#242421; --ink:#f4f0e8; --muted:#b5b2aa; --line:#42413a; --accent:#ee9674; --accent-hover:#f5b198; --accent-wash:#342820; --on-accent:#231b16; --shadow:rgba(10,9,7,.26); }
-@media(prefers-color-scheme:dark) { :root:not([data-theme='light']) { color-scheme:dark; --page:#1d1d1b; --surface:#272724; --raised:#242421; --ink:#f4f0e8; --muted:#b5b2aa; --line:#42413a; --accent:#ee9674; --accent-hover:#f5b198; --accent-wash:#342820; --on-accent:#231b16; --shadow:rgba(10,9,7,.26); } }
 * { box-sizing:border-box; }
 html { scroll-behavior:smooth; scroll-padding-top:32px; }
 body { margin:0; background:var(--page); color:var(--ink); -webkit-font-smoothing:antialiased; }
