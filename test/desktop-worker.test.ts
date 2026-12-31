@@ -1,11 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startDesktopWorker, type DesktopWorkerHandle } from "../src/modes/desktop-worker-mode.js";
+import { startDesktopWorker, stopDesktopWorker, type DesktopWorkerHandle } from "../src/modes/desktop-worker-mode.js";
 import { runDesktopViaWorker } from "../src/builtin-extensions/agent-desktop/worker.js";
-import { isPipePath, workerTokenPath } from "../src/builtin-extensions/agent-desktop/worker-paths.js";
+import { isPipePath, workerSocketPath, workerTokenPath } from "../src/builtin-extensions/agent-desktop/worker-paths.js";
+import * as exec from "../src/core/exec/exec.js";
 
 function rawRequest(path: string, payload: Record<string, unknown>): Promise<{ code: number; stdout: string; stderr: string }> {
 	return new Promise((resolvePromise, rejectPromise) => {
@@ -123,4 +124,62 @@ describe.sequential("desktop worker", () => {
 		const duplicate = await startDesktopWorker(socketPath);
 		expect(duplicate).toBeNull();
 	}, 30_000);
+});
+
+describe.sequential("desktop worker upgrades", () => {
+	let worker: DesktopWorkerHandle | null;
+	const dir = mkdtempSync(join(tmpdir(), "px-up-"));
+	const path = process.platform === "win32"
+		? `\\\\.\\pipe\\pizza-upgrade-${process.pid}-${Date.now()}`
+		: join(dir, "w.sock");
+
+	afterAll(async () => {
+		await worker?.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("isolates releases, app directories and Windows token files", () => {
+		vi.stubEnv("PIZZA_DESKTOP_WORKER_SOCKET", "");
+		vi.stubEnv("PIZZA_DESKTOP_WORKER_TOKEN", "");
+		try {
+			const current = workerSocketPath(dir, "1.0.0", "a");
+			expect(workerSocketPath(dir, "1.0.1", "a")).not.toBe(current);
+			expect(workerSocketPath(dir, "1.0.0", "b")).not.toBe(current);
+			expect(workerTokenPath("\\\\.\\pipe\\one")).not.toBe(workerTokenPath("\\\\.\\pipe\\two"));
+		} finally { vi.unstubAllEnvs(); }
+	});
+
+	it("rejects an unauthenticated stop and refuses to interrupt a command", async () => {
+		worker = await startDesktopWorker(path);
+		const file = workerTokenPath(path);
+		writeFileSync(file, "wrong");
+		await expect(stopDesktopWorker(path)).rejects.toThrow("busy or could not be stopped");
+		writeFileSync(file, worker!.token);
+		const pending = Promise.withResolvers<Awaited<ReturnType<typeof exec.execCommand>>>();
+		const mock = vi.spyOn(exec, "execCommand").mockReturnValueOnce(pending.promise);
+		const request = rawRequest(path, { id: 1, args: ["version"], token: worker!.token, cwd: dir });
+		try {
+			await vi.waitFor(() => expect(mock).toHaveBeenCalledOnce());
+			await expect(stopDesktopWorker(path)).rejects.toThrow("busy or could not be stopped");
+		} finally {
+			mock.mockRestore();
+			pending.resolve({ code: 0, stdout: "done", stderr: "", killed: false });
+		}
+		expect(await request).toMatchObject({ code: 0, stdout: "done" });
+	});
+
+	it("stops the old worker, tolerates a missing worker, and starts a new owner", async () => {
+		await worker?.close();
+		worker = await startDesktopWorker(path);
+		const old = worker!.token;
+		await stopDesktopWorker(path);
+		await worker?.close();
+		expect(existsSync(workerTokenPath(path))).toBe(false);
+		if (!isPipePath(path)) expect(existsSync(path)).toBe(false);
+		await stopDesktopWorker(path);
+		worker = await startDesktopWorker(path, 100);
+		expect(worker).not.toBeNull();
+		expect(worker!.token).not.toBe(old);
+		await vi.waitFor(() => expect(existsSync(workerTokenPath(path))).toBe(false), { timeout: 3000 });
+	});
 });

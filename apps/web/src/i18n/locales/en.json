@@ -1386,6 +1386,8 @@
 			}
 		},
 		"extensions": {
+			"desktopName": "Desktop control",
+			"desktopDescription": "Let Pizza read controls, click and type in apps on this device. Desktop control is built in.",
 			"comingSoon": "Extensions coming soon",
 			"description": "Extensions register custom tools, commands, and UI for a session — load them per project or globally.",
 			"comingSoonHint": "Extension management will be available here.",
@@ -1433,20 +1435,22 @@
 			"actions": "Actions",
 			"permissions": {
 				"checking": "Checking desktop automation permissions",
-				"checkSlow": "Permission detection is taking longer than expected. This usually means macOS permissions are still off; open Settings, enable them, then recheck.",
-				"ready": "Desktop automation permissions are ready",
-				"needsSetup": "macOS permissions still need setup",
+				"checkSlow": "This check is taking longer than usual. Try again shortly.",
+				"ready": "Desktop control is ready",
+				"needsSetup": "Accessibility is required",
 				"accessibility": "Accessibility",
 				"accessibilityHint": "Lets Pizza read controls and perform clicks, typing, and key presses.",
 				"screenRecording": "Screen Recording",
-				"screenRecordingHint": "Lets Pizza read screenshots of approved windows so the model can see them.",
-				"detecting": "Checking",
+				"screenRecordingHint": "Only needed for screenshots. Reading controls, clicking and typing work without it.",
 				"granted": "On",
 				"missing": "Off",
 				"openSettings": "Open Settings",
+				"openFailed": "Open System Settings → Privacy & Security to change permissions manually.",
 				"recheck": "Recheck",
-				"afterOpen": "After Settings opens, enable agent-desktop or Pizza, then return here and recheck.",
-				"stillMissing": "Some permissions are still off. Enable the missing toggles, then recheck."
+				"afterOpen": "Allow Pizza in System Settings, then return and recheck. Quit and reopen Pizza if macOS asks you to.",
+				"optional": "Optional",
+				"unknown": "Could not verify permissions",
+				"missingRuntime": "The desktop component is missing. Reinstall Pizza."
 			}
 		},
 		"mcp": {
@@ -1921,7 +1925,7 @@
 				"workspace-debris": "Workspace debris",
 				"test-pollution": "Test pollution",
 				"event-store": "Large event stores",
-				"computer-use-pkg": "Computer-use runtime"
+				"computer-use-pkg": "Legacy desktop control dependencies"
 			}
 		}
 	},

@@ -549,8 +549,12 @@ export async function main(args: string[], options?: MainOptions) {
 	// Spawned on demand by runDesktopViaWorker(); isolates vendor native code
 	// from the agent process.
 	if (appMode === "desktop-worker") {
-		const { runDesktopWorkerMode } = await import("./modes/desktop-worker-mode.js");
-		await runDesktopWorkerMode(getAgentDir());
+		const { runDesktopWorkerMode, stopDesktopWorker, desktopWorkerSocketPath } = await import("./modes/desktop-worker-mode.js");
+		if (parsed.messages[0] === "stop") {
+			await stopDesktopWorker(desktopWorkerSocketPath(getAgentDir()));
+		} else {
+			await runDesktopWorkerMode(getAgentDir());
+		}
 		return;
 	}
 

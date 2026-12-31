@@ -1383,6 +1383,8 @@
 			}
 		},
 		"extensions": {
+			"desktopName": "桌面控制",
+			"desktopDescription": "通过 Pizza 操作本机应用，读取窗口、点击和输入。随应用内置，无需额外安装。",
 			"comingSoon": "扩展即将推出",
 			"description": "扩展为会话注册自定义工具、命令与界面，可随项目或全局加载。",
 			"comingSoonHint": "扩展管理功能将在这里提供。",
@@ -1429,21 +1431,23 @@
 			},
 			"actions": "操作",
 			"permissions": {
-				"checking": "正在检测电脑自动化权限",
-				"checkSlow": "检测耗时较久。通常是 macOS 权限还没开启,可以先打开系统设置开启权限,再回来重新检测。",
-				"ready": "电脑自动化权限已就绪",
-				"needsSetup": "还需要开启 macOS 权限",
+				"checking": "正在检测桌面控制权限",
+				"checkSlow": "检测时间较长，请稍后重新检测。",
+				"ready": "桌面控制已就绪",
+				"needsSetup": "需要开启辅助功能",
 				"accessibility": "辅助功能",
-				"accessibilityHint": "用于读取按钮、输入框等控件,并执行点击、输入和按键。",
+				"accessibilityHint": "用于读取按钮、输入框等控件，并执行点击、输入和按键。",
 				"screenRecording": "屏幕录制",
-				"screenRecordingHint": "用于读取已授权窗口的截图,让模型能看见窗口内容。",
-				"detecting": "检测中",
+				"screenRecordingHint": "仅截图时需要。读取控件、点击和输入无需开启。",
 				"granted": "已开启",
 				"missing": "未开启",
 				"openSettings": "打开系统设置",
+				"openFailed": "请手动打开「系统设置 → 隐私与安全性」调整权限。",
 				"recheck": "重新检测",
-				"afterOpen": "打开设置后,请把 agent-desktop 或 Pizza 的开关打开,再回到这里重新检测。",
-				"stillMissing": "还有权限未开启。请打开对应开关后重新检测。"
+				"afterOpen": "在系统设置中允许 Pizza 访问，返回后重新检测。若系统提示重启，请完全退出并重新打开 Pizza。",
+				"optional": "可选",
+				"unknown": "无法确认权限状态",
+				"missingRuntime": "未找到内置桌面组件，请重新安装 Pizza。"
 			}
 		},
 		"mcp": {
@@ -1918,7 +1922,7 @@
 				"workspace-debris": "工作区碎屑",
 				"test-pollution": "测试污染",
 				"event-store": "大型事件库",
-				"computer-use-pkg": "Computer-use 运行时"
+				"computer-use-pkg": "旧版桌面控制依赖"
 			}
 		}
 	},

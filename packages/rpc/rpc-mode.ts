@@ -325,6 +325,8 @@ async function buildExtensionInfos(facade: SessionFacade): Promise<RpcExtensionI
 
 	const installableFor = (id: string): boolean => Boolean(getBuiltinExtensionLifecycle(id)?.installable);
 
+	// A disabled extension may still be loaded until the session reloads.
+	const disabledBuiltins = facade.settingsManager.getDisabledBuiltinExtensions();
 	for (const ext of loaded) {
 		const id = extensionIdFromPath(ext.path);
 		loadedIds.add(id);
@@ -338,7 +340,7 @@ async function buildExtensionInfos(facade: SessionFacade): Promise<RpcExtensionI
 			name: builtin?.name ?? id,
 			description: builtin?.description,
 			kind,
-			enabled: true,
+			enabled: kind !== "builtin" || !disabledBuiltins.has(id),
 			canToggle: Boolean(builtin) || packageSource !== undefined,
 			packageSource,
 			installable,
@@ -355,7 +357,6 @@ async function buildExtensionInfos(facade: SessionFacade): Promise<RpcExtensionI
 	// when the user has explicitly disabled it (extensions.json);
 	// otherwise it is considered enabled even if this facade has no resource loader
 	// (e.g. minimal/embedded sessions).
-	const disabledBuiltins = facade.settingsManager.getDisabledBuiltinExtensions();
 	for (const info of getBuiltinExtensionInfos()) {
 		if (loadedIds.has(info.id)) continue;
 		const installable = installableFor(info.id);

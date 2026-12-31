@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -23,6 +23,7 @@ import { resolveAgentDesktop } from "../builtin-extensions/agent-desktop/resolve
 import { isPipePath, workerSocketPath, workerTokenPath } from "../builtin-extensions/agent-desktop/worker-paths.js";
 
 interface WorkerRequest {
+	control?: "stop";
 	id: number;
 	args: string[];
 	stdin?: string;
@@ -55,12 +56,48 @@ export interface DesktopWorkerHandle {
 	close(): Promise<void>;
 }
 
+/** Internal updater command. Never launch a worker just to stop one. */
+export async function stopDesktopWorker(path: string): Promise<void> {
+	await new Promise<void>((resolve, reject) => {
+		const socket = connect(path);
+		let response = "";
+		let connected = false;
+		const fail = (message: string) => {
+			socket.destroy();
+			reject(new Error(message));
+		};
+		socket.setTimeout(5000, () => fail("Desktop worker did not respond"));
+		socket.once("error", (error: NodeJS.ErrnoException) => {
+			if (!connected && (error.code === "ENOENT" || error.code === "ECONNREFUSED")) resolve();
+			else reject(error);
+		});
+		socket.once("connect", () => {
+			connected = true;
+			try {
+				const token = readFileSync(workerTokenPath(path), "utf8").trim();
+				socket.write(JSON.stringify({ id: 0, control: "stop", token }) + "\n");
+			} catch {
+				fail("Cannot authenticate to the desktop worker");
+			}
+		});
+		socket.setEncoding("utf8");
+		socket.on("data", (chunk) => {
+			response += chunk;
+			if (response.length > 1024) fail("Invalid desktop worker response");
+		});
+		socket.once("close", () => {
+			if (response.trim() === "stopped") resolve();
+			else reject(new Error("Desktop worker is busy or could not be stopped"));
+		});
+	});
+}
+
 /**
  * Start the worker server on a socket path. Returns null when a live worker
  * already owns the path. Exported separately from the --mode entry so tests
  * can run the server in-process.
  */
-export async function startDesktopWorker(socketPath: string): Promise<DesktopWorkerHandle | null> {
+export async function startDesktopWorker(socketPath: string, idleMs = 15 * 60_000): Promise<DesktopWorkerHandle | null> {
 	const workerToken = randomUUID();
 	// The macOS clipboard/keyboard helper path travels in the resolved spawn
 	// env for CLI calls; FFI needs it in this process's environment instead.
@@ -104,9 +141,6 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 
 	async function handle(request: WorkerRequest): Promise<WorkerResponse> {
 		const { id, args } = request;
-		if (request.token !== workerToken) {
-			return { id, code: 1, stdout: "", stderr: "desktop-worker: unauthorized" };
-		}
 		if (args[0] === "invalidate") {
 			if (args[1] !== "--session" || !args[2]) return { id, code: 1, stdout: "", stderr: "Missing session" };
 			observationCache?.invalidate(args[2]);
@@ -129,6 +163,52 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 		return { id, ...result };
 	}
 
+	let active = 0;
+	let closing: Promise<void> | undefined;
+	let idle: ReturnType<typeof setTimeout>;
+	function resetIdle() {
+		clearTimeout(idle);
+		if (!closing && !active) idle = setTimeout(() => void close(), idleMs).unref();
+	}
+
+	async function dispatch(socket: Socket, line: string) {
+		if (closing) return;
+		let response: WorkerResponse;
+		try {
+			const request = JSON.parse(line) as WorkerRequest;
+			if (request.control === "stop") {
+				if (request.token !== workerToken || active) {
+					socket.end("refused\n");
+					return;
+				}
+				// This is a private control message, never an agent-desktop action.
+				void close(socket);
+				socket.end("stopped\n");
+				return;
+			}
+			if (request.token !== workerToken) {
+				response = { id: request.id, code: 1, stdout: "", stderr: "desktop-worker: unauthorized" };
+			} else {
+				active++;
+				clearTimeout(idle);
+				try {
+					response = await handle(request);
+				} finally {
+					active--;
+					resetIdle();
+				}
+			}
+		} catch (error) {
+			response = {
+				id: -1,
+				code: 1,
+				stdout: "",
+				stderr: `desktop-worker: bad request: ${error instanceof Error ? error.message : String(error)}`,
+			};
+		}
+		socket.write(`${JSON.stringify(response)}\n`);
+	}
+
 	const pending = new Map<Socket, Buffer>();
 	const server: Server = createServer((socket) => {
 		pending.set(socket, Buffer.alloc(0));
@@ -141,21 +221,7 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 				const line = buffer.subarray(offset, newline).toString("utf8").trim();
 				offset = newline + 1;
 				if (!line) continue;
-				void (async () => {
-					let response: WorkerResponse;
-					try {
-						const request = JSON.parse(line) as WorkerRequest;
-						response = await handle(request);
-					} catch (error) {
-						response = {
-							id: -1,
-							code: 1,
-							stdout: "",
-							stderr: `desktop-worker: bad request: ${error instanceof Error ? error.message : String(error)}`,
-						};
-					}
-					socket.write(`${JSON.stringify(response)}\n`);
-				})();
+				void dispatch(socket, line);
 			}
 			pending.set(socket, buffer.subarray(offset));
 		});
@@ -177,13 +243,18 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 	if (alive) {
 		return null;
 	}
-	if (!isPipePath(socketPath) && existsSync(socketPath)) {
-		unlinkSync(socketPath);
+	if (!isPipePath(socketPath)) {
+		mkdirSync(dirname(socketPath), { recursive: true });
+		if (existsSync(socketPath)) {
+			if (!lstatSync(socketPath).isSocket()) throw new Error("Desktop worker path is not a socket");
+			unlinkSync(socketPath);
+		}
 	}
 	await new Promise<void>((resolvePromise, rejectPromise) => {
 		server.once("error", rejectPromise);
 		server.listen(socketPath, () => resolvePromise());
 	});
+	const socketFile = isPipePath(socketPath) ? undefined : lstatSync(socketPath);
 	// Lock the socket down: it is a capability for driving the desktop through
 	// this machine's accessibility grant. 0600 keeps other local users out;
 	// the token file (also 0600) makes connecting alone insufficient.
@@ -200,25 +271,38 @@ export async function startDesktopWorker(socketPath: string): Promise<DesktopWor
 	mkdirSync(dirname(tokenPath), { recursive: true });
 	writeFileSync(tokenPath, `${workerToken}\n`, { mode: 0o600 });
 
-	return {
-		socketPath,
-		token: workerToken,
-		ffiLoaded: ffi !== undefined,
-		close: () =>
-			new Promise<void>((resolveClose) => {
-				observationCache?.dispose();
-				server.close(() => resolveClose());
-				(server as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
-				for (const path of [socketPath, workerTokenPath(socketPath)]) {
-					if (isPipePath(path)) continue;
-					try {
-						unlinkSync(path);
-					} catch {
-						// already gone
+	function close(reply?: Socket): Promise<void> {
+		if (closing) return closing;
+		clearTimeout(idle);
+		observationCache?.dispose();
+		closing = new Promise<void>((resolveClose) => {
+			server.close(() => resolveClose());
+			for (const socket of pending.keys()) {
+				if (socket !== reply) socket.destroy();
+			}
+			// Bun can leave a socket on disk after close. Only remove our own
+			// inode, even if another worker has already bound the same path.
+			if (socketFile) {
+				try {
+					const current = lstatSync(socketPath);
+					if (current.isSocket() && current.ino === socketFile.ino && current.dev === socketFile.dev) {
+						unlinkSync(socketPath);
 					}
+				} catch {
+					// Node normally removes it during server.close().
 				}
-			}),
-	};
+			}
+			try {
+				if (readFileSync(tokenPath, "utf8").trim() === workerToken) unlinkSync(tokenPath);
+			} catch {
+				// Already gone.
+			}
+		});
+		return closing;
+	}
+
+	resetIdle();
+	return { socketPath, token: workerToken, ffiLoaded: ffi !== undefined, close: () => close() };
 }
 
 export async function runDesktopWorkerMode(agentDir: string): Promise<void> {
