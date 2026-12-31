@@ -29,6 +29,7 @@ export {
 } from "../protocol/index.js";
 
 import type {
+	AccountSnapshot,
 	InteractionRecord,
 	MainAgentProfile, MainDreamState, MainAgentDocument, MainGreetResult, MainJournalPage, RpcPetCatalog,
 	RpcSessionState as ProtocolSessionState,
@@ -69,6 +70,7 @@ export interface RpcSlashCommand {
 }
 
 export type RpcResponse =
+	| { id?: string; type: "response"; command: "account"; success: true; data: AccountSnapshot }
 	| { id?: string; type: "response"; command: "mcp_command"; success: true; data: { text: string } }
 	// Prompting (async - events follow)
 	| { id?: string; type: "response"; command: "delegation_reply"; success: true }

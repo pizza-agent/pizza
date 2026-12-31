@@ -29,7 +29,7 @@ export interface OAuthCallbackServerOptions {
 	extraPaths?: string[];
 	timeoutMs?: number;
 	/** Render the browser page as HTML. Default: a plain-text message. */
-	renderPage?: (page: OAuthCallbackPage) => string;
+	renderPage?: (page: OAuthCallbackPage, acceptLanguage?: string) => string;
 	/** Hold the successful callback response until the client exchanges and saves tokens. */
 	deferSuccess?: boolean;
 }
@@ -44,9 +44,10 @@ export class OAuthCallbackServer {
 	private server: Server;
 	private paths: string[];
 	private timeoutMs: number;
-	private renderPage: ((page: OAuthCallbackPage) => string) | undefined;
+	private renderPage: OAuthCallbackServerOptions["renderPage"];
 	private deferSuccess = false;
 	private responses = new Set<ServerResponse>();
+	private deferredUrls = new Set<string>();
 	private pending = new Map<
 		string,
 		{
@@ -63,7 +64,7 @@ export class OAuthCallbackServer {
 		redirectUrl: string,
 		paths: string[],
 		timeoutMs: number,
-		renderPage: ((page: OAuthCallbackPage) => string) | undefined,
+		renderPage: OAuthCallbackServerOptions["renderPage"],
 	) {
 		this.server = server;
 		this.redirectUrl = redirectUrl;
@@ -110,6 +111,7 @@ export class OAuthCallbackServer {
 	}
 
 	complete(page: OAuthCallbackPage): void {
+		this.deferredUrls.clear();
 		for (const response of this.responses) this.reply(response, page.ok ? 200 : 400, page);
 		this.responses.clear();
 	}
@@ -129,13 +131,24 @@ export class OAuthCallbackServer {
 	private reply(response: ServerResponse, status: number, page: OAuthCallbackPage): void {
 		if (this.renderPage) {
 			response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-			response.end(this.renderPage(page));
+			response.end(this.renderPage(page, response.req.headers["accept-language"]));
 		} else {
 			response.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(plainText(page));
 		}
 	}
 
+	private defer(response: ServerResponse): void {
+		this.responses.add(response);
+		response.once("close", () => this.responses.delete(response));
+	}
+
 	private handle(rawUrl: string, response: ServerResponse): void {
+		// A browser can retry the redirect while the code exchange is in flight.
+		// Share only the final page for an identical, already validated URL.
+		if (this.deferredUrls.has(rawUrl)) {
+			this.defer(response);
+			return;
+		}
 		const url = new URL(rawUrl, this.redirectUrl);
 		if (!this.paths.includes(url.pathname)) {
 			this.reply(response, 404, { ok: false, message: "Not found" });
@@ -180,8 +193,8 @@ export class OAuthCallbackServer {
 			return;
 		}
 		if (this.deferSuccess) {
-			this.responses.add(response);
-			response.once("close", () => this.responses.delete(response));
+			this.deferredUrls.add(rawUrl);
+			this.defer(response);
 		}
 		pending.resolve({ code, state, ...(iss ? { iss } : {}) });
 		if (!this.deferSuccess) this.reply(response, 200, { ok: true });

@@ -9,25 +9,29 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getPackageDir, VERSION } from "../../config.js";
 
 export function isPipePath(path: string): boolean {
 	return path.startsWith("\\\\.\\pipe\\");
 }
 
-function userKey(): string {
-	return createHash("sha256").update(homedir()).digest("hex").slice(0, 8);
+function key(value: string): string {
+	return createHash("sha256").update(value).digest("hex").slice(0, 12);
 }
 
-export function workerSocketPath(agentDir?: string): string {
+// Separate releases, development checkouts and independently installed CLIs.
+// A new app must never reuse a pre-upgrade worker or its cached native library.
+export function workerSocketPath(agentDir = join(homedir(), ".pizza"), version = VERSION, root = getPackageDir()): string {
 	if (process.env.PIZZA_DESKTOP_WORKER_SOCKET) return process.env.PIZZA_DESKTOP_WORKER_SOCKET;
+	const scope = key(JSON.stringify([agentDir, root, version]));
 	if (process.platform === "win32") {
-		return `\\\\.\\pipe\\pizza-desktop-worker-${userKey()}`;
+		return `\\\\.\\pipe\\pizza-desktop-worker-${scope}`;
 	}
-	return join(agentDir ?? join(homedir(), ".pizza"), "desktop-worker.sock");
+	return join(agentDir, `desktop-${scope}.sock`);
 }
 
 export function workerTokenPath(socketPath: string): string {
 	if (process.env.PIZZA_DESKTOP_WORKER_TOKEN) return process.env.PIZZA_DESKTOP_WORKER_TOKEN;
-	if (isPipePath(socketPath)) return join(homedir(), ".pizza", "desktop-worker.token");
+	if (isPipePath(socketPath)) return join(homedir(), ".pizza", `desktop-${key(socketPath)}.token`);
 	return `${socketPath}.token`;
 }

@@ -549,8 +549,12 @@ export async function main(args: string[], options?: MainOptions) {
 	// Spawned on demand by runDesktopViaWorker(); isolates vendor native code
 	// from the agent process.
 	if (appMode === "desktop-worker") {
-		const { runDesktopWorkerMode } = await import("./modes/desktop-worker-mode.js");
-		await runDesktopWorkerMode(getAgentDir());
+		const { runDesktopWorkerMode, stopDesktopWorker, desktopWorkerSocketPath } = await import("./modes/desktop-worker-mode.js");
+		if (parsed.messages[0] === "stop") {
+			await stopDesktopWorker(desktopWorkerSocketPath(getAgentDir()));
+		} else {
+			await runDesktopWorkerMode(getAgentDir());
+		}
 		return;
 	}
 
@@ -800,6 +804,7 @@ export async function main(args: string[], options?: MainOptions) {
 	const buildFacadeOptions = (extras?: { safeModeDefault?: boolean | "auto"; approvalUi?: boolean }) => ({
 		cwd: target.cwd,
 		agentDir: sessionStorageAgentDir,
+		accountDir: parsed.noSession ? undefined : agentDir,
 		authStorage,
 		settingsManager,
 		modelRegistry,
@@ -865,7 +870,10 @@ export async function main(args: string[], options?: MainOptions) {
 
 		printTimings();
 		const { runRpcModeWithFacade } = await loadRpcMode();
-		await runRpcModeWithFacade(created.facade, { processes: created.processes, setRadarEngine: created.setRadarEngine, setSchedulerEngine: created.setSchedulerEngine, setLlmClient: created.setLlmClient });
+		await runRpcModeWithFacade(created.facade, {
+			processes: created.processes, sessionStorageAgentDir,
+			setRadarEngine: created.setRadarEngine, setSchedulerEngine: created.setSchedulerEngine, setLlmClient: created.setLlmClient,
+		});
 		return;
 	}
 

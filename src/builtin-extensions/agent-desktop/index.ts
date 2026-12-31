@@ -11,6 +11,8 @@
  * Requires OS accessibility permission. Prefer `_browser` for web pages.
  */
 
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { getAgentDir } from "../../config.js";
 import { SettingsManager } from "../../core/config/settings-manager.js";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionFactory } from "../../core/extensions/types.js";
@@ -19,6 +21,7 @@ import {
 	AGENT_DESKTOP_EXTENSION_ID,
 	desktopBuiltinCommand,
 	isAgentDesktopEnabled,
+	resetDesktopPermissionCache,
 	setActiveDesktopCwd,
 } from "./cli-command.js";
 import { platformCaveat, redactDesktopCommandLine } from "./policy.js";
@@ -41,32 +44,8 @@ export async function checkAgentDesktopInstalled(_cwd: string): Promise<DesktopA
 	return { installed: true, version: resolved.version, source: resolved.source };
 }
 
-async function recordInstallState(cwd: string, state: DesktopAvailability): Promise<void> {
-	const { recordBuiltinInstallState } = await import("../index.js");
-	const registry = SettingsManager.create(cwd, getAgentDir()).extensions;
-	recordBuiltinInstallState(registry, AGENT_DESKTOP_EXTENSION_ID, state);
-}
-
 const BUNDLED_MISSING =
 	"This Pizza install does not include its agent-desktop binary. Reinstall Pizza. A separate global install is not required.";
-
-export async function runAgentDesktopInstall(cwd: string): Promise<{ ok: boolean; message: string }> {
-	const available = await checkAgentDesktopInstalled(cwd);
-	if (!available.installed) return { ok: false, message: BUNDLED_MISSING };
-	await recordInstallState(cwd, available);
-	const where = available.source === "path" ? "on PATH" : "with Pizza";
-	return {
-		ok: true,
-		message: `agent-desktop ${available.version ?? ""} is already ${where}. Enable it with \`pizza builtin enable agent-desktop\`, then grant Accessibility (\`/desktop permissions\`) before use.`.replace("  ", " "),
-	};
-}
-
-export async function runAgentDesktopUninstall(_cwd: string): Promise<{ ok: boolean; message: string }> {
-	return {
-		ok: false,
-		message: "agent-desktop ships with Pizza and is not removed separately. Turn the feature off with /desktop disable or `pizza builtin disable agent-desktop`.",
-	};
-}
 
 function permissionRows(accessibility: boolean, screen: boolean) {
 	return [
@@ -95,7 +74,7 @@ async function permissionState(cwd: string, installed: boolean) {
 			installed: false,
 			ready: false,
 			message: `${BUNDLED_MISSING}${caveat ? ` ${caveat}` : ""}`,
-			permissions: permissionRows(false, false),
+			permissions: [],
 		};
 	}
 	const run = await runAgentDesktop(["permissions"], { cwd, timeout: 20_000 });
@@ -106,7 +85,17 @@ async function permissionState(cwd: string, installed: boolean) {
 				screen_recording?: { state?: string };
 		  }
 		| undefined;
-	const accessibility = data?.accessibility?.state === "granted";
+	const accessibilityState = data?.accessibility?.state;
+	if (run.code !== 0 || envelope?.ok === false || !accessibilityState || accessibilityState === "unknown") {
+		return {
+			supported: true,
+			installed: true,
+			ready: false,
+			message: "Could not verify permissions. Run /desktop status to check again.",
+			permissions: [],
+		};
+	}
+	const accessibility = accessibilityState === "granted";
 	const screenState = data?.screen_recording?.state;
 	const screen = screenState === "granted" || screenState === "not_required";
 	const ready = accessibility;
@@ -130,10 +119,11 @@ export async function getAgentDesktopPermissionStatus(cwd: string) {
 }
 
 export async function recheckAgentDesktopPermissionStatus(cwd: string) {
+	resetDesktopPermissionCache();
 	return getAgentDesktopPermissionStatus(cwd);
 }
 
-export async function openAgentDesktopPermissionSettings(cwd: string, _kind: "accessibility" | "screenRecording") {
+export async function openAgentDesktopPermissionSettings(cwd: string, kind: "accessibility" | "screenRecording") {
 	if (!(await checkAgentDesktopInstalled(cwd)).installed) {
 		return { ok: false, message: BUNDLED_MISSING };
 	}
@@ -143,18 +133,15 @@ export async function openAgentDesktopPermissionSettings(cwd: string, _kind: "ac
 			message: platformCaveat() ?? "Permission settings are only opened automatically on macOS.",
 		};
 	}
-	const run = await runAgentDesktop(["permissions", "--guide"], { cwd, timeout: 20_000 });
-	const envelope = parseEnvelope(run.stdout);
-	if (run.code !== 0 && envelope?.ok !== true) {
-		return {
-			ok: false,
-			message: envelope?.error?.message || run.stderr.trim() || "agent-desktop permissions --guide failed. Open System Settings → Privacy & Security → Accessibility manually.",
-		};
+	// The bundled guide always chooses the first missing permission. A user
+	// selecting Screen Recording must land on that pane even when AX is off.
+	const pane = kind === "screenRecording" ? "Privacy_ScreenCapture" : "Privacy_Accessibility";
+	try {
+		await promisify(execFile)("/usr/bin/open", [`x-apple.systempreferences:com.apple.preference.security?${pane}`], { timeout: 5000 });
+		return { ok: true, message: "Opened Privacy & Security. Enable the permission for Pizza and recheck." };
+	} catch {
+		return { ok: false, message: "Open System Settings → Privacy & Security manually." };
 	}
-	return {
-		ok: true,
-		message: "Opened the macOS privacy pane. Enable Accessibility (and Screen Recording if you need screenshots) for the app that launches Pizza, then recheck.",
-	};
 }
 
 function persistDisabled(cwd: string, disabled: boolean): void {
@@ -168,7 +155,7 @@ function notify(ctx: ExtensionCommandContext, message: string, type?: "info" | "
 
 const USAGE = `Usage:
   /desktop status       Permission and enablement status (the CLI ships with Pizza)
-  /desktop permissions  Open the macOS Accessibility guide (other platforms: print the requirement)
+  /desktop permissions  Open macOS Accessibility settings (add screen for Screen Recording)
   /desktop enable       Enable this built-in (also: pizza builtin enable agent-desktop)
   /desktop disable      Disable this built-in
   /desktop help         Show this help`;
@@ -188,12 +175,6 @@ export const createAgentDesktopExtension: ExtensionFactory = (pizza: ExtensionAP
 			const subcommand = (args.trim().split(/\s+/)[0] || "help").toLowerCase();
 			const cwd = ctx.cwd;
 			switch (subcommand) {
-				case "install":
-				case "uninstall": {
-					const result = subcommand === "install" ? await runAgentDesktopInstall(cwd) : await runAgentDesktopUninstall(cwd);
-					notify(ctx, result.message, result.ok ? "info" : "warning");
-					return;
-				}
 				case "status": {
 					const available = await checkAgentDesktopInstalled(cwd);
 					const permissions = await permissionState(cwd, available.installed);
@@ -208,7 +189,7 @@ export const createAgentDesktopExtension: ExtensionFactory = (pizza: ExtensionAP
 						[
 							`agent-desktop: ${enabled ? "enabled" : "disabled (pizza builtin enable agent-desktop)"}`,
 							`CLI: ${cli}`,
-							`Accessibility: ${permissions.permissions[0]?.granted ? "granted" : "missing"}`,
+							permissions.permissions.length ? `Accessibility: ${permissions.ready ? "granted" : "missing"}` : "",
 							permissions.message ?? "",
 						]
 							.filter(Boolean)
@@ -218,7 +199,8 @@ export const createAgentDesktopExtension: ExtensionFactory = (pizza: ExtensionAP
 					return;
 				}
 				case "permissions": {
-					const result = await openAgentDesktopPermissionSettings(cwd, "accessibility");
+					const kind = args.trim().split(/\s+/)[1] === "screen" ? "screenRecording" : "accessibility";
+					const result = await openAgentDesktopPermissionSettings(cwd, kind);
 					notify(ctx, result.message, result.ok ? "info" : "warning");
 					return;
 				}

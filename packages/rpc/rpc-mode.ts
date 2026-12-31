@@ -74,6 +74,7 @@ import type {
 	RpcSkillInfo,
 	RpcThemeInfo,
 } from "./rpc-types.js";
+import { AccountError, CloudAccount } from "../../src/core/account/cloud-account.js";
 import { APP_NAME, getAgentDir, getThemesDir } from "../../src/config.js";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
 
@@ -324,6 +325,8 @@ async function buildExtensionInfos(facade: SessionFacade): Promise<RpcExtensionI
 
 	const installableFor = (id: string): boolean => Boolean(getBuiltinExtensionLifecycle(id)?.installable);
 
+	// A disabled extension may still be loaded until the session reloads.
+	const disabledBuiltins = facade.settingsManager.getDisabledBuiltinExtensions();
 	for (const ext of loaded) {
 		const id = extensionIdFromPath(ext.path);
 		loadedIds.add(id);
@@ -337,7 +340,7 @@ async function buildExtensionInfos(facade: SessionFacade): Promise<RpcExtensionI
 			name: builtin?.name ?? id,
 			description: builtin?.description,
 			kind,
-			enabled: true,
+			enabled: kind !== "builtin" || !disabledBuiltins.has(id),
 			canToggle: Boolean(builtin) || packageSource !== undefined,
 			packageSource,
 			installable,
@@ -354,7 +357,6 @@ async function buildExtensionInfos(facade: SessionFacade): Promise<RpcExtensionI
 	// when the user has explicitly disabled it (extensions.json);
 	// otherwise it is considered enabled even if this facade has no resource loader
 	// (e.g. minimal/embedded sessions).
-	const disabledBuiltins = facade.settingsManager.getDisabledBuiltinExtensions();
 	for (const info of getBuiltinExtensionInfos()) {
 		if (loadedIds.has(info.id)) continue;
 		const installable = installableFor(info.id);
@@ -649,6 +651,8 @@ function getFacadeSessionState(facade: SessionFacade, projection: SessionProject
  */
 export interface RunRpcModeOptions {
 	processes?: import("../../src/core/processes/manager.js").ProcessManager;
+	/** May differ from the account directory when sessions are stored elsewhere. */
+	sessionStorageAgentDir?: string;
 	/**
 	 * Inject the SchedulerEngine into the facade's cli tool so the agent's
 	 * `_cron` built-in command can manage schedules. Created in this mode
@@ -1245,10 +1249,17 @@ export async function runRpcModeWithFacade(
 	let historyTreeCacheSeq = -1;
 	const historyTreeCache = new Map<string, ReturnType<typeof buildHistoryTreeNodes>>();
 
+	const account = new CloudAccount(getAgentDir(), options?.sessionStorageAgentDir);
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
 		const id = command.id;
 
 		switch (command.type) {
+			case "account":
+				try {
+					return success(id, "account", await account.request(command.request));
+				} catch (e) {
+					return error(id, "account", e instanceof AccountError ? e.message : "unavailable");
+				}
 			case "delegation_reply":
 				await enqueueSessionWork(() => deliverDelegationReply(facade, command.origin, command.message, command.inReplyTo));
 				return success(id, "delegation_reply");

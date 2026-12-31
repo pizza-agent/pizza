@@ -5,7 +5,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -81,7 +81,12 @@ function spawnWorker(path: string): { exited: () => boolean } | undefined {
 	const command = binary ? cliPath : isBun ? process.execPath : findBun() ?? "node";
 	const args = binary ? ["--mode", "desktop-worker"] : [cliPath, "--mode", "desktop-worker"];
 	let didExit = false;
-	const child = spawn(command, args, { detached: true, stdio, env });
+	let child;
+	try {
+		child = spawn(command, args, { detached: true, stdio, env });
+	} finally {
+		if (stdio !== "ignore") closeSync(stdio[1]);
+	}
 	// An unhandled 'error' event on a ChildProcess throws — a spawn failure
 	// (missing binary, EACCES) must never take down the agent.
 	child.on("error", () => {

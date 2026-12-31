@@ -559,7 +559,7 @@ export async function signInMcpServer(options: {
 		throw new Error(`Set up ${name} in Pizza with your own OAuth client ID, client secret, and registered callback URL before signing in. ${registeredConnector.docsUrl}`);
 	}
 	if (!googleBroker && serverUrl === "https://gmail.googleapis.com/gmail/v1/users/me" && (!settings.clientId || !settings.clientSecret)) {
-		throw new Error("This Pizza build is missing its Google Desktop OAuth registration. The publisher must build with PIZZA_GOOGLE_DESKTOP_CLIENT_FILE pointing to the Desktop client JSON.");
+		throw new Error("Reconnect Gmail using Pizza’s hosted Google sign-in or configure your own OAuth client ID and secret.");
 	}
 	if (new URL(serverUrl).origin === "https://api.x.com" && !settings.clientId) {
 		throw new Error("Set up your X app's OAuth 2.0 Client ID in Pizza before signing in. A Native app uses PKCE without a client secret; Web and Automated apps also require their client secret.");

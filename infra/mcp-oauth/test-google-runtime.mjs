@@ -1,3 +1,4 @@
+import { testAccounts, clerkBindings, mockClerk } from "./test-account-runtime.mjs";
 // Exercise the compiled Worker with actual workerd + SQLite Durable Objects. Google responses are local fixtures.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -20,12 +21,13 @@ try {
 	const target = "http://127.0.0.1:34567/callback";
 	const verifier = "v".repeat(43);
 	let upstream = 0, google;
-	runtime = new Miniflare(convertV4MiniflareOptions({ modules: true, script: await readFile(join(temp, "cloudflare.js"), "utf8"), compatibilityDate: "2026-11-14",
-		durableObjects: { GOOGLE_SESSIONS: { className: "GoogleOAuthSession", useSQLite: true } },
+	runtime = new Miniflare(convertV4MiniflareOptions({ modules: true, script: await readFile(join(temp, "cloudflare.js"), "utf8"), compatibilityDate: "2026-11-14", compatibilityFlags: ["nodejs_compat"],
+		durableObjects: { PIZZA_ACCOUNTS: { className: "PizzaAccount", useSQLite: true }, GOOGLE_SESSIONS: { className: "GoogleOAuthSession", useSQLite: true } },
 		r2Buckets: ["PUBLIC_MEDIA"],
-		ratelimits: { GOOGLE_RATE_LIMITER: { namespace_id: "497012345", simple: { limit: 60, period: 60 } } },
-		bindings: { GOOGLE_CLIENT_ID: "runtime-fixture.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "runtime-fixture-secret", GOOGLE_TOKEN_KEY: "ab".repeat(32) },
+		ratelimits: { ACCOUNT_RATE_LIMITER: { namespace_id: "497012346", simple: { limit: 60, period: 60 } }, GOOGLE_RATE_LIMITER: { namespace_id: "497012345", simple: { limit: 60, period: 60 } } },
+		bindings: { ...clerkBindings, GOOGLE_CLIENT_ID: "runtime-fixture.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "runtime-fixture-secret", GOOGLE_TOKEN_KEY: "ab".repeat(32) },
 		outboundService: async request => {
+			if (request.url.startsWith(clerkBindings.CLERK_FRONTEND_API_URL + "/") || request.url.startsWith("https://api.clerk.com/")) return mockClerk(request);
 			assert.equal(request.url, "https://oauth2.googleapis.com/token");
 			const p = new URLSearchParams(await request.text());
 			assert.equal(p.get("client_id"), "runtime-fixture.apps.googleusercontent.com");
@@ -39,6 +41,7 @@ try {
 			return Response.json({ access_token: `runtime-access-${upstream}`, refresh_token: "runtime-private-refresh", token_type: "Bearer", expires_in: 3600, scope });
 		},
 	}));
+	await testAccounts(runtime);
 	// Real R2 bindings exercise video playback and seeking, independently of website builds.
 	const media = await runtime.getR2Bucket("PUBLIC_MEDIA");
 	await media.put("demos/runtime-video.mp4", "0123456789");

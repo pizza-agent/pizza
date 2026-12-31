@@ -118,6 +118,6 @@ transport factories live in `connectors/registry.ts`; provider configuration UI
 uses `mcp-oauth-setup.ts`, and login state belongs to `useMcpAuthSession` rather
 than the marketplace view. Its subscription is bound to the initiating workspace.
 
-Publisher workflows read `PIZZA_GOOGLE_DESKTOP_CLIENT_JSON` from repository secrets
-and require the registration asset. Local builds may use
-`PIZZA_GOOGLE_DESKTOP_CLIENT_FILE`; ordinary development builds can omit it.
+Built-in Google connections use Pizza’s hosted OAuth broker. Release builds and
+remote packages omit Google client registrations. Custom OAuth clients use the
+credentials configured by the user.
