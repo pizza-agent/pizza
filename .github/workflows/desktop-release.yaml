@@ -25,6 +25,8 @@ jobs:
             label: linux-x64
           - os: windows-2022
             label: windows-x64
+          - os: windows-11-arm
+            label: windows-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5

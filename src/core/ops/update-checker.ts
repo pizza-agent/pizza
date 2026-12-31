@@ -218,9 +218,9 @@ export function pickDesktopAsset(
 	arch: NodeJS.Architecture = process.arch,
 ): string | undefined {
 	const os = platform === "darwin" ? "macos" : platform === "win32" ? "windows" : "linux";
-	// Requested arch first; fall back to the other one because the release
-	// workflow does not publish every platform/arch combination (windows and
-	// linux are x64-only today, so an arm64 host still gets a usable asset).
+	// Requested arch first; fall back to the other one because older releases
+	// may not contain every platform/arch combination (an arm64 host can still
+	// use an x64 asset on Windows/Linux when no native build exists).
 	const archs: NodeJS.Architecture[] = arch === "arm64" ? ["arm64", "x64"] : ["x64", "arm64"];
 	const suffixes =
 		platform === "darwin"

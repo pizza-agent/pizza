@@ -56,6 +56,8 @@ describe.skipIf(process.platform === "win32")("desktop release artifacts", () =>
 		["macos-arm64", "macos/Pizza.app.tar.gz", "macos/Pizza_1.2.3_macos_arm64.app.tar.gz"],
 		["windows-x64", "nsis/Pizza_1.2.3_x64-setup.exe", "nsis/Pizza_1.2.3_windows_x64-setup.exe"],
 		["windows-x64", "msi/Pizza_1.2.3_x64_en-US.msi", "msi/Pizza_1.2.3_windows_x64_en-US.msi"],
+		["windows-arm64", "nsis/Pizza_1.2.3_arm64-setup.exe", "nsis/Pizza_1.2.3_windows_arm64-setup.exe"],
+		["windows-arm64", "msi/Pizza_1.2.3_arm64_en-US.msi", "msi/Pizza_1.2.3_windows_arm64_en-US.msi"],
 	])("keeps the %s bundle %s", (label, source, target) => {
 		const suffixes = source.endsWith(".dmg") ? [""] : ["", ".sig"];
 		const { result, uploads } = stage(suffixes.map(suffix => source + suffix), label);

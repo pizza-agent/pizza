@@ -30,6 +30,8 @@ const RULES = [
 	[/_macos_x64\.app\.tar\.gz$/, ["darwin-x86_64-app", "darwin-x86_64"]],
 	[/_windows_x64-setup\.exe$/, ["windows-x86_64-nsis", "windows-x86_64"]],
 	[/_windows_x64(_[^.]+)?\.msi$/, ["windows-x86_64-msi"]],
+	[/_windows_arm64-setup\.exe$/, ["windows-aarch64-nsis", "windows-aarch64"]],
+	[/_windows_arm64(_[^.]+)?\.msi$/, ["windows-aarch64-msi"]],
 	[/_linux_x64\.AppImage$/, ["linux-x86_64-appimage", "linux-x86_64"]],
 	[/_linux_x64\.deb$/, ["linux-x86_64-deb"]],
 	[/_linux_x64\.rpm$/, ["linux-x86_64-rpm"]],
