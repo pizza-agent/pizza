@@ -95,7 +95,7 @@ export function tryWindowsCaseInsensitivePath(
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
 	const expanded = expandPath(filePath);
-	const windowsPath = isWindowsPath(expanded) || isWindowsPath(cwd);
+	const windowsPath = isWindowsPath(expanded) || isWindowsPath(cwd) || process.platform === "win32";
 	const pathApi = windowsPath ? path.win32 : path.posix;
 	if (pathApi.isAbsolute(expanded)) {
 		return expanded;
