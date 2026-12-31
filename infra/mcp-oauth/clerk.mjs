@@ -1,6 +1,7 @@
 // This instance is dedicated to Pizza accounts. It is unrelated to the
 // Workspace connector and never requests its permissions or refresh tokens.
 export const iosRedirect = "https://pizza.hertzbeat.com/api/account/ios/callback";
+export const iosHandoffState = /^i1-[\w-]{43}$/;
 
 export function clerkConfig(env, ios = false) {
 	const issuer = env?.CLERK_FRONTEND_API_URL;
@@ -18,12 +19,13 @@ export function iosCallback(url, issuer) {
 	const state = params.get("state");
 	const code = params.get("code");
 	const error = params.get("error");
-	if (!state || !/^[\w-]{43}$/.test(state)
+	if (!state || !(iosHandoffState.test(state) || /^[\w-]{43}$/.test(state))
 		|| ["state", "iss", "code", "error"].some(name => params.getAll(name).length > 1)
 		|| (params.has("iss") && params.get("iss") !== issuer)
 		|| params.has("code") === params.has("error")
 		|| (params.has("code") ? !code || code.length > 4096 : !error)) {
-		return new Response(null, { status: 400, headers });
+		return new Response("This sign-in link is invalid. Close this window and sign in again in Pizza.\n登录链接无效，请关闭窗口后在 Pizza 重新登录。",
+			{ status: 400, headers });
 	}
 	const target = new URL("ai.pizza.ios://oauth/callback");
 	target.searchParams.set("state", state);

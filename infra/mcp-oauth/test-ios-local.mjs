@@ -22,6 +22,7 @@ try {
 }
 const grants = new Map();
 const subject = process.env.PIZZA_TEST_APPLE === "1" ? "apple" : "github";
+const consent = process.env.PIZZA_TEST_CONSENT;
 const runtime = new Miniflare(convertV4MiniflareOptions({
 	host: "127.0.0.1", port: 18764,
 	modules: [
@@ -33,6 +34,7 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
 				if (url.pathname === "/oauth/authorize") {
 					return fetch("https://pizza.clerk.accounts.dev/oauth/authorize" + url.search, { redirect: "manual" });
 				}
+				${consent === "manual" ? 'if (url.pathname === "/api/account/ios/result") return new Response(null, { status: 503 });' : ''}
 				return worker.fetch(request, env);
 			} };
 		` },
@@ -51,10 +53,18 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
 			const redirect = p.get("redirect_uri");
 			assert.equal(redirect, "https://pizza.hertzbeat.com/api/account/ios/callback");
 			const code = subject + "-" + randomUUID();
+			assert.match(p.get("state"), /^i1-[\w-]{43}$/);
 			grants.set(code, { redirect, challenge: p.get("code_challenge") });
 			// Keep Safari on the simulator fixture while exercising the real Worker handoff.
 			const callback = new URL(new URL(redirect).pathname, origin);
 			callback.search = new URLSearchParams({ code, state: p.get("state"), iss: clerkBindings.CLERK_FRONTEND_API_URL });
+			if (consent) {
+				return new Response(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+					<h1>Pizza simulator consent</h1><form method="get" action="${callback.pathname}">
+					<input type="hidden" name="code" value="${code}"><input type="hidden" name="state" value="${p.get("state")}">
+					<input type="hidden" name="iss" value="${clerkBindings.CLERK_FRONTEND_API_URL}"><button>Allow</button></form>`,
+				{ headers: { "Content-Type": "text/html", "Content-Security-Policy": "form-action 'self'" } });
+			}
 			return Response.redirect(callback);
 		}
 		if (url.pathname === "/oauth/token") {

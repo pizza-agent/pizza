@@ -16,7 +16,7 @@ struct PizzaSession: Codable {
 }
 
 enum LoginError: LocalizedError {
-	case cancelled, invalid, different, expired, storage, unavailable, timeout
+	case cancelled, invalid, different, expired, storage, unavailable, timeout, exchange
 	var errorDescription: String? {
 		switch self {
 		case .cancelled: String(localized: "Sign-in canceled.")
@@ -26,6 +26,7 @@ enum LoginError: LocalizedError {
 		case .storage: String(localized: "Can’t access the Keychain on this iPhone.")
 		case .unavailable: String(localized: "Can’t connect to Pizza. Try again later.")
 		case .timeout: String(localized: "Sign-in timed out. Try again.")
+		case .exchange: String(localized: "Pizza received your authorization but couldn’t finish signing in. Check your connection and try again.")
 		}
 	}
 }
@@ -100,23 +101,24 @@ private extension Data {
 	}
 }
 
-// The HTTPS redirect registered with Clerk hands the grant to the *active*
-// system session. No listening port, app-wide URL handler or SwiftUI dismissal
-// callback participates in the exchange.
+// Both the browser and the short-lived return channel feed the same active
+// attempt. Neither can skip the state check or the subsequent PKCE exchange.
 @MainActor
 final class PizzaLogin: NSObject, ASWebAuthenticationPresentationContextProviding {
 	private struct Config: Decodable {
 		let issuer: String
 		let clientId: String
 		let redirectUri: String
+		let handoff: Bool?
 	}
 
 	private let verifier = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64URL }
-	private let state = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64URL }
+	private let returnKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64URL }
 	private var session: ASWebAuthenticationSession?
 	private var window: UIWindow?
 	private var callback: CheckedContinuation<URL, Error>?
 	private var timeout: Task<Void, Never>?
+	private var receiver: Task<Void, Never>?
 
 	func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
 		// Captured before start, even if the system consent alert becomes key.
@@ -125,18 +127,40 @@ final class PizzaLogin: NSObject, ASWebAuthenticationPresentationContextProvidin
 
 	func cancel() { finish(.failure(CancellationError())) }
 
-	private func finish(_ result: Result<URL, Error>) {
+	private func finish(_ result: Result<URL, Error>, dismissBrowser: Bool = false) {
 		guard let callback else { return }
 		self.callback = nil
+		receiver?.cancel()
+		receiver = nil
 		timeout?.cancel()
 		timeout = nil
-		if case .failure = result { session?.cancel() }
+		if dismissBrowser { session?.cancel() }
+		else if case .failure = result { session?.cancel() }
 		session = nil
 		window = nil
 		callback.resume(with: result)
 	}
 
-	private func authenticate(_ url: URL) async throws -> URL {
+	private func receiveReturn() async {
+		struct Result: Decodable { let callback: URL? }
+		while !Task.isCancelled, callback != nil {
+			do {
+				let data = try await AccountAPI.post("ios/result", ["key": returnKey])
+				if let url = try JSONDecoder().decode(Result.self, from: data).callback {
+					guard !Task.isCancelled else { return }
+					finish(.success(url), dismissBrowser: true)
+					return
+				}
+			} catch {
+				// A suspended connection can resume while the browser is still open.
+				// Leave the browser callback and the overall deadline intact.
+				try? await Task.sleep(for: .seconds(2))
+			}
+			try? await Task.sleep(for: .seconds(1))
+		}
+	}
+
+	private func authenticate(_ url: URL, handoff: Bool) async throws -> URL {
 		guard let anchor = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
 			.first(where: { $0.activationState == .foregroundActive })?.keyWindow else { throw LoginError.unavailable }
 		window = anchor
@@ -162,17 +186,20 @@ final class PizzaLogin: NSObject, ASWebAuthenticationPresentationContextProvidin
 				try? await Task.sleep(for: .seconds(300))
 				if !Task.isCancelled { self?.finish(.failure(LoginError.timeout)) }
 			}
-			if !auth.start() { finish(.failure(LoginError.unavailable)) }
+			guard auth.start() else { finish(.failure(LoginError.unavailable)); return }
+			if handoff { receiver = Task { [weak self] in await self?.receiveReturn() } }
 		}
 	}
 
 	func authorize() async throws -> [String: String] {
-		let data = try await AccountAPI.post("config", ["platform": "ios"])
+		let data = try await AccountAPI.post("config", ["platform": "ios", "handoff": true])
 		let config = try JSONDecoder().decode(Config.self, from: data)
 		guard config.issuer == "https://clerk.pizza.hertzbeat.com" || AccountAPI.origin.host == "127.0.0.1",
 			config.redirectUri == "https://pizza.hertzbeat.com/api/account/ios/callback",
 			!config.clientId.isEmpty else { throw LoginError.invalid }
 		try Task.checkCancellation()
+		let handoff = config.handoff == true
+		let state = handoff ? "i1-" + Data(SHA256.hash(data: Data(returnKey.utf8))).base64URL : returnKey
 		let issuer = AccountAPI.origin.host == "127.0.0.1" ? AccountAPI.origin.absoluteString : config.issuer
 		var url = URLComponents(string: issuer + "/oauth/authorize")
 		url?.queryItems = [
@@ -185,7 +212,7 @@ final class PizzaLogin: NSObject, ASWebAuthenticationPresentationContextProvidin
 			URLQueryItem(name: "code_challenge", value: Data(SHA256.hash(data: Data(verifier.utf8))).base64URL),
 		]
 		guard let target = url?.url else { throw LoginError.invalid }
-		let result = try await authenticate(target)
+		let result = try await authenticate(target, handoff: handoff)
 		try Task.checkCancellation()
 		guard let parts = URLComponents(url: result, resolvingAgainstBaseURL: false),
 			parts.scheme == "ai.pizza.ios", parts.host == "oauth", parts.percentEncodedPath == "/callback",

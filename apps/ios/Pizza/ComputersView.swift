@@ -81,9 +81,11 @@ struct SignInView: View {
 						.buttonStyle(PrimaryButton())
 						.accessibilityIdentifier("login.pizza")
 						.disabled(cloud.signingIn)
-						Text("Use Apple, Google or GitHub").font(.footnote).foregroundStyle(.secondary)
 						if let notice = cloud.notice {
-							Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+							Text(notice).font(.callout).foregroundStyle(.primary)
+								.multilineTextAlignment(.center).accessibilityIdentifier("login.notice")
+						} else {
+							Text("Use Apple, Google or GitHub").font(.footnote).foregroundStyle(.secondary)
 						}
 						Button(cloud.signingIn ? String(localized: "Cancel Sign-In") : String(localized: "Try the Demo")) {
 							if cloud.signingIn { cloud.cancelLogin() } else { demo = true }

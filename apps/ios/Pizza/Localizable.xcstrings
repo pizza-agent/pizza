@@ -2767,6 +2767,16 @@
     },
     "−%lld" : {
       "shouldTranslate" : false
+    },
+    "Pizza received your authorization but couldn’t finish signing in. Check your connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pizza 已收到授权，但未能完成登录。请检查网络连接后重试。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

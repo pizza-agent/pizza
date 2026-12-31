@@ -250,6 +250,17 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.staticTexts["Sign-in canceled."].waitForExistence(timeout: 6))
 		tap("login.pizza")
 		respondToLogin()
+		if let mode = ProcessInfo.processInfo.environment["PIZZA_TEST_CONSENT"] {
+			let web = app.webViews.firstMatch
+			XCTAssertTrue(web.staticTexts["Pizza simulator consent"].waitForExistence(timeout: 12))
+			web.buttons["Allow"].tap()
+			if mode == "manual" {
+				let link = web.links.matching(NSPredicate(format: "label IN %@", ["Return to Pizza", "返回 Pizza"])).firstMatch
+				XCTAssertTrue(link.waitForExistence(timeout: 8))
+				capture("manual-return")
+				link.tap()
+			}
+		}
 		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
 		XCTAssertTrue(app.staticTexts["My Computers"].exists)
 		let usage = app.descendants(matching: .any)["cloud.usage.total"]

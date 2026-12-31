@@ -2,9 +2,11 @@
 
 ## 账号
 
-iPhone 和电脑端共用账号，各自登录。手机向 Worker 的 `/api/account/config` 提交 `{"platform":"ios"}`，获取 Pizza for iPhone 的公开客户端标识和已登记的 HTTPS 回调。App 校验签发方及回调地址，用一次性 state 和 S256 PKCE 启动 `ASWebAuthenticationSession`，五分钟后超时。
+iPhone 和电脑端共用账号，各自登录。手机向 Worker 的 `/api/account/config` 提交 `{"platform":"ios","handoff":true}`，获取 Pizza for iPhone 的公开客户端标识和已登记的 HTTPS 回调。App 校验签发方及回调地址，用一次性 state 和 S256 PKCE 启动 `ASWebAuthenticationSession`，五分钟后超时。
 
-授权后，Clerk 返回 `https://pizza.hertzbeat.com/api/account/ios/callback`。Worker 检查参数后只重定向到固定的 `ai.pizza.ios://oauth/callback`，只传递 state 和授权码或错误类型。iOS 把结果交给当前系统登录会话。App 校验地址与 state，再向 `exchange` 提交授权码、证明和原 HTTPS 回调。授权窗口结束后，App 会继续等待登录结果。iPhone 不监听本地端口，不注册全局 URL 处理器。手机把独立的 Pizza 设备会话存入仅本机解锁可读的钥匙串，不接收电脑令牌或模型密钥。
+Clerk 把授权结果送到 `https://pizza.hertzbeat.com/api/account/ios/callback`。两端都支持 `handoff` 时，手机为本次登录生成独立随机值，在浏览器的 state 中只放版本前缀和该随机值的 SHA-256 摘要。手机通过 HTTPS POST `/api/account/ios/result` 提交随机值，每次最多等待 8 秒。Worker 只把已校验的回调交给对应的请求。先到的结果在独立 Durable Object 内存中最多保留 30 秒，取走后即清空，不写入账号数据库。等待连接断开时，可在系统登录窗口点「返回 Pizza」继续。旧客户端仍使用原来的重定向。
+
+两种路径都只接受固定的 `ai.pizza.ios://oauth/callback`。App 校验地址与本次 state，再向 `exchange` 提交授权码、PKCE 证明和原 HTTPS 回调。只处理第一个结果。手动取消或超时会同时停止等待和浏览器登录。iPhone 不监听本地端口，不注册全局 URL 处理器。手机把独立的 Pizza 设备会话存入仅本机解锁可读的钥匙串，不接收电脑令牌或模型密钥。
 
 手机通过 `sync` 提交空事件数组，请求按 15 分钟分桶的云端用量，按本地日历汇总最近七天。用量统计和实时转发独立。退出调用 `logout`，离线退出会移除本机登录并提示云端会话可能仍有效。
 

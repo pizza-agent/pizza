@@ -18,7 +18,7 @@ iOS 17+ 原生 SwiftUI 客户端。用 Xcode 16 或更新版本打开 `Pizza.xco
 
 1. 使用包含本分支转发功能的 Worker 和桌面端。更新前的云端仍可提供账号服务，无法转发手机消息。
 2. 在每台电脑打开 Pizza，点侧栏头像 → **账号与用量**，登录同一 Pizza 账号，打开 **允许手机访问**。等到显示「云端已连接」。默认关闭，每次重新登录需再开启。
-3. 在 iPhone 上点 **登录或注册 Pizza**，在系统登录窗口选择 Apple、Google 或 GitHub。首次登录会创建账号。核对 **Pizza for iPhone** 和授权账号后点「允许」，回到 App 等待登录完成。登录后可查看已开放访问的在线电脑。下拉刷新列表和账号用量。最近 7 天有用量才显示图表，点某天查看调用次数与 Token 数，再点一次返回合计。
+3. 在 iPhone 上点 **登录或注册 Pizza**，在系统登录窗口选择 Apple、Google 或 GitHub。首次登录会创建账号。核对 **Pizza for iPhone** 和授权账号后点「允许」，回到 App 等待登录完成。如果授权后窗口仍显示「正在返回 Pizza」，点「返回 Pizza」继续。登录后可查看已开放访问的在线电脑。下拉刷新列表和账号用量。最近 7 天有用量才显示图表，点某天查看调用次数与 Token 数，再点一次返回合计。
 4. 选中电脑即可查看常驻助理最近对话、发文字任务、停止当前任务。点顶部电脑名切换，或点左上角返回列表。草稿按电脑登录、工作区和会话分别保留。
 5. 点「工作区」查看、搜索和切换本地项目。点旁边的会话标题可切换或新建会话，这会同步切换该工作区的桌面会话。选择其他工作区不改变电脑当前打开的项目。
 6. 有待审批操作时，点聊天输入框上方的卡片查看操作原文、风险、工作区和会话，选择 **仅允许本次** 并确认，或 **拒绝**。点「稍后」保留待办。其他项目和会话的待审批数量标在相应列表中。
@@ -101,6 +101,8 @@ TEST_RUNNER_PIZZA_TEST_WORKER_PORT=18764 xcodebuild \
 ```
 
 本地测试服务只监听 127.0.0.1，运行打包后的 Worker、SQLite Durable Object 和两个桌面 MobileHost。默认模拟 GitHub 登录，授权码交换延迟 1.5 秒，覆盖取消重试和系统窗口关闭后继续登录的情况。测试使用真实的系统授权窗口、Worker 回调和模拟助理。使用 `node infra/mcp-oauth/test-ios-local.mjs --empty` 并在 xcodebuild 命令前加上 `TEST_RUNNER_PIZZA_TEST_EMPTY=1` 可测试零用量隐藏。只有 Debug 模拟器构建能切换到此端口，使用独立的钥匙串条目。
+
+验证授权页的 Allow 按钮时，为本地服务设置 `PIZZA_TEST_CONSENT=auto`，为 xcodebuild 设置 `TEST_RUNNER_PIZZA_TEST_CONSENT=auto` 并限定 `-only-testing:PizzaUITests/LocalRelayUITests/testEnglishRelay`。两处都改成 `manual` 并重启服务可模拟取回接口中断，验证「返回 Pizza」按钮。两个场景都用本地模拟身份，不接触真实账号。
 
 用 `PIZZA_TEST_RECONNECT=1 node infra/mcp-oauth/test-ios-local.mjs` 模拟电脑断线。给上述 xcodebuild 命令加上环境变量 `TEST_RUNNER_PIZZA_TEST_RECONNECT=1` 并限定 `-only-testing:PizzaUITests/LocalRelayUITests/testReconnect`，验证同名电脑隔离、工作区恢复、草稿保留和审批状态。
 

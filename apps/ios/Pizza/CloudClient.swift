@@ -346,7 +346,8 @@ final class CloudClient {
 				if !Task.isCancelled, credentials?.token == deletingSession?.token { logout(expired: true) }
 			} catch {
 				guard !Task.isCancelled, credentials?.token == deletingSession?.token else { return }
-				notice = (error as? LoginError ?? .unavailable).localizedDescription
+				let reason = error as? LoginError ?? .unavailable
+				notice = (exchanging && reason == .unavailable ? LoginError.exchange : reason).localizedDescription
 				if deleting { deleting = false; open() }
 			}
 		}

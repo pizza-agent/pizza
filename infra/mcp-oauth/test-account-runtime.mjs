@@ -1,6 +1,6 @@
 import { testRelay } from "./test-relay-runtime.mjs";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Webhook } from "standardwebhooks";
 
 export const clerkBindings = {
@@ -101,6 +101,32 @@ export async function testAccounts(runtime) {
 		assert.equal(bad.status, 400);
 		assert.equal(bad.headers.has("location"), false);
 	}
+	assert.deepEqual(await api("config", { platform: "ios", handoff: true }),
+		{ issuer, clientId: "pizza-ios", redirectUri: iosRedirect, handoff: true });
+	const attempt = () => {
+		const key = randomBytes(32).toString("base64url");
+		const state = "i1-" + createHash("sha256").update(key).digest("base64url");
+		return { key, state, receive: () => api("ios/result", { key }) };
+	};
+	const first = attempt(), second = attempt();
+	await api("ios/result", { key: first.state }, null, 400);
+	await api("ios/result", { state: first.state }, null, 400);
+	const waiting = first.receive();
+	const denied = await redirect("state=" + second.state + "&error=access_denied&error_description=secret");
+	assert.equal(denied.status, 200);
+	assert.doesNotMatch(await denied.text(), /secret/);
+	const returning = await redirect(valid.replace(state, first.state) + "&redirect_uri=ignore&access_token=secret");
+	assert.equal(returning.status, 200);
+	assert.equal(returning.headers.get("cache-control"), "no-store");
+	assert.equal(returning.headers.get("referrer-policy"), "no-referrer");
+	assert.match(returning.headers.get("content-security-policy"), /default-src 'none'/);
+	const page = await returning.text();
+	assert.match(page, /Return to Pizza/);
+	assert.doesNotMatch(page, /ignore|secret/);
+	assert.deepEqual(await waiting, { callback: "ai.pizza.ios://oauth/callback?state=" + first.state + "&code=sample%2Bcode" });
+	assert.deepEqual(await second.receive(), { callback: "ai.pizza.ios://oauth/callback?state=" + second.state + "&error=access_denied" });
+	assert.deepEqual(await first.receive(), {});
+	assert.equal((await redirect(valid.replace(state, second.state) + "&state=" + first.state)).status, 400);
 	for (const redirectUri of [iosRedirect + "?next=https://example.org", iosRedirect + "/", "ai.pizza.ios://oauth/callback",
 		iosRedirect.replace("https:", "http:"), iosRedirect.replace(".com/", ".com.example.org/")]) {
 		await api("exchange", { ...proof("github-phone"), redirectUri }, null, 401);
