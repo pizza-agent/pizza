@@ -55,6 +55,51 @@ let pending: Promise<string | undefined> | null = null;
 
 const captureArgs = ["-lic", `printf '%s%s' '${SENTINEL}' "$PATH"`];
 
+const WINDOWS_PATH_KEYS = {
+	user: "HKCU\\Environment",
+	machine: "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+} as const;
+
+/** Parse `reg query ... /v Path` output (also exported for tests). */
+export function parseWindowsPathRegistryOutput(stdout: string): string | undefined {
+	for (const line of stdout.split(/\r?\n/)) {
+		const match = line.match(/^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/i);
+		if (match) return match[1];
+	}
+	return undefined;
+}
+
+/** Expand %VAR% references using the supplied environment (case-insensitive). */
+export function expandWindowsEnvironmentVariables(value: string, env: NodeJS.ProcessEnv = process.env): string {
+	return value.replace(/%([^%]+)%/g, (whole, name: string) => {
+		const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+		return key ? env[key] ?? whole : whole;
+	});
+}
+
+function readWindowsRegistryPath(key: string, env: NodeJS.ProcessEnv): string | undefined {
+	try {
+		const result = spawnSync("reg", ["query", key, "/v", "Path"], {
+			encoding: "utf-8",
+			timeout: CAPTURE_TIMEOUT_MS,
+			windowsHide: true,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		if (result.status !== 0) return undefined;
+		const value = parseWindowsPathRegistryOutput(result.stdout ?? "");
+		return value ? expandWindowsEnvironmentVariables(value, env) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** GUI-launched Windows processes can inherit a reduced PATH; recover user/machine PATH. */
+function captureWindowsRegistryPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const user = readWindowsRegistryPath(WINDOWS_PATH_KEYS.user, env);
+	const machine = readWindowsRegistryPath(WINDOWS_PATH_KEYS.machine, env);
+	return mergePathValues(user, machine) || undefined;
+}
+
 function parseCaptureOutput(stdout: string): string | undefined {
 	const marker = stdout.lastIndexOf(SENTINEL);
 	// No marker means the shell never ran our command (or mangled it) — the
@@ -94,8 +139,8 @@ function runShellCapturePathAsync(shell: string): Promise<string | undefined> {
 }
 
 function shellCandidates(): string[] {
-	// POSIX shells only: on Windows there is no login shell to source and
-	// `-lic` is meaningless.
+	// POSIX shells only: on Windows PATH is captured from the user/machine
+	// registry environment instead (see captureWindowsRegistryPath).
 	if (platform() === "win32") return [];
 
 	// Prefer the user's configured login shell, then common fallbacks.
@@ -140,6 +185,7 @@ function loadCache(): boolean {
 
 function captureAsync(): Promise<string | undefined> {
 	pending ??= (async () => {
+		if (platform() === "win32") return store(captureWindowsRegistryPath());
 		let path: string | undefined;
 		for (const shell of shellCandidates()) {
 			path = await runShellCapturePathAsync(shell);
@@ -183,6 +229,7 @@ export function mergePathValues(...values: Array<string | undefined>): string {
  */
 export function resolveLoginShellPath(): string | undefined {
 	if (!loadCache()) {
+		if (platform() === "win32") return store(captureWindowsRegistryPath());
 		let path: string | undefined;
 		for (const shell of shellCandidates()) {
 			path = runShellCapturePath(shell);
