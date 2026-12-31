@@ -87,6 +87,28 @@ describe("shell config resolution", () => {
 		});
 	});
 
+	it("ignores WSL bash.exe from PATH and falls back to PowerShell 7", () => {
+		const pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+		const config = resolveShellConfig(undefined, {
+			platform: "win32",
+			env: { ProgramFiles: "C:\\Program Files" },
+			exists: (candidate) => candidate === pwsh,
+			findBash: () => "C:\\Windows\\System32\\bash.exe",
+			findPowerShell: () => pwsh,
+		});
+		expect(config).toMatchObject({ shell: pwsh, kind: "powershell" });
+	});
+
+	it("ignores the WindowsApps WSL bash alias", () => {
+		expect(() => resolveShellConfig(undefined, {
+			platform: "win32",
+			env: {},
+			exists: () => false,
+			findBash: () => "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe",
+			findPowerShell: () => null,
+		})).toThrow(/PowerShell 7/);
+	});
+
 	it("prefers bash over PowerShell 7 when both exist", () => {
 		const config = resolveShellConfig(undefined, {
 			platform: "win32",
