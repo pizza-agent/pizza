@@ -48,6 +48,46 @@ final class LocalRelayUITests: XCTestCase {
 	}
 	#endif
 
+	func testReconnect() throws {
+		let env = ProcessInfo.processInfo.environment
+		guard let port = env["PIZZA_TEST_WORKER_PORT"], env["PIZZA_TEST_RECONNECT"] == "1" else {
+			throw XCTSkip("Requires the desktop reconnect fixture.")
+		}
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+		app.launch()
+		func tap(_ name: String) {
+			let button = app.buttons[name]
+			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
+			button.tap()
+		}
+		tap("login.pizza")
+		respondToLogin()
+		tap("cloud.MacBook Pro")
+		tap("cloud.workspaces")
+		tap("project.ws_123456abcdef")
+		tap("cloud.approval.check")
+		tap("拒绝")
+		let confirmed = app.staticTexts["已拒绝本次测试。"]
+		XCTAssertTrue(confirmed.waitForExistence(timeout: 6))
+		let offline = app.buttons["电脑已断开，切换电脑"]
+		XCTAssertTrue(offline.waitForExistence(timeout: 8))
+		let field = app.textViews["cloud.composer"]
+		field.tap()
+		app.typeText("offline draft")
+		XCTAssertTrue(offline.exists)
+		XCTAssertFalse(app.buttons["发送消息"].isEnabled)
+		XCTAssertTrue(offline.waitForNonExistence(timeout: 15))
+		XCTAssertTrue(confirmed.waitForExistence(timeout: 8))
+		XCTAssertTrue(field.waitForExistence(timeout: 5))
+		XCTAssertEqual(field.value as? String, "offline draft")
+		XCTAssertTrue(app.buttons["发送消息"].isEnabled)
+		XCTAssertFalse(app.staticTexts["另一台同名电脑。"].exists)
+		XCTAssertFalse(app.buttons["cloud.approval.check"].exists)
+	}
+
 	func testComposer() throws {
 		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
 			throw XCTSkip("Requires the local relay fixture.")

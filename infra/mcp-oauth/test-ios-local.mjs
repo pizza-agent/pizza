@@ -124,6 +124,14 @@ async function start(name, greeting) {
 			if (!pending || id !== "check" || session !== thread) return false;
 			pending = false;
 			responses[thread] = yes ? "已允许本次测试。" : "已拒绝本次测试。";
+			if (process.env.PIZZA_TEST_RECONNECT === "1") {
+				// Keep a different login with the same computer name online throughout the outage.
+				setTimeout(async () => {
+					await start(name, "另一台同名电脑。");
+					host.close();
+					setTimeout(() => host.connect(), 8000);
+				}, 2500);
+			}
 			return true;
 		},
 	};

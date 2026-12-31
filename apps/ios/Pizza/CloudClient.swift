@@ -200,11 +200,19 @@ final class CloudClient {
 		else { open() }
 	}
 
+	// The relay assigns a new connection ID on every reconnect. Only the
+	// authenticated desktop login is stable. Never infer identity from a name.
+	private func computer(for source: String) -> CloudComputer? {
+		guard !source.isEmpty else { return nil }
+		let matches = computers.filter { $0.source == source }
+		return matches.count == 1 ? matches.first : nil
+	}
+
 	private func locateApproval() {
 		guard let route = target else { return }
-		guard let device = computers.first(where: { $0.source == route.source }) else {
+		guard let device = computer(for: route.source) else {
 			cancelTarget()
-			notice = "发起审批的电脑已离线，或不属于当前账号。"
+			notice = "无法定位发起审批的电脑，请检查电脑连接和当前账号。"
 			return
 		}
 		// First select Main for an authenticated, current workspace directory.
@@ -506,6 +514,11 @@ final class CloudClient {
 			if !connected { clearPending() }
 			if target != nil && (!wasConnected || !connected) { locateApproval() }
 			else if !wasConnected && connected { select(selected, workspace: workspace) }
+			else if !connected, let source = selected?.source, let replacement = computer(for: source) {
+				// Subscribe afresh and wait for the current snapshot. Pending
+				// commands, including decisions, are never replayed.
+				select(replacement, workspace: workspace)
+			}
 			return
 		}
 		guard let selected, frame.deviceId == selected.id, frame.subscription == subscription else { return }

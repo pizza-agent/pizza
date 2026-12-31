@@ -16,7 +16,7 @@ iOS 17+ 原生 SwiftUI 客户端。用 Xcode 16 或更新版本打开 `Pizza.xco
 4. 选中电脑即可查看常驻助理最近对话、发文字任务、停止当前任务。点顶部电脑名切换，或点左上角返回列表。草稿按电脑登录、工作区和会话分别保留。
 5. 点「工作区」查看、搜索和切换本地项目。点旁边的会话标题可切换或新建会话，这会同步切换该工作区的桌面会话。选择其他工作区不改变电脑当前打开的项目。
 6. 有待审批操作时，点聊天输入框上方的卡片查看操作原文、风险、工作区和会话，选择 **仅允许本次** 并确认，或 **拒绝**。点「稍后」保留待办。其他项目和会话的待审批数量标在相应列表中。
-7. 手机退到后台会断开连接，回到前台重新获取状态。电脑重启或断线重连后需要重新选择。断线期间不能提交操作，未收到回执的请求不会自动重发。
+7. 手机退到后台会断开连接，回到前台重新获取状态。电脑断线后，只要原登录仍有效且能唯一识别，手机会自动回到原工作区。电脑退出账号再登录后需手动选择。断线期间可写草稿，不能提交操作。未收到回执的请求不会自动重发。
 8. 在电脑上关闭 **允许手机访问** 即可切断该电脑的访问。手机上点 **我的电脑 → 右上角账号图标 → 账号与隐私 → 退出登录**，清除本机登录和草稿。电脑任务会继续运行。
 
 如果授权页显示上一次使用的账号，点 **换个账号登录**，再选登录方式。使用 Apple 隐藏邮箱时，两端都用同一个 Apple 账户登录。Pizza 按 Clerk 用户 ID 识别账号，使用不同登录方式可能会进入另一个账号。
@@ -95,5 +95,7 @@ TEST_RUNNER_PIZZA_TEST_WORKER_PORT=18764 xcodebuild \
 ```
 
 本地测试服务只监听 127.0.0.1，运行打包后的 Worker、SQLite Durable Object 和两个桌面 MobileHost。默认模拟 GitHub 登录，授权码交换延迟 1.5 秒，覆盖取消重试和系统窗口关闭后继续登录的情况。测试使用真实的系统授权窗口、Worker 回调和模拟助理。使用 `node infra/mcp-oauth/test-ios-local.mjs --empty` 并在 xcodebuild 命令前加上 `TEST_RUNNER_PIZZA_TEST_EMPTY=1` 可测试零用量隐藏。只有 Debug 模拟器构建能切换到此端口，使用独立的钥匙串条目。
+
+用 `PIZZA_TEST_RECONNECT=1 node infra/mcp-oauth/test-ios-local.mjs` 模拟电脑断线。给上述 xcodebuild 命令加上环境变量 `TEST_RUNNER_PIZZA_TEST_RECONNECT=1` 并限定 `-only-testing:PizzaUITests/LocalRelayUITests/testReconnect`，验证同名电脑隔离、工作区恢复、草稿保留和审批状态。
 
 用 `PIZZA_TEST_APPLE=1 node infra/mcp-oauth/test-ios-local.mjs` 模拟 Apple 登录。测试删除前重启这份本地服务，给上述 xcodebuild 命令加上环境变量 `TEST_RUNNER_PIZZA_TEST_DELETE=1` 并限定 `-only-testing:PizzaUITests/LocalRelayUITests/testDeleteFixtureAccount`。用例会删除测试账号，重新运行其他用例前请重启测试服务。
