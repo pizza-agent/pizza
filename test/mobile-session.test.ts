@@ -30,6 +30,18 @@ describe("workspace mobile permissions", () => {
 		expect(main.decide).toHaveBeenCalledExactlyOnceWith("s", "i", true);
 		expect(main.activate).toHaveBeenCalledTimes(2);
 	});
+	it("keeps the newest complete messages within the UTF-8 budget without changing the source", () => {
+		const messages = Array.from({ length: 30 }, (_, i) => ({ role: "user" as const, text: i + "🍕\n".repeat(2600) }));
+		const main = { ...session(), messages: () => messages };
+		const { snapshot } = handleMobile(main, { type: "snapshot" }, vi.fn());
+		expect(messages).toHaveLength(30);
+		const kept = snapshot!.messages;
+		expect(kept.length).toBeGreaterThan(0);
+		expect(kept).toEqual(messages.slice(-kept.length));
+		expect(Buffer.byteLength(JSON.stringify(snapshot))).toBeLessThanOrEqual(192 * 1024);
+		const larger = { ...snapshot, messages: messages.slice(-kept.length - 1) };
+		expect(Buffer.byteLength(JSON.stringify(larger))).toBeGreaterThan(192 * 1024);
+	});
 	it("rejects stale session, turn, intent and already resolved decisions", () => {
 		const main = session();
 		for (const diff of [{ sessionId: "wrong" }, { turnId: "old" }, { intentId: "expired" }]) {

@@ -78,7 +78,9 @@ export class MobileHost {
 		let alive = true;
 		ws.on("open", () => {
 			if (!valid()) return;
-			ws.send(JSON.stringify({ type: "hello", alerts: true, name: this.name.slice(0, 80) || "Pizza",
+			// Drop control characters and any surrogate split by the relay's length limit.
+			const name = this.name.slice(0, 80).replace(/[\x00-\x1f\x7f\uD800-\uDFFF]/gu, "").trim() || "Pizza";
+			ws.send(JSON.stringify({ type: "hello", alerts: true, name,
 				system: process.platform === "darwin" ? "macOS" : process.platform === "win32" ? "Windows" : "Linux" }));
 			this.heartbeat = setInterval(() => {
 				if (!valid()) return;

@@ -20,8 +20,18 @@ export interface MobileDirectory {
 export function handleMobile(main: MobileMain, request: MobileRequest, failed: () => void): MobileReply {
 	const state = main.session();
 	if (request.type === "snapshot") {
-		const snapshot = { ...state, messages: main.messages(), ...main.details?.() };
-		while (snapshot.messages.length && Buffer.byteLength(JSON.stringify(snapshot)) > 192 * 1024) snapshot.messages.shift();
+		const messages = main.messages();
+		const snapshot: MobileSnapshot = { ...state, messages: [], ...main.details?.() };
+		// Count each encoded message once, including commas between array entries.
+		let remaining = 192 * 1024 - Buffer.byteLength(JSON.stringify(snapshot));
+		let start = messages.length;
+		while (start > 0) {
+			const bytes = Buffer.byteLength(JSON.stringify(messages[start - 1])) + (start < messages.length ? 1 : 0);
+			if (bytes > remaining) break;
+			remaining -= bytes;
+			start--;
+		}
+		snapshot.messages = messages.slice(start);
 		return { snapshot };
 	}
 	if (request.sessionId !== state.sessionId) return { error: "stale" };

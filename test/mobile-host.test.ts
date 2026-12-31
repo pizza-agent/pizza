@@ -12,9 +12,10 @@ it("shares text only while watched and rejects stale, duplicate and unsafe reque
 	const prompt = vi.fn(async () => { running = true; });
 	const stop = vi.fn(() => { running = false; });
 	const messages = vi.fn(() => [{ role: "user" as const, text: "hello" }]);
+	const name = "x".repeat(79);
 	const host = new MobileHost("http://127.0.0.1:" + address.port, () => enabled ? "test" : undefined, {
 		session: () => ({ sessionId: "main", running, turnId: running ? "current" : undefined }), messages, prompt, stop,
-	});
+	}, name + "🍕");
 	try {
 		const accepted = once(server, "connection");
 		host.connect();
@@ -22,7 +23,8 @@ it("shares text only while watched and rejects stale, duplicate and unsafe reque
 		expect(request.url).toBe("/api/account/relay/desktop");
 		expect(request.headers.authorization).toBe("Bearer test");
 		const read = async () => JSON.parse((await once(peer, "message", { signal: AbortSignal.timeout(2000) }))[0].toString());
-		expect(await read()).toMatchObject({ type: "hello" });
+		// An incomplete emoji breaks decoding of the entire iPhone directory.
+		expect(await read()).toMatchObject({ type: "hello", name });
 		host.changed();
 		expect(messages).not.toHaveBeenCalled();
 		peer.send(JSON.stringify({ type: "watch", enabled: true }));
