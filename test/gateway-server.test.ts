@@ -6,7 +6,7 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import { connect, createServer, type Socket } from "node:net";
-import { mkdtempSync, rmSync, unlinkSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createGatewayServer, gatewaySocketPath, type GatewayServer, type AgentConnection } from "../packages/gateway/gateway-server.js";
@@ -14,6 +14,8 @@ import { serializeJsonLine } from "../packages/gateway/jsonl.js";
 import { mkdirSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import type { RpcCommand, RpcResponse } from "../packages/rpc/rpc-types.js";
+import { mobileDirectory } from "../packages/rpc/mobile.js";
+import { atomicWriteJson, deriveWorkspaceId, ensureWorkspaceMeta, getWorkspaceMetaPath } from "../src/core/event-store/workspace.js";
 
 function uniqueSocketPath(): string {
 	const dir = mkdtempSync(join(tmpdir(), "pizza-gw-"));
@@ -271,6 +273,64 @@ describe("gateway server", () => {
 			expect(Date.now() - started).toBeLessThan(5_000);
 		} finally {
 			await new Promise<void>((resolve) => listener.close(() => resolve()));
+		}
+	});
+
+	it("opens only the selected, registered mobile workspace while the desktop grant is current", async () => {
+		const root = realpathSync.native(mkdtempSync(join(tmpdir(), "pizza-mobile-")));
+		sockets.push(root);
+		const socketPath = gatewaySocketPath(basename(root), root);
+		const project = join(root, "Project");
+		const main = join(root, "Main");
+		mkdirSync(project);
+		mkdirSync(main);
+		const id = deriveWorkspaceId(project);
+		const meta = ensureWorkspaceMeta(id, project, root);
+		ensureWorkspaceMeta(deriveWorkspaceId(main), main, root);
+		ensureWorkspaceMeta(deriveWorkspaceId(join(root, "missing")), join(root, "missing"), root);
+		ensureWorkspaceMeta("ws_123456789abc", project, root);
+		// A restored copy of a workspace index must not invalidate the entire relay directory.
+		atomicWriteJson(getWorkspaceMetaPath("copy", root), meta);
+		const started: string[] = [];
+		const commands: RpcCommand[] = [];
+		const snapshot = { sessionId: "active", messages: [], running: false };
+		server = createGatewayServer({
+			socketPath, mainDir: main, agentDir: root, schedulerGuardInterval: 0, agentHealthCheckInterval: 0,
+			createAgent: cwd => {
+				started.push(cwd);
+				return {
+					async start() {}, async stop() {}, async prompt() {}, async followUp() {}, async waitForIdle() {},
+					async getLastAssistantText() { return "ok"; },
+					onEvent: () => () => {}, onExit: () => () => {},
+					async sendCommand(command) {
+						commands.push(command);
+						return { type: "response", id: command.id, command: "mobile_session", success: true, data: { snapshot } };
+					},
+				};
+			},
+		});
+		await server.start();
+		const previous = process.env.PIZZA_GATEWAY_SOCKET;
+		process.env.PIZZA_GATEWAY_SOCKET = socketPath;
+		let grant: string | undefined = "login";
+		try {
+			const directory = mobileDirectory(root, deriveWorkspaceId(main), () => grant);
+			expect((await directory.list()).items).toEqual([{ id, name: "Project" }]);
+			expect(await directory.request(project, { type: "snapshot" })).toEqual({ error: "stale" });
+			expect(started).toEqual([]);
+			const delayed = directory.request(id, { type: "snapshot" });
+			grant = "other-login";
+			expect(await delayed).toEqual({ error: "stale" });
+			expect(started).toEqual([]);
+			expect(await directory.request(id, { type: "snapshot" })).toEqual({ snapshot });
+			expect(started).toEqual([project]);
+			expect(commands).toMatchObject([{ type: "mobile_session", workspaceId: id, access: grant, request: { type: "snapshot" } }]);
+			grant = undefined;
+			expect(await directory.request(id, { type: "create", sessionId: "active" })).toEqual({ error: "stale" });
+			expect(commands).toHaveLength(1);
+		} finally {
+			if (previous === undefined) delete process.env.PIZZA_GATEWAY_SOCKET;
+			else process.env.PIZZA_GATEWAY_SOCKET = previous;
 		}
 	});
 

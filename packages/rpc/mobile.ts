@@ -14,15 +14,25 @@ export function mobileDirectory(agentDir: string, mainId: string, grant: () => s
 	const socketPath = process.env.PIZZA_GATEWAY_SOCKET;
 	// Resolve only registered local IDs. Never feed a phone-supplied path or
 	// display name to the gateway (which can otherwise spawn arbitrary cwds).
-	const local = () => socketPath ? listKnownWorkspaces(agentDir)
-		.filter(w => {
-			if (!w.dir_exists || w.workspace_id === mainId || !isAbsolute(w.cwd) || resolve(w.cwd) !== w.cwd) return false;
+	const local = () => {
+		if (!socketPath) return [];
+		const workspaces = [];
+		const seen = new Set<string>([mainId]);
+		for (const w of listKnownWorkspaces(agentDir)) {
+			if (!w.dir_exists || seen.has(w.workspace_id) || !isAbsolute(w.cwd) || resolve(w.cwd) !== w.cwd) continue;
 			// A sidecar starts in the physical directory. A symlink alias
 			// must not silently open a different workspace and event log.
-			try { return deriveWorkspaceId(realpathSync.native(w.cwd)) === w.workspace_id && deriveWorkspaceId(w.cwd) === w.workspace_id; }
-			catch { return false; }
-		})
-		.slice(0, 100) : [];
+			try {
+				if (deriveWorkspaceId(w.cwd) !== w.workspace_id || deriveWorkspaceId(realpathSync.native(w.cwd)) !== w.workspace_id) continue;
+			} catch { continue; }
+			// The relay rejects the entire directory on duplicate IDs. Keep
+			// only the most recently used valid entry when restoring backups.
+			seen.add(w.workspace_id);
+			workspaces.push(w);
+			if (workspaces.length === 100) break;
+		}
+		return workspaces;
+	};
 	return {
 		contains: id => local().some(workspace => workspace.workspace_id === id),
 		async list() {
