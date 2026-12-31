@@ -12,27 +12,23 @@ may also drive a browser window when that is the better path.
 
 ## Enable
 
-The extension is **on by default**. Disable it with
-`pizza builtin disable agent-desktop`.
+Desktop control ships with Pizza and is enabled by default. Open **Settings → Customize → Extensions → Desktop control** to switch it off or on. In the CLI, use `pizza builtin disable agent-desktop` or `pizza builtin enable agent-desktop`.
 
-The CLI ships with Pizza (`agent-desktop@1.3.1`, an optional dependency).
-Installing Pizza is enough. Do not run `npm install -g agent-desktop`.
-
-Inside a session: `/desktop status`, `/desktop permissions`, `/desktop disable`.
-`/desktop install` only reports that the binary is already part of Pizza.
+Pizza includes `agent-desktop@1.3.1`. A separate global installation is unnecessary. Older releases used a separate `pi-computer-use` package. Pizza no longer loads that package from `~/.pizza/agent/computer-use/pkg`.
 
 ### Permissions
 
-macOS 13+ is the supported path. agent-desktop uses the Accessibility (AX)
-API. The grant belongs to the app that launches the CLI (Terminal, iTerm, the
-Pizza app), not to the shell.
+On macOS 13 or later, open the desktop control card or use `/desktop status` to check permissions.
 
-1. `agent-desktop permissions` — report the current state. It does not prompt.
-2. `agent-desktop permissions --guide` or `/desktop permissions` — open System
-   Settings at the missing pane.
-3. Turn on **Accessibility**. Turn on **Screen Recording** only if you need
-   `_desktop screenshot`.
-4. Run `/desktop status` again. No restart is required.
+1. Allow Accessibility for Pizza to inspect controls, click and type. When running the CLI in a terminal, macOS may identify the terminal as the requesting app. Use `/desktop permissions` to open settings.
+2. Allow Screen Recording only for screenshots. Use `/desktop permissions screen` to open its settings.
+3. Return to Pizza and choose **Recheck**. Quit and reopen Pizza if macOS requests it.
+
+The signed app includes the CLI, native library and helper. Upgrades with a compatible Developer ID normally retain permissions. Switching from a development or self-signed build can require new grants.
+
+### Updates
+
+The in-app updater waits for busy agents, stops the gateway and asks the matching desktop worker to exit before replacing the bundle. If a desktop action is still running, wait for it to finish and retry. The next desktop request starts a fresh worker. Workers are isolated by installation, version and agent directory and stop after 15 idle minutes. Releases predating this shutdown mechanism may leave an older process running until logout. Current releases use a separate connection.
 
 Windows (UI Automation, Windows 10 1809+, interactive desktop, no grant
 dialog, UIPI blocks cross-integrity input) and Linux (AT-SPI, Ubuntu 24.04+,

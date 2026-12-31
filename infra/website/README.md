@@ -27,7 +27,13 @@ After deployment, check `/`, `/zh/`, the stylesheet, video, favicon, `/oauth/cli
 
 ## Design and content
 
-Editorial desktop-product direction: variance 7, motion 4, density 3. Brand orange, Manrope, a single light/dark token system, and real product media. Native CSS with Tailwind v4's base; React is pre-rendered at build time for both languages. JavaScript hydrates the demo dialog, theme switch, mobile navigation, reveal transitions, and clipboard control. Motion respects reduced-motion preferences. Fonts and media are hosted on the same origin. No analytics, third-party scripts, forms, or tracking cookies are included.
+Editorial desktop-product direction: variance 7, motion 4, density 3. Brand orange, Manrope, a single light/dark token system, and real product media. Native CSS with Tailwind v4's base; React is pre-rendered at build time for both languages. JavaScript hydrates the demo dialog, theme switch, mobile navigation, reveal transitions, and clipboard control. Motion respects reduced-motion preferences. Fonts and media are hosted on the same origin. The public landing pages have no analytics, third-party scripts, forms, or tracking cookies.
+
+## Account pages
+
+The separate `account/index.html` entry loads Clerk's React components for sign-in, sign-up, consent and profile management. Run `npm run dev` from this directory and open `http://127.0.0.1:4175/account/sign-in` to use the development instance. Production builds use the public browser key for `clerk.pizza.hertzbeat.com` and require that domain's application origin. No server secret belongs in a browser build.
+
+The Worker routes only the supported account paths to this entry and sets a separate content security policy. Do not cache these pages, log their query strings or replace Clerk's consent form. Verify sign-in from a desktop client to check both the provider callback and the loopback redirect. See [the account guide](../mcp-oauth/accounts.md) for production paths and rollback.
 
 Download links reflect the latest public release when `refresh:release` was last run. The FAQ states platform architecture and provider/model costs. App availability depends on the installed Pizza version and provider setup. The site does not claim that unreleased integrations are included in older installers.
 

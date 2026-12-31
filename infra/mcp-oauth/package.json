@@ -9,6 +9,9 @@
     "test:runtime": "node test-google-runtime.mjs",
     "deploy": "wrangler deploy"
   },
+  "dependencies": {
+    "standardwebhooks": "1.1.1"
+  },
   "devDependencies": {
     "miniflare": "5.20261113.0-beta",
     "wrangler": "4.162.0"

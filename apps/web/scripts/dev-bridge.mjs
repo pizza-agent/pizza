@@ -451,6 +451,9 @@ export function pizzaRpcBridge() {
 	let child = null;
 	let stdoutBuffer = [];
 	const sseClients = new Set();
+	// Account responses contain private profile and usage data. Deliver them
+	// only to the requesting tab, never to SSE subscribers or the replay buffer.
+	const accountRequests = new Map();
 	let loginChild = null;
 	let loginEventBuffer = [];
 	const loginSseClients = new Set();
@@ -493,6 +496,15 @@ export function pizzaRpcBridge() {
 			lineBuf = lines.pop();
 			for (const line of lines) {
 				if (!line.trim()) continue;
+				if (line.includes('"account"')) {
+					let frame;
+					try { frame = JSON.parse(line); } catch { continue; }
+					if (frame.type === "response" && frame.command === "account") {
+						const pending = accountRequests.get(frame.id);
+						if (pending) sendJson(pending, 200, frame);
+						continue;
+					}
+				}
 				stdoutBuffer.push(line);
 				for (const res of sseClients) {
 					res.write(`data: ${line}\n\n`);
@@ -616,6 +628,18 @@ export function pizzaRpcBridge() {
 					try {
 						const cmd = JSON.parse(body);
 						if (child?.stdin?.writable) {
+							if (cmd.type === "account") {
+								if (!origin || new URL(origin).host !== req.headers.host || req.headers["content-type"] !== "application/json") {
+									return sendJson(res, 403, { error: "forbidden" });
+								}
+								cmd.id = crypto.randomUUID();
+								res.setHeader("Cache-Control", "no-store");
+								accountRequests.set(cmd.id, res);
+								const timer = setTimeout(() => sendJson(res, 504, { error: "unavailable" }), 20_000);
+								res.on("close", () => { clearTimeout(timer); accountRequests.delete(cmd.id); });
+								child.stdin.write(JSON.stringify(cmd) + "\n");
+								return;
+							}
 							child.stdin.write(JSON.stringify(cmd) + "\n");
 							res.statusCode = 200;
 							res.setHeader("Content-Type", "application/json");

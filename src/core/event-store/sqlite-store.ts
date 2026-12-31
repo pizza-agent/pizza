@@ -702,7 +702,7 @@ export function matchesSubscription(event: EventBase, options?: SubscribeOptions
 	return true;
 }
 
-function loadDatabaseSync(): DatabaseSyncConstructor {
+export function loadDatabaseSync(): DatabaseSyncConstructor {
 	if (!DatabaseSyncCtor) {
 		try {
 			DatabaseSyncCtor = (require("node:sqlite") as typeof import("node:sqlite")).DatabaseSync;

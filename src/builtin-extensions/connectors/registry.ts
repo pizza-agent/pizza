@@ -17,12 +17,16 @@ import {
 import { googleApiService } from "./google-services.js";
 import { GoogleApiTransport } from "./google-api.js";
 import { GmailApiTransport } from "./gmail.js";
-import { packagedGoogleDesktopClientSecret } from "./google-desktop-client.js";
+
+function useGoogleBroker(oauth?: McpOAuthConfig) {
+	return !oauth?.clientId || oauth.clientId === PIZZA_GOOGLE_BROKER_CLIENT_ID
+		|| (oauth.clientId === PIZZA_GMAIL_DESKTOP_CLIENT_ID && !oauth.clientSecret?.trim());
+}
+
 interface ConnectorPolicy {
 	matches(entry: McpServerEntry): boolean;
 	oauth(entry: McpServerEntry): McpOAuthConfig | undefined;
 	transport?(entry: McpServerEntry, auth?: AuthProvider): McpTransport;
-	clientSecret?(clientId?: string): string | undefined;
 }
 const policies: ConnectorPolicy[] = MCP_CONNECTOR_CATALOG.map((def) => ({
 	matches: (entry) =>
@@ -36,8 +40,7 @@ const policies: ConnectorPolicy[] = MCP_CONNECTOR_CATALOG.map((def) => ({
 			defaults = def.config.oauth as McpOAuthConfig;
 		const api = googleApiService(entry.config);
 		if (api) {
-			const legacyGmail = api.product === "gmail" && configured?.clientId === PIZZA_GMAIL_DESKTOP_CLIENT_ID && !configured.clientSecret;
-			if (configured?.clientId && configured.clientId !== PIZZA_GOOGLE_BROKER_CLIENT_ID && !legacyGmail) {
+			if (configured && !useGoogleBroker(configured)) {
 				return { ...defaults, ...configured, resourceIndicator: configured.resourceIndicator ?? false,
 					resourceMetadataUrl: configured.resourceMetadataUrl?.startsWith(PIZZA_GOOGLE_BROKER_ISSUER) ? undefined : configured.resourceMetadataUrl,
 					authServerMetadataUrl: configured.authServerMetadataUrl && !configured.authServerMetadataUrl.startsWith(PIZZA_GOOGLE_BROKER_ISSUER)
@@ -72,7 +75,6 @@ const policies: ConnectorPolicy[] = MCP_CONNECTOR_CATALOG.map((def) => ({
 	},
 	...(googleApiService(def.config)
 		? {
-				clientSecret: (clientId?: string) => clientId === PIZZA_GOOGLE_BROKER_CLIENT_ID ? undefined : packagedGoogleDesktopClientSecret(clientId),
 				transport(entry: McpServerEntry, auth?: AuthProvider) {
 					const config = entry.config;
 					if (!("url" in config)) throw Error("Adapter requires a resource URL");
@@ -92,8 +94,9 @@ policies.push({
 		if (!("url" in entry.config)) return;
 		const direct = googleWorkspaceConnector(entry.config)!.config.oauth as McpOAuthConfig;
 		const configured = entry.config.oauth;
-		if (configured?.clientId && configured.clientId !== PIZZA_GOOGLE_BROKER_CLIENT_ID) return { ...direct, ...configured };
-		return { ...direct, ...configured, clientId: PIZZA_GOOGLE_BROKER_CLIENT_ID, resourceIndicator: true, authorizationParams: undefined,
+		if (!useGoogleBroker(configured)) return { ...direct, ...configured };
+		return { ...direct, ...configured, clientId: PIZZA_GOOGLE_BROKER_CLIENT_ID, clientSecret: undefined,
+			resourceIndicator: true, authorizationParams: undefined, authorizationServerMetadata: undefined,
 			authServerMetadataUrl: `${PIZZA_GOOGLE_BROKER_ISSUER}/.well-known/oauth-authorization-server` };
 	},
 });
@@ -101,9 +104,6 @@ export function resolveConnectorOAuth(entry: McpServerEntry): McpOAuthConfig | u
 	return (
 		policies.find((p) => p.matches(entry))?.oauth(entry) ?? ("url" in entry.config ? entry.config.oauth : undefined)
 	);
-}
-export function connectorClientSecret(entry: McpServerEntry, clientId?: string) {
-	return policies.find((p) => p.matches(entry))?.clientSecret?.(clientId);
 }
 export function createConnectorTransport(entry: McpServerEntry, auth?: AuthProvider): McpTransport | undefined {
 	if ("url" in entry.config && entry.config.adapter && !policies.some((p) => p.matches(entry) && p.transport))

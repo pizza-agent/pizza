@@ -131,6 +131,15 @@ describe("agent-desktop simulated CLI", () => {
 		process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`;
 	}
 
+	it("bundles desktop control with permission management and no separate installer", () => {
+		const desktop = BUILTIN_EXTENSIONS.find((ext) => ext.id === AGENT_DESKTOP_EXTENSION_ID)!;
+		expect(desktop.installable).toBeFalsy();
+		expect(desktop.install).toBeUndefined();
+		expect(desktop.uninstall).toBeUndefined();
+		expect(desktop.checkPermissions).toBeTypeOf("function");
+		expect(desktop.openPermissionSettings).toBeTypeOf("function");
+	});
+
 	it("is on by default and can be disabled and re-enabled, without a second tool", async () => {
 		const manager = SettingsManager.create(workspaceA, agentDir);
 		const disabled = manager.getDisabledBuiltinExtensions();
@@ -170,6 +179,19 @@ describe("agent-desktop simulated CLI", () => {
 		expect(tools).toEqual([]);
 		expect(builtins).toEqual(expect.arrayContaining(["_desktop", "_browser", "_context"]));
 		expect(builtins).not.toContain("_computer_use");
+	});
+
+	it("does not report permission denial when the check failed or returned invalid data", async () => {
+		installStubBinary();
+		for (const result of [
+			{ code: 1, stdout: "", stderr: "timed out" },
+			{ code: 0, stdout: "invalid", stderr: "" },
+			{ code: 0, stdout: '{"ok":true,"data":{"accessibility":{"state":"unknown"}}}', stderr: "" },
+		]) {
+			setDesktopRunnerForTests(async () => result);
+			const status = await getAgentDesktopPermissionStatus(workspaceA);
+			expect(status).toMatchObject({ installed: true, ready: false, permissions: [] });
+		}
 	});
 
 	it("reports a missing CLI separately from a permission denial, and ready when both are present", async () => {

@@ -17,34 +17,21 @@ import { fileURLToPath } from "url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 
+function updateJson(content, version) {
+	const json = JSON.parse(content);
+	const old = json.version;
+	json.version = version;
+	if (json.packages?.[""]) json.packages[""].version = version;
+	return { result: JSON.stringify(json, null, "\t") + "\n", old };
+}
+
 const files = {
-	"package.json": (content, version) => {
-		const json = JSON.parse(content);
-		const old = json.version;
-		json.version = version;
-		return { result: JSON.stringify(json, null, "\t") + "\n", old };
-	},
-	"package-lock.json": (content, version) => {
-		const json = JSON.parse(content);
-		const old = json.version;
-		json.version = version;
-		if (json.packages?.[""]?.version) {
-			json.packages[""].version = version;
-		}
-		return { result: JSON.stringify(json, null, "\t") + "\n", old };
-	},
-	"dist/package.json": (content, version) => {
-		const json = JSON.parse(content);
-		const old = json.version;
-		json.version = version;
-		return { result: JSON.stringify(json, null, "\t") + "\n", old };
-	},
-	"apps/desktop/tauri.conf.json": (content, version) => {
-		const json = JSON.parse(content);
-		const old = json.version;
-		json.version = version;
-		return { result: JSON.stringify(json, null, "\t") + "\n", old };
-	},
+	"package.json": updateJson,
+	"package-lock.json": updateJson,
+	"dist/package.json": updateJson,
+	"apps/web/package.json": updateJson,
+	"apps/web/package-lock.json": updateJson,
+	"apps/desktop/tauri.conf.json": updateJson,
 	"apps/desktop/Cargo.toml": (content, version) => {
 		const old = content.match(/^version = "([^"]+)"/m)?.[1];
 		return { result: content.replace(/^(version = )"[^"]*"/m, `$1"${version}"`), old };
@@ -55,12 +42,6 @@ const files = {
 		const match = content.match(regex);
 		const old = match?.[2];
 		return { result: content.replace(regex, `$1"${version}"`), old };
-	},
-	"apps/web/package.json": (content, version) => {
-		const json = JSON.parse(content);
-		const old = json.version;
-		json.version = version;
-		return { result: JSON.stringify(json, null, "\t") + "\n", old };
 	},
 };
 
@@ -125,7 +106,7 @@ for (const [relPath, transform] of Object.entries(files)) {
 	}
 	const content = readFileSync(absPath, "utf-8");
 	const { result, old } = transform(content, newVersion);
-	if (old === newVersion) {
+	if (result === content) {
 		console.log(`  SKIP  ${relPath} (already ${newVersion})`);
 		skipped++;
 		continue;

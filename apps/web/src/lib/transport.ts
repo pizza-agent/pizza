@@ -196,6 +196,22 @@ export async function sendCommandAwait<T = unknown>(
 	return promise;
 }
 
+/** Account credentials must only reach the local main process, even when
+ * the active workspace is connected over SSH. The browser dev bridge replies
+ * directly to the initiating request instead of broadcasting over SSE. */
+export async function requestAccount(request: import("@tomsun28/pizza-protocol").AccountRequest) {
+	type Snapshot = import("@tomsun28/pizza-protocol").AccountSnapshot;
+	const command = { type: "account", request };
+	const result: RpcResponse<Snapshot> = isTauri()
+		? await sendCommandAwait<Snapshot>(command, 20_000, true)
+		: await fetch("/rpc/command", {
+			method: "POST", headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(command), signal: AbortSignal.timeout(20_000),
+		}).then(response => response.json());
+	if (!result.success || !result.data) throw new Error(result.error ?? "unavailable");
+	return result.data;
+}
+
 // --- Event subscription ---
 
 export type EventHandler = (event: Record<string, unknown>) => void;

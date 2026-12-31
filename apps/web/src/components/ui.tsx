@@ -13,7 +13,6 @@ import {
 	type Tone,
 } from "@pxlkit/ui-kit";
 import { cn } from "@/lib/utils";
-import { toggleTheme, useTheme } from "@/lib/theme";
 import { setConfirmHostHandler, type ConfirmRequest } from "@/lib/confirm";
 import { Z } from "@/lib/z-index";
 
@@ -395,23 +394,6 @@ export function MiniSwitch({
 				)}
 			/>
 		</button>
-	);
-}
-
-export function ThemeToggle() {
-	const { t } = useTranslation();
-	const theme = useTheme();
-	const isDark = theme === "dark";
-	return (
-		<PxlButton
-			tone="neutral"
-			variant="ghost"
-			size="sm"
-			onClick={toggleTheme}
-			title={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-			aria-label={isDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-			iconLeft={<span className="text-xs">{isDark ? "☀" : "☾"}</span>}
-		/>
 	);
 }
 

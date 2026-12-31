@@ -1689,6 +1689,9 @@ describe("runRpcModeWithFacade", () => {
 				| { extensions: Array<{ id: string; kind: string; enabled: boolean; canToggle: boolean }> }
 				| undefined;
 			// Built-ins are listed even without a resource loader; agent-browser is enabled by default.
+			expect(exts?.extensions.find((e) => e.id === "agent-desktop")).toMatchObject({
+				kind: "builtin", enabled: true, canToggle: true, installable: false, installed: true,
+			});
 			const ab = exts?.extensions.find((e) => e.id === "agent-browser");
 			expect(ab).toEqual(
 				expect.objectContaining({ id: "agent-browser", kind: "builtin", enabled: true, canToggle: true }),

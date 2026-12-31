@@ -31,6 +31,7 @@ import {
 	type ToolDefinition as ExtensionToolDefinition,
 } from "../extensions/index.js";
 import { ModelRegistry } from "../models/model-registry.js";
+import { CloudAccount } from "../account/cloud-account.js";
 import { attachPetToSession } from "../pet/session.js";
 import {
 	DefaultResourceLoader,
@@ -69,6 +70,9 @@ export interface CreateSessionFacadeOptions {
 	cwd?: string;
 	/** Global config directory. Default: ~/.pizza/agent */
 	agentDir?: string;
+
+	/** Opt in to usage sync for the signed-in CLI/desktop user. Independent of --session-dir. */
+	accountDir?: string;
 
 	/** Auth storage for credentials. */
 	authStorage?: AuthStorage;
@@ -570,6 +574,7 @@ export async function createSessionFacade(
 		disposers: workspaceLock ? [extensionEventUnsubscribe, detachPet, workspaceLock.release] : [extensionEventUnsubscribe, detachPet],
 	});
 
+	if (options.accountDir) facade.addDisposer(new CloudAccount(options.accountDir).watch(store));
 	if (processes) facade.addDisposer(() => processes.dispose());
 	if (store.flush) await store.flush();
 	return {
