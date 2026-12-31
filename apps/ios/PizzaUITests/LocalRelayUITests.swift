@@ -128,6 +128,8 @@ final class LocalRelayUITests: XCTestCase {
 		app.typeText("npm test -- --run")
 		let code = initial + "\n\u{60}\u{60}\u{60}\nnpm test -- --run\n\u{60}\u{60}\u{60}\n"
 		XCTAssertEqual(field.value as? String, code)
+		XCTAssertGreaterThanOrEqual(field.frame.minY, app.buttons["cloud.sessions"].frame.maxY)
+		XCTAssertLessThanOrEqual(field.frame.maxY, app.buttons["composer.code"].frame.minY + 1)
 		capture("multiline")
 		tap("composer.expand")
 		let editor = app.textViews["composer.expanded"]
@@ -198,7 +200,8 @@ final class LocalRelayUITests: XCTestCase {
 		tap("cloud.Mac mini")
 		send("notify")
 		tap("cloud.alert")
-		XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 8))
+		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 8))
+		XCTAssertEqual(app.staticTexts["approval.command"].label, "npm test")
 		tap("稍后")
 		tap("返回我的电脑")
 		tap("cloud.MacBook Pro")
@@ -211,7 +214,8 @@ final class LocalRelayUITests: XCTestCase {
 		attachment.lifetime = .keepAlways
 		add(attachment)
 		notification.tap()
-		XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 12))
+		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 12))
+		XCTAssertEqual(app.staticTexts["approval.command"].label, "npm test")
 		XCTAssertTrue(app.buttons["approval.once"].exists)
 		XCTAssertTrue(app.buttons["拒绝"].exists)
 	}
@@ -279,7 +283,12 @@ final class LocalRelayUITests: XCTestCase {
 		capture("workspaces")
 		tap("project.ws_123456abcdef")
 		tap("cloud.approval.check")
-		XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 5))
+		let command = app.staticTexts["approval.command"]
+		XCTAssertTrue(command.waitForExistence(timeout: 5))
+		XCTAssertEqual(command.label, "npm test")
+		XCTAssertGreaterThan(command.frame.height, 0)
+		XCTAssertGreaterThan(command.frame.minY, app.buttons["稍后"].frame.maxY)
+		XCTAssertLessThan(command.frame.maxY, app.buttons["approval.once"].frame.minY)
 		capture("approval")
 		tap("approval.once")
 		tap("确认允许")

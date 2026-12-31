@@ -8,8 +8,16 @@ struct MessageDraft {
 
 	var count: Int { text.utf16.count }
 	var tooLong: Bool { count > Self.limit }
-	var command: Bool { text.first(where: { !$0.isWhitespace }) == "/" }
-	var valid: Bool { !tooLong && !command && text.contains { !$0.isWhitespace } }
+	// A pasted byte order mark is whitespace to JavaScript's trimStart().
+	// Match the relay without modifying the original text or cursor offsets.
+	private var firstContent: Unicode.Scalar? {
+		text.unicodeScalars.first { !$0.properties.isWhitespace && $0.value != 0xFEFF }
+	}
+	var command: Bool { firstContent == "/" }
+	var valid: Bool {
+		guard !tooLong, let firstContent else { return false }
+		return firstContent != "/"
+	}
 }
 
 /// Keep selection when moving between the inline and expanded editors.
@@ -99,6 +107,7 @@ struct MessageComposer: View {
 		}
 		.padding(.horizontal, 14).padding(.vertical, 8)
 		.background(.background)
+		.layoutPriority(1)
 		.sheet(isPresented: $expanded) {
 			NavigationStack {
 				VStack(spacing: 4) {
@@ -271,7 +280,11 @@ private struct PromptField: UIViewRepresentable {
 		if large, let height = proposal.height { return CGSize(width: width, height: height) }
 		let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
 		let maxHeight = min(146, (uiView.font?.lineHeight ?? 22) * 5 + 22)
-		return CGSize(width: width, height: max(44, ceil(min(maxHeight, fitting.height))))
+		// The keyboard can leave less than five lines on a small screen.
+		// Let UITextView scroll inside the proposed height instead of drawing
+		// over the preceding message.
+		let available = min(proposal.height ?? maxHeight, maxHeight)
+		return CGSize(width: width, height: max(44, ceil(min(available, fitting.height))))
 	}
 
 	func updateUIView(_ view: PromptTextView, context: Context) {

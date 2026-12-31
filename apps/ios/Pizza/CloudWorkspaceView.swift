@@ -169,6 +169,7 @@ struct CloudReview: View {
 					} else {
 						Text(verbatim: approval.detail)
 							.font(.system(.subheadline, design: .monospaced)).textSelection(.enabled)
+							.accessibilityIdentifier("approval.command")
 							.lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading)
 							.padding(16).background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
 					}

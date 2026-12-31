@@ -152,6 +152,7 @@ struct CloudView: View {
 
 private struct CloudConversation: View {
 	@Environment(CloudClient.self) private var cloud
+	@Environment(\.dynamicTypeSize) private var typeSize
 	let device: CloudComputer
 	let switchDevice: () -> Void
 	@State private var showWorkspace = false
@@ -303,8 +304,11 @@ private struct CloudConversation: View {
 			Button("切换并查看") { cloud.switchForReview() }
 		} message: { Text("将在电脑上同步切换到「" + (cloud.requestedThread?.label ?? "") + "」。") }
 		.sheet(item: $cloud.review) { item in
+			// A half-height sheet on a short phone can put even a one-line
+			// command entirely behind the decision bar.
+			let needsRoom = typeSize > .large || item.detail.count > 100 || item.detail.contains(where: \.isNewline)
 			CloudReview(approval: item)
-				.presentationDetents(item.detail.count > 240 ? [.large] : [.medium, .large])
+				.presentationDetents(needsRoom ? [.large] : [.height(460), .large])
 				.presentationDragIndicator(.visible)
 		}
 	}
