@@ -1172,6 +1172,21 @@ export async function runRpcModeWithFacade(
 	let detachInput = () => {};
 
 	let interactionDelivery: InteractionDelivery | undefined;
+	let rpcDisposed = false;
+	// Main can be disposed without the process exiting. In particular, an
+	// old mobile host must not keep reconnecting after its session is gone.
+	function disposeRpc(): void {
+		if (rpcDisposed) return;
+		rpcDisposed = true;
+		detachInput();
+		for (const cleanup of signalCleanupHandlers) cleanup();
+		unsubscribe?.();
+		bash?.controller.abort();
+		interactionDelivery?.dispose();
+		radar?.dispose();
+		scheduler.dispose();
+	}
+
 	async function shutdown(exitCode = 0): Promise<never> {
 		if (shuttingDown) {
 			process.exit(exitCode);
@@ -1190,18 +1205,10 @@ export async function runRpcModeWithFacade(
 				new Promise<void>((resolve) => setTimeout(resolve, 3000)),
 			]).catch(() => {});
 		}
-		for (const cleanup of signalCleanupHandlers) {
-			cleanup();
-		}
-		unsubscribe?.();
-		bash?.controller.abort();
-		interactionDelivery?.dispose();
-		radar?.dispose();
-		scheduler.dispose();
+		disposeRpc();
 		await facade.disposeAsync();
 		await ptyServer?.close().catch(() => {});
 		stopChrome();
-		detachInput();
 		process.stdin.pause();
 		process.exit(exitCode);
 	}
@@ -2561,6 +2568,7 @@ export async function runRpcModeWithFacade(
 			["INTENT_TOOL_CALL", "USER_APPROVAL", "USER_REJECTION", "TOOL_EXECUTION_END", "AGENT_TURN_COMPLETED"].includes(event.type)) {
 			// Let the reactor finish registering/clearing its live waiter first.
 			setImmediate(() => {
+				if (rpcDisposed) return;
 				const items = facade.runtime.getRunningSessionIds().flatMap(sessionId =>
 					facade.runtime.pendingApprovalIds(sessionId).map(intentId => ({ sessionId, intentId })));
 				const key = JSON.stringify(items);
@@ -2588,6 +2596,7 @@ export async function runRpcModeWithFacade(
 			process.stdin.off("end", onInputEnd);
 		};
 	})();
+	facade.addDisposer(disposeRpc);
 
 	// Warm the login-shell PATH lazily after startup so the first shell command
 	// doesn't wait on interactive rc files, without stalling initial boot.

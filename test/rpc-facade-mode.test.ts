@@ -164,6 +164,21 @@ describe("runRpcModeWithFacade", () => {
 		]);
 	});
 
+	it("releases the mobile connection and RPC listeners when Main is disposed in process", async () => {
+		const before = [process.listenerCount("SIGTERM"), process.stdin.listenerCount("end")];
+		const attach = vi.spyOn(CloudAccount.prototype, "attachMobile");
+		const facade = createFacade();
+		const mainDir = makeTempDir();
+		initializeMainAgent(mainDir);
+		Object.defineProperty(facade, "mainAgent", { value: { mainDir, memoryDir: join(mainDir, "memory") } });
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const close = vi.spyOn(attach.mock.results[0].value, "close");
+		facade.dispose();
+		expect(close).toHaveBeenCalledOnce();
+		expect([process.listenerCount("SIGTERM"), process.stdin.listenerCount("end")]).toEqual(before);
+	});
+
 	it("reads and toggles the Git co-author default and rejects non-boolean values", async () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
