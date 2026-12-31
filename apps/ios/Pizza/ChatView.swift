@@ -21,10 +21,10 @@ struct ChatView: View {
 				}
 				if session.id == store.main.id && store.localEvents(session).count == 1 && (store.drafts[id] ?? "").isEmpty {
 					Button {
-						store.drafts[id] = "帮我汇总一下任务进度"
+						store.drafts[id] = String(localized: "Summarize my tasks")
 						connection.send(id)
 					} label: {
-						Label("汇总任务进度", systemImage: "list.bullet")
+						Label("Summarize tasks", systemImage: "list.bullet")
 							.font(.subheadline.bold())
 							.padding(.horizontal, 17).frame(minHeight: 44)
 							.background(.orange.opacity(0.10), in: Capsule())
@@ -45,7 +45,7 @@ struct ChatView: View {
 				}
 				if session.id != store.main.id {
 					ToolbarItem(placement: .topBarTrailing) {
-						Button("创建分支", systemImage: "arrow.triangle.branch") {
+						Button("Branch", systemImage: "arrow.triangle.branch") {
 							showBranches = true
 						}
 						.disabled(!connection.canSend)
@@ -56,7 +56,7 @@ struct ChatView: View {
 			.sheet(isPresented: $showBranches) {
 				NavigationStack {
 					List {
-						Section("选择要保留到哪条消息") {
+						Section("Choose the last message to keep") {
 							ForEach(store.transcript(session)) { event in
 								switch event.body {
 								case .user, .assistant:
@@ -75,11 +75,11 @@ struct ChatView: View {
 							}
 						}
 					}
-					.navigationTitle("创建会话分支")
+					.navigationTitle("Branch Conversation")
 					.navigationBarTitleDisplayMode(.inline)
 					.toolbar {
 						ToolbarItem(placement: .cancellationAction) {
-							Button("取消") { showBranches = false }
+							Button("Cancel") { showBranches = false }
 						}
 					}
 				}
@@ -114,7 +114,7 @@ struct ChatView: View {
 								WorkspaceIcon(workspace: task.session.workspace)
 								VStack(alignment: .leading, spacing: 4) {
 									Text(task.session.title).font(.headline).multilineTextAlignment(.leading)
-									Text(task.needsApproval ? "待确认" : "进行中")
+									Text(task.needsApproval ? String(localized: "Needs approval") : String(localized: "In progress"))
 										.font(.footnote)
 										.foregroundStyle(task.needsApproval ? Color.brand : .success)
 								}
@@ -187,7 +187,7 @@ struct ChatView: View {
 
 private extension SessionEvent {
 	var author: String {
-		if case .user = body { return "你" }
+		if case .user = body { return String(localized: "You") }
 		return "Pizza"
 	}
 }

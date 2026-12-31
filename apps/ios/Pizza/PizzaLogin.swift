@@ -19,13 +19,13 @@ enum LoginError: LocalizedError {
 	case cancelled, invalid, different, expired, storage, unavailable, timeout
 	var errorDescription: String? {
 		switch self {
-		case .cancelled: "已取消授权。"
-		case .invalid: "无法验证登录信息，请重新登录。"
-		case .different: "授权账号与当前账号不一致。请切换回原账号，账号未删除。"
-		case .expired: "账号登录已过期，请重新登录。"
-		case .storage: "无法访问此 iPhone 的钥匙串。"
-		case .unavailable: "无法连接 Pizza 账号服务，请稍后再试。"
-		case .timeout: "登录已超时，请重试。"
+		case .cancelled: String(localized: "Sign-in canceled.")
+		case .invalid: String(localized: "Couldn’t verify your sign-in. Please sign in again.")
+		case .different: String(localized: "You authorized a different account. Switch back to the original account. Your account hasn’t been deleted.")
+		case .expired: String(localized: "Your session expired. Sign in again.")
+		case .storage: String(localized: "Can’t access the Keychain on this iPhone.")
+		case .unavailable: String(localized: "Can’t connect to Pizza. Try again later.")
+		case .timeout: String(localized: "Sign-in timed out. Try again.")
 		}
 	}
 }

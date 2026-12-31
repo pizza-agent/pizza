@@ -40,7 +40,17 @@ export function registerPhone({ env, sql }, session, input) {
 	sql.exec("DELETE FROM push_devices WHERE session NOT IN (SELECT digest FROM sessions WHERE expires > ?)", Date.now());
 	if (sql.exec("SELECT count(*) AS n FROM push_devices").one().n >= 16) return { enabled: false, limit: true };
 	sql.exec("INSERT INTO push_devices VALUES (?, ?, ?, ?)", session, input.environment, input.token, Date.now());
+	if (input.alertLanguage === "en" || input.alertLanguage === "zh-Hans") {
+		sql.exec("INSERT INTO push_languages (session, language) VALUES (?, ?)", session, input.alertLanguage);
+	}
 	return { enabled: true };
+}
+
+// Older builds registered without a language and expect the original Chinese alert.
+export function approvalAlert(language) {
+	return language === "en"
+		? { title: "Approval requested", body: "Open Pizza to review the request and allow or deny it." }
+		: { title: "有操作等待审批", body: "打开 Pizza 查看详情并决定是否允许。" };
 }
 
 async function send(account, phone, body, id) {
@@ -86,15 +96,16 @@ export function notifyApproval(account, route) {
 	if (sql.exec("SELECT count(*) AS n FROM push_seen WHERE created > ?", now - 60000).one().n >= 20) return false;
 	const id = hash(JSON.stringify(route));
 	if (!sql.exec("INSERT OR IGNORE INTO push_seen VALUES (?, ?)", id, now).rowsWritten) return false;
-	const phones = sql.exec(`SELECT d.* FROM push_devices d JOIN sessions s ON s.digest = d.session
+	const phones = sql.exec(`SELECT d.*, l.language
+		FROM push_devices d JOIN sessions s ON s.digest = d.session
+		LEFT JOIN push_languages l ON l.session = d.session
 		WHERE s.expires > ? LIMIT 16`, now).toArray();
 	if (phones.length) {
-		const body = JSON.stringify({
-			aps: { alert: { title: "有操作等待审批", body: "打开 Pizza 查看详情并决定是否允许。" }, sound: "default",
-				"thread-id": route.source },
+		const body = phone => JSON.stringify({
+			aps: { alert: approvalAlert(phone.language), sound: "default", "thread-id": route.source },
 			approval: route,
 		});
-		account.ctx.waitUntil(Promise.all(phones.map(phone => send(account, phone, body, id)
+		account.ctx.waitUntil(Promise.all(phones.map(phone => send(account, phone, body(phone), id)
 			.catch(() => console.warn("Approval push failed")))));
 	}
 	return true;

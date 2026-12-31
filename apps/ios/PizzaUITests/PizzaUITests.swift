@@ -23,6 +23,39 @@ final class PizzaUITests: XCTestCase {
 		app.buttons["select.MacBook Pro"].tap()
 	}
 
+	func testLanguageChangeAndEnglishDemo() {
+		XCTAssertTrue(app.buttons["体验演示"].waitForExistence(timeout: 5))
+		app.terminate()
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+		app.launch()
+		XCTAssertTrue(app.buttons["Try the Demo"].waitForExistence(timeout: 5))
+		XCTAssertEqual(app.buttons["login.pizza"].label, "Sign In or Sign Up")
+		XCTAssertEqual(app.descendants(matching: .any)["settings.language"].label, "Change App Language")
+		capture("english-login")
+		app.descendants(matching: .any)["settings.language"].tap()
+		XCTAssertTrue(app.buttons["Open Settings"].waitForExistence(timeout: 3))
+		app.buttons["Cancel"].tap()
+		app.buttons["Try the Demo"].tap()
+		app.buttons["login.Tom"].tap()
+		app.buttons["select.MacBook Pro"].tap()
+		XCTAssertTrue(app.buttons["Review Request"].waitForExistence(timeout: 5))
+		capture("english-home")
+		app.buttons["Review Request"].tap()
+		let approve = app.buttons["Approve Once"]
+		XCTAssertTrue(approve.waitForExistence(timeout: 3))
+		capture("english-review")
+		approve.tap()
+		XCTAssertTrue(app.buttons["Review Request"].waitForNonExistence(timeout: 3))
+		app.buttons["Message Pizza"].tap()
+		app.buttons["Summarize tasks"].tap()
+		let task = app.buttons["report.Speed up the website"]
+		XCTAssertTrue(task.waitForExistence(timeout: 3))
+		capture("english-summary")
+		task.tap()
+		app.buttons["Stop task"].tap()
+		XCTAssertTrue(app.staticTexts["Task stopped"].waitForExistence(timeout: 3))
+	}
+
 	func testReviewAndHistory() {
 		enterLaptop()
 		let review = app.buttons["查看并确认"]

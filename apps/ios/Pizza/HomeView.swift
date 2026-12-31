@@ -12,14 +12,14 @@ struct HomeView: View {
 					if store.offline { OfflineBanner() }
 					if !store.pending.isEmpty {
 						VStack(alignment: .leading, spacing: 13) {
-							Text("待你确认").font(.title3.bold())
+							Text("Needs your approval").font(.title3.bold())
 							ForEach(store.pending) { event in
 								ApprovalCard(event: event, showSession: true) { review = event }
 							}
 						}
 					}
 					VStack(alignment: .leading, spacing: 6) {
-						Text("最近会话").font(.title3.bold())
+						Text("Recent conversations").font(.title3.bold())
 						ForEach(store.recent.filter { session in
 							!store.pending.contains { $0.session == session.id }
 						}) { session in
@@ -52,10 +52,10 @@ private struct Masthead: View {
 
 	private var greeting: String {
 		switch Calendar.current.component(.hour, from: Date()) {
-		case 5..<11: "早上好"
-		case 11..<14: "中午好"
-		case 14..<18: "下午好"
-		default: "晚上好"
+		case 5..<11: String(localized: "Good morning")
+		case 11..<14: String(localized: "Hello")
+		case 14..<18: String(localized: "Good afternoon")
+		default: String(localized: "Good evening")
 		}
 	}
 
@@ -80,7 +80,7 @@ private struct Masthead: View {
 					}
 				}
 				VStack(alignment: .leading, spacing: 10) {
-					Text("\(greeting)，\(store.owner.rawValue)")
+					Text("\(greeting), \(store.owner.rawValue)")
 						.font(.system(.title, design: .rounded, weight: .bold))
 						.tracking(-0.7)
 					Text(summary)
@@ -97,7 +97,7 @@ private struct Masthead: View {
 			NavigationLink(value: Route.chat(store.main.id)) {
 				HStack(spacing: 12) {
 					Image(systemName: "sparkles").font(.title3.weight(.medium)).foregroundStyle(Color.brand)
-					Text("给 Pizza 发消息…").foregroundStyle(.secondary)
+					Text("Message Pizza…").foregroundStyle(.secondary)
 					Spacer()
 					Image(systemName: "arrow.up")
 						.font(.body.bold()).foregroundStyle(Color.canvas)
@@ -111,7 +111,7 @@ private struct Masthead: View {
 				.shadow(color: .black.opacity(0.065), radius: 9, y: 4)
 			}
 			.buttonStyle(.plain)
-			.accessibilityLabel("给 Pizza 发消息")
+			.accessibilityLabel("Message Pizza")
 		}
 		.padding(.horizontal, 20)
 		.background {
@@ -125,10 +125,10 @@ private struct Masthead: View {
 	}
 
 	private var summary: String {
-		if store.offline { return "上次同步的会话" }
-		if store.pending.isEmpty { return store.running.isEmpty ? "所有任务都已处理" : "\(store.running.count) 个任务进行中" }
-		if store.running.isEmpty { return "\(store.pending.count) 项操作待确认" }
-		return "\(store.running.count) 个任务进行中 · \(store.pending.count) 项待确认"
+		if store.offline { return String(localized: "Last synced conversations") }
+		if store.pending.isEmpty { return store.running.isEmpty ? String(localized: "All caught up") : String(localized: "\(store.running.count) in progress") }
+		if store.running.isEmpty { return String(localized: "\(store.pending.count) awaiting review") }
+		return String(localized: "\(store.running.count) running · \(store.pending.count) pending")
 	}
 }
 

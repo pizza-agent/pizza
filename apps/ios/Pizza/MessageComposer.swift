@@ -60,26 +60,26 @@ struct MessageComposer: View {
 	private var draft: MessageDraft { MessageDraft(text: text) }
 	private var canSend: Bool { connected && !running && !pendingApproval && !waiting && !marking && draft.valid }
 	private var placeholder: String {
-		if !connected { return "离线，可继续编辑草稿" }
-		if running || pendingApproval { return "先写下一条消息…" }
-		return "给 Pizza 发消息"
+		if !connected { return String(localized: "Offline. Keep writing your draft") }
+		if running || pendingApproval { return String(localized: "Draft your next message…") }
+		return String(localized: "Message Pizza")
 	}
 
 	var body: some View {
 		VStack(spacing: 6) {
 			if running {
 				HStack {
-					Label(pendingApproval ? "等待审批" : "正在处理", systemImage: pendingApproval ? "shield" : "waveform")
+					Label(pendingApproval ? String(localized: "Awaiting approval") : String(localized: "Working"), systemImage: pendingApproval ? "shield" : "waveform")
 						.foregroundStyle(.secondary)
 					Spacer()
 					if let stop {
 						Button(action: stop) {
-							Label("停止", systemImage: "stop.fill")
+							Label("Stop", systemImage: "stop.fill")
 								.padding(.horizontal, 12).padding(.vertical, 6)
 								.background(Color.primary.opacity(0.065), in: Capsule())
 								.frame(minHeight: 40).contentShape(Rectangle())
 						}
-						.accessibilityLabel("停止任务")
+						.accessibilityLabel("Stop task")
 						.disabled(!connected || waiting)
 					}
 				}
@@ -122,12 +122,12 @@ struct MessageComposer: View {
 				.toolbar {
 					ToolbarItem(placement: .principal) {
 						VStack(spacing: 2) {
-							Text("编辑消息").font(.headline)
+							Text("Edit Message").font(.headline)
 							Text(destination).font(.caption).foregroundStyle(.secondary).lineLimit(1)
 						}
 					}
 					ToolbarItem(placement: .confirmationAction) {
-						Button("完成") { expanded = false }
+						Button("Done") { expanded = false }
 					}
 				}
 			}
@@ -160,7 +160,7 @@ struct MessageComposer: View {
 		}
 		.buttonStyle(.plain).foregroundStyle(.secondary)
 		.disabled(marking || sending)
-		.accessibilityLabel("展开编辑").accessibilityIdentifier("composer.expand")
+		.accessibilityLabel("Expand editor").accessibilityIdentifier("composer.expand")
 	}
 
 	private func tools(large: Bool) -> some View {
@@ -173,7 +173,7 @@ struct MessageComposer: View {
 					.frame(width: 44, height: 44).contentShape(Rectangle())
 			}
 			.disabled(marking || sending)
-			.accessibilityLabel("插入代码块").accessibilityIdentifier("composer.code")
+			.accessibilityLabel("Insert code block").accessibilityIdentifier("composer.code")
 			if !large { expandButton }
 			Spacer(minLength: 2)
 			if large || draft.count >= 3600 {
@@ -188,7 +188,7 @@ struct MessageComposer: View {
 				} label: {
 					Image(systemName: "keyboard.chevron.compact.down")
 						.frame(width: 44, height: 44).contentShape(Rectangle())
-				}.accessibilityLabel("收起键盘").accessibilityIdentifier("composer.dismiss")
+				}.accessibilityLabel("Dismiss keyboard").accessibilityIdentifier("composer.dismiss")
 			}
 			sendButton
 		}
@@ -197,10 +197,10 @@ struct MessageComposer: View {
 
 	@ViewBuilder private var validation: some View {
 		if draft.tooLong {
-			Text("超出 \(draft.count - MessageDraft.limit) 个字符，请精简后发送。")
+			Text("Shorten your message by \(draft.count - MessageDraft.limit) characters.")
 				.font(.caption).foregroundStyle(.red).accessibilityIdentifier("composer.limit")
 		} else if draft.command {
-			Text("手机暂不支持斜杠命令，请用文字描述任务。")
+			Text("Slash commands aren’t available on iPhone. Describe the task in a message.")
 				.font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("composer.command")
 		}
 	}
@@ -225,7 +225,7 @@ struct MessageComposer: View {
 			}.frame(width: 44, height: 44).contentShape(Circle())
 		}
 		.buttonStyle(.plain)
-		.accessibilityLabel(sending ? "正在发送" : "发送消息")
+		.accessibilityLabel(sending ? String(localized: "Sending") : String(localized: "Send message"))
 		.disabled(!canSend)
 		.animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: canSend)
 	}

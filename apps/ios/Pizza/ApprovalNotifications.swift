@@ -88,18 +88,18 @@ final class ApprovalNotifications: NSObject, UIApplicationDelegate, UNUserNotifi
 				let ready = try await client.registerPush(hex, environment: Self.environment)
 				guard !Task.isCancelled, client.user?.id == account else { return }
 				enabled = ready
-				issue = ready ? nil : "云端推送暂不可用，打开 Pizza 时仍会显示审批提醒。"
+				issue = ready ? nil : String(localized: "Push notifications are unavailable. You’ll still see approval requests while Pizza is open.")
 			} catch {
 				guard !Task.isCancelled, client.user?.id == account else { return }
 				enabled = false
-				issue = "未能连接通知服务，请稍后重试。"
+				issue = String(localized: "Couldn’t connect to the notification service. Try again later.")
 			}
 		}
 	}
 
 	func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
 		enabled = false
-		issue = "无法注册 Apple 推送，请检查网络和设备的推送配置。"
+		issue = String(localized: "Couldn’t register for push notifications. Check your connection and notification settings.")
 	}
 
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -129,13 +129,20 @@ struct NotificationSettings: View {
 	@Environment(\.dismiss) private var dismiss
 	@Environment(\.openURL) private var openURL
 
+	private var actionTitle: String {
+		if alerts.permission == .denied || alerts.enabled { return String(localized: "Open Notification Settings") }
+		if alerts.permission == .notDetermined { return String(localized: "Allow Notifications") }
+		return String(localized: "Reconnect")
+	}
+
 	var body: some View {
 		VStack(spacing: 18) {
 			Image(systemName: alerts.enabled ? "bell.badge.fill" : "bell")
 				.font(.system(size: 28)).foregroundStyle(Color.brand)
 				.frame(width: 64, height: 64).background(Color.brand.opacity(0.1), in: Circle())
-			Text(alerts.enabled ? "审批通知已开启" : "审批通知").font(.title2.bold())
-			Text(alerts.issue ?? "电脑有操作等待审批时，锁屏也能收到提醒。点开通知查看详情，命令和文件内容仅在 App 内显示。")
+			Text(alerts.enabled ? String(localized: "Approval notifications are on") : String(localized: "Approval notifications"))
+				.font(.title2.bold()).multilineTextAlignment(.center)
+			Text(alerts.issue ?? String(localized: "Get approval requests on your Lock Screen. Tap a notification to review it in Pizza. Commands and file contents stay in the app."))
 				.font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(4)
 			Button {
 				if alerts.permission == .denied || alerts.enabled {
@@ -144,9 +151,9 @@ struct NotificationSettings: View {
 					Task { await alerts.refresh(request: true) }
 				}
 			} label: {
-				Text(alerts.permission == .denied || alerts.enabled ? "前往系统通知设置" : alerts.permission == .notDetermined ? "允许通知" : "重新连接")
+				Text(actionTitle)
 			}.buttonStyle(PrimaryButton())
-			Button("完成") { dismiss() }.font(.subheadline)
+			Button("Done") { dismiss() }.font(.subheadline)
 		}
 		.padding(24).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
 	}

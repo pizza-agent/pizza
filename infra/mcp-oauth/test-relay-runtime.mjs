@@ -64,8 +64,12 @@ export async function testRelay(runtime, api, proof) {
 	const sleepy = await login("device-sleepy"), lost = await login("device-lost");
 	await api("push", {}, null, 401);
 	await api("push", { enabled: true, token: "bad", environment: "production" }, sleepy, 400);
-	const register = (session, byte, environment = "sandbox") => api("push", { enabled: true, token: byte.repeat(32), environment }, session);
-	await register(sleepy, "bb");
+	const register = (session, byte, environment = "sandbox", alertLanguage) =>
+		api("push", { enabled: true, token: byte.repeat(32), environment, alertLanguage }, session);
+	await register(sleepy, "bb", "sandbox", "zh-Hans");
+	await register(sleepy, "bb", "sandbox", "en");
+	// A token re-registered from an older build must drop the prior language.
+	await register(lost, "aa", "production", "en");
 	await register(lost, "aa", "production");
 	await register(unrelated, "cc");
 	const source = await open("desktop", a);
@@ -81,8 +85,12 @@ export async function testRelay(runtime, api, proof) {
 	assert.equal(pushed.length, 2);
 	const sandbox = pushed.find(p => p.url === "https://api.sandbox.push.apple.com/3/device/" + "bb".repeat(32));
 	assert.deepEqual(sandbox.payload.approval, { ...alert, source: sender.source });
+	assert.deepEqual(sandbox.payload.aps.alert, {
+		title: "Approval requested", body: "Open Pizza to review the request and allow or deny it.",
+	});
 	assert.doesNotMatch(JSON.stringify(sandbox.payload), /private|fake/);
-	assert.ok(pushed.some(p => p.url === "https://api.push.apple.com/3/device/" + "aa".repeat(32)));
+	const legacy = pushed.find(p => p.url === "https://api.push.apple.com/3/device/" + "aa".repeat(32));
+	assert.deepEqual(legacy.payload.aps.alert, { title: "有操作等待审批", body: "打开 Pizza 查看详情并决定是否允许。" });
 	await api("logout", {}, sleepy);
 	await phone.next("devices");
 	source.send({ ...frame, intentId: "next" });

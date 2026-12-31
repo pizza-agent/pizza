@@ -168,7 +168,7 @@ final class DemoStore: Identifiable {
 	func fork(_ parent: Session, at event: SessionEvent) -> Session? {
 		let messages = transcript(parent)
 		guard let index = messages.firstIndex(where: { $0.id == event.id }) else { return nil }
-		let session = Session(parent.workspace, "\(parent.title) · 分支", history: Array(messages[...index]))
+		let session = Session(parent.workspace, String(localized: "\(parent.title) · Branch"), history: Array(messages[...index]))
 		sessions.append(session)
 		append(.fork(parent: parent.id, event: event.id), to: session)
 		return session
@@ -181,13 +181,14 @@ final class DemoStore: Identifiable {
 		drafts[session.id] = ""
 		append(.user(text), to: session)
 		// A local projection is useful in the demo without pretending to call a model.
-		if session.id == main.id && (text.contains("进度") || text.contains("任务") || text.contains("确认")) {
+		let topics = ["进度", "任务", "确认", "task", "progress", "approval", "status"]
+		if session.id == main.id && topics.contains(where: text.localizedCaseInsensitiveContains) {
 			let waiting = pending.compactMap { self.session($0.session) }
 			let tasks = waiting.map { TaskLink(session: $0, needsApproval: true) }
 				+ running.map { TaskLink(session: $0, needsApproval: false) }
 			append(.report(tasks), to: session)
 		} else {
-			append(.assistant("消息已留在这段演示会话里。当前未连接真实的 Pizza，消息不会发送到电脑。"), to: session)
+			append(.assistant(String(localized: "This message stays in the demo. It won’t be sent to a computer.")), to: session)
 		}
 	}
 
@@ -201,46 +202,46 @@ final class DemoStore: Identifiable {
 			append(body, to: session, at: now.addingTimeInterval(-Double(minutes * 60)))
 		}
 
-		seed(main, 240, .assistant("这里是 \(computer.rawValue) 上的 Pizza。我可以帮你汇总这台电脑上各个工作区的任务。"))
+		seed(main, 240, .assistant(String(localized: "This is Pizza on \(computer.rawValue). I can summarize tasks across workspaces on this computer.")))
 		switch computer {
 		case .mini:
-			let build = Session(.builds, "构建 macOS 安装包")
-			let checks = Session(.runtime, "检查离线测试结果")
+			let build = Session(.builds, String(localized: "Build the macOS installer"))
+			let checks = Session(.runtime, String(localized: "Review offline test results"))
 			sessions += [build, checks]
-			seed(checks, 53, .user("检查昨晚的离线测试结果。"))
-			seed(checks, 46, .assistant("测试已全部通过，报告保存在本机。"))
-			seed(build, 16, .user("为桌面端生成一份测试安装包。"))
-			seed(build, 12, .command("npm run build", result: "前端构建完成"))
-			seed(build, 4, .running("正在打包桌面应用"))
+			seed(checks, 53, .user(String(localized: "Check last night’s offline test results.")))
+			seed(checks, 46, .assistant(String(localized: "All tests passed. I saved the report on this computer.")))
+			seed(build, 16, .user(String(localized: "Build a test installer for the desktop app.")))
+			seed(build, 12, .command("npm run build", result: String(localized: "Frontend build complete")))
+			seed(build, 4, .running(String(localized: "Packaging the desktop app")))
 			return
 		case .office:
-			let alerts = Session(.monitor, "整理告警周报")
+			let alerts = Session(.monitor, String(localized: "Prepare a weekly alert report"))
 			sessions.append(alerts)
-			seed(alerts, 226, .user("按服务整理过去一周的告警记录。"))
-			seed(alerts, 183, .assistant("已将告警按服务分组，周报已保存。"))
+			seed(alerts, 226, .user(String(localized: "Group last week’s alerts by service.")))
+			seed(alerts, 183, .assistant(String(localized: "I grouped the alerts by service and saved the weekly report.")))
 			return
 		case .studio:
-			let project = Session(.site, "检查文档链接")
+			let project = Session(.site, String(localized: "Check documentation links"))
 			sessions.append(project)
-			seed(project, 10, .user("检查文档中是否有失效链接。"))
-			seed(project, 5, .assistant("已完成检查，所有内部链接均可访问。"))
+			seed(project, 10, .user(String(localized: "Check for broken links in the docs.")))
+			seed(project, 5, .assistant(String(localized: "All internal links are working.")))
 			return
 		case .laptop: break
 		}
-		let restore = Session(.runtime, "修复会话恢复问题")
-		let loading = Session(.site, "优化官网首屏加载")
-		let webhook = Session(.monitor, "排查告警重复推送")
-		let notes = Session(.runtime, "整理版本更新日志")
+		let restore = Session(.runtime, String(localized: "Fix conversation restore"))
+		let loading = Session(.site, String(localized: "Speed up the website"))
+		let webhook = Session(.monitor, String(localized: "Investigate duplicate alerts"))
+		let notes = Session(.runtime, String(localized: "Draft release notes"))
 		sessions += [restore, loading, webhook, notes]
-		seed(notes, 61, .user("把最近的提交整理成更新日志。"))
-		seed(notes, 58, .command("git log -10 --oneline", result: "已读取最近 10 条提交"))
-		seed(notes, 42, .assistant("更新日志已整理好。这个版本支持并行会话，切换工作区时，之前的任务也能继续运行。"))
-		seed(webhook, 23, .user("为什么同一条告警会推送两次？"))
-		seed(webhook, 21, .assistant("两次推送的事件 ID 相同。我会检查重试时是否漏掉了去重。"))
-		seed(restore, 18, .user("重启后会打开错误的会话。修好后跑一下测试，推到新分支。"))
-		seed(restore, 16, .assistant("找到了。恢复时总是打开列表第一项，忽略了上次选中的会话。我会先按 ID 找回它，找不到时再打开第一项。"))
-		seed(restore, 14, .command("_read src/restore.ts", result: "已读取恢复逻辑"))
-		seed(loading, 12, .user("检查官网首屏，看看有哪些资源可以延迟加载。"))
+		seed(notes, 61, .user(String(localized: "Turn the latest commits into release notes.")))
+		seed(notes, 58, .command("git log -10 --oneline", result: String(localized: "Read the last 10 commits")))
+		seed(notes, 42, .assistant(String(localized: "The release notes are ready. This version supports parallel conversations. Tasks keep running when you switch workspaces.")))
+		seed(webhook, 23, .user(String(localized: "Why did the same alert arrive twice?")))
+		seed(webhook, 21, .assistant(String(localized: "Both notifications have the same event ID. I’ll check how retries handle duplicates.")))
+		seed(restore, 18, .user(String(localized: "After a restart, the wrong conversation opens. Fix it, run the tests and push to a new branch.")))
+		seed(restore, 16, .assistant(String(localized: "Found it. Pizza always opens the first conversation when it starts. I’ll look up the last one by ID and use the first only if it’s missing.")))
+		seed(restore, 14, .command("_read src/restore.ts", result: String(localized: "Read the restore logic")))
+		seed(loading, 12, .user(String(localized: "Check which resources can load later on the home page.")))
 		seed(restore, 11, .changes([
 			FileChange(path: "src/restore.ts", start: 12, lines: [
 				" const list = state.sessions",
@@ -258,15 +259,15 @@ final class DemoStore: Identifiable {
 				"+})",
 			]),
 		]))
-		seed(loading, 10, .assistant("演示视频占了首屏大部分流量。我把它改为点击后加载，再对比两次构建的资源大小。"))
-		seed(restore, 9, .command("npm test -- restore", result: "8 项测试全部通过"))
-		seed(webhook, 8, .command("_read AlertDispatcher.java", result: "已定位重试入口"))
-		seed(webhook, 6, .running("正在分析重试日志"))
-		seed(restore, 5, .assistant("已修复并通过 8 项测试。改动已提交到本地分支 fix/restore，推送前需要你确认。"))
-		seed(loading, 4, .command("npm run build", result: "构建成功"))
-		seed(loading, 3, .running("正在对比构建产物"))
-		seed(restore, 2, .approval("推送分支到 GitHub", command: "git push origin fix/restore",
-			effect: "将本地的 1 个提交推送到 pizza-agent/pizza 的 fix/restore 分支。协作者将能看到这些改动。"))
+		seed(loading, 10, .assistant(String(localized: "The demo video accounted for most of the initial download. I changed it to load on click. I’ll compare the two builds.")))
+		seed(restore, 9, .command("npm test -- restore", result: String(localized: "All 8 tests passed")))
+		seed(webhook, 8, .command("_read AlertDispatcher.java", result: String(localized: "Found the retry logic")))
+		seed(webhook, 6, .running(String(localized: "Analyzing retry logs")))
+		seed(restore, 5, .assistant(String(localized: "Fixed. All 8 tests passed. I committed the change locally on fix/restore. I need your approval to push it.")))
+		seed(loading, 4, .command("npm run build", result: String(localized: "Build succeeded")))
+		seed(loading, 3, .running(String(localized: "Comparing build output")))
+		seed(restore, 2, .approval(String(localized: "Push branch to GitHub"), command: "git push origin fix/restore",
+			effect: String(localized: "This will push one local commit to the fix/restore branch of pizza-agent/pizza. Collaborators will be able to see the changes.")))
 	}
 }
 
@@ -275,13 +276,13 @@ extension SessionEvent {
 		switch body {
 		case .user(let text), .assistant(let text), .running(let text): text
 		case .report(let tasks):
-			tasks.isEmpty ? "目前没有进行中或待确认的任务。" : "有 \(tasks.count) 个任务，点开就能接着处理。"
+			tasks.isEmpty ? String(localized: "No tasks are running or waiting for approval.") : String(localized: "You have \(tasks.count) tasks. Tap one to continue.")
 		case .command(_, let result): result
-		case .changes(let files): "修改了 \(files.count) 个文件"
+		case .changes(let files): String(localized: "Changed \(files.count) files")
 		case .approval(let title, _, _): title
-		case .decision(_, let allowed): allowed ? "已批准本次推送" : "已拒绝推送，保留本地提交"
-		case .stopped: "已停止任务"
-		case .fork: "已从历史消息创建分支"
+		case .decision(_, let allowed): allowed ? String(localized: "Push approved") : String(localized: "Push denied. The commit is still on your computer.")
+		case .stopped: String(localized: "Task stopped")
+		case .fork: String(localized: "Branched from an earlier message")
 		}
 	}
 }

@@ -17,15 +17,15 @@ struct CloudView: View {
 							HStack(spacing: 12) {
 								Image(systemName: "shield.lefthalf.filled").font(.title2).foregroundStyle(Color.brand)
 								VStack(alignment: .leading, spacing: 3) {
-									Text("有操作等待审批").font(.headline)
-									Text(host.name + " · 点按查看").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+									Text("Approval requested").font(.headline)
+									Text("\(host.name) · Tap to review").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
 								}
 								Spacer()
 							}.contentShape(Rectangle())
 						}.accessibilityIdentifier("cloud.alert")
 						Button { cloud.dismissBanner() } label: {
 							Image(systemName: "xmark").frame(width: 44, height: 44)
-						}.accessibilityLabel("关闭提醒")
+						}.accessibilityLabel("Dismiss notification")
 					}.buttonStyle(.plain).padding(.leading, 18).padding(.vertical, 12).padding(.trailing, 6)
 						.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
 						.shadow(color: .black.opacity(0.12), radius: 10, y: 4)
@@ -55,7 +55,7 @@ struct CloudView: View {
 					PizzaPet().frame(width: 48, height: 48).background(.background, in: Circle())
 					VStack(alignment: .leading, spacing: 3) {
 						Text(cloud.user?.displayName ?? "Pizza").font(.headline)
-						Text("Pizza 账号").font(.footnote).foregroundStyle(.secondary)
+						Text("Pizza account").font(.footnote).foregroundStyle(.secondary)
 					}
 					Spacer()
 					Button { showNotifications = true } label: {
@@ -63,7 +63,7 @@ struct CloudView: View {
 							.frame(width: 44, height: 44).background(.background, in: Circle())
 					}
 					.buttonStyle(.plain)
-					.accessibilityLabel("审批通知")
+					.accessibilityLabel("Approval notifications")
 					.accessibilityIdentifier("cloud.notifications")
 					.sheet(isPresented: $showNotifications) { NotificationSettings() }
 					Button { showAccount = true } label: {
@@ -71,24 +71,24 @@ struct CloudView: View {
 							.frame(width: 44, height: 44).background(.background, in: Circle())
 					}
 					.buttonStyle(.plain)
-					.accessibilityLabel("账号与隐私")
+					.accessibilityLabel("Account & Privacy")
 					.accessibilityIdentifier("cloud.account")
 					.sheet(isPresented: $showAccount) { CloudAccountView() }
 				}
 				VStack(alignment: .leading, spacing: 7) {
-					Text(cloud.selected == nil ? "我的电脑" : "切换电脑").font(.largeTitle.bold())
-					Label(cloud.online ? "\(cloud.computers.count) 台在线 · 云端已连接" : "等待云端转发服务",
+					Text(cloud.selected == nil ? String(localized: "My Computers") : String(localized: "Switch Computer")).font(.largeTitle.bold())
+					Label(cloud.online ? String(localized: "\(cloud.computers.count) online · Connected to Pizza Cloud") : String(localized: "Waiting for Pizza Cloud"),
 						  systemImage: cloud.online ? "checkmark.icloud" : "icloud.slash")
 						.font(.subheadline).foregroundStyle(.secondary)
 				}
 				if !cloud.online || cloud.computers.isEmpty {
 					VStack(spacing: 12) {
 						PizzaDesk()
-						Text(cloud.online ? "暂无在线电脑" : "正在连接 Pizza 云端").font(.headline)
+						Text(cloud.online ? String(localized: "No computers online") : String(localized: "Connecting to Pizza Cloud")).font(.headline)
 						if !cloud.online {
-							Text("请检查网络连接，或下拉刷新。")
+							Text("Check your connection or pull down to refresh.")
 								.font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-							Button("重新连接") { Task { await cloud.refresh() } }.buttonStyle(PrimaryButton())
+							Button("Reconnect") { Task { await cloud.refresh() } }.buttonStyle(PrimaryButton())
 						}
 					}
 					.frame(maxWidth: .infinity)
@@ -110,7 +110,7 @@ struct CloudView: View {
 										}
 									VStack(alignment: .leading, spacing: 5) {
 										Text(device.name).font(.headline).lineLimit(2)
-										Text(device.system + (current ? " · 当前电脑" : " · 在线"))
+										Text(current ? String(localized: "\(device.system) · Current") : String(localized: "\(device.system) · Online"))
 											.font(.subheadline).foregroundStyle(.secondary)
 									}
 									Spacer()
@@ -128,15 +128,15 @@ struct CloudView: View {
 					CloudUsageView(days: days)
 				}
 				if cloud.computers.isEmpty {
-					Text("在电脑上用同一账号登录 Pizza，前往「账号与用量」，打开「允许手机访问」。")
+					Text("Sign in to Pizza on your computer with the same account. Go to “Account & usage” and turn on “Allow phone access”.")
 						.font(.footnote).foregroundStyle(.secondary).lineSpacing(4)
 				} else {
 					DisclosureGroup {
-						Text("在另一台电脑用同一账号登录 Pizza，前往「账号与用量」，打开「允许手机访问」。任务在所选电脑上运行。")
+						Text("On another computer, sign in to Pizza with the same account. Go to “Account & usage” and turn on “Allow phone access”. Tasks run on the computer you select.")
 							.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
 							.font(.footnote).foregroundStyle(.secondary).lineSpacing(4)
 					} label: {
-						Label("连接其他电脑", systemImage: "plus.circle").font(.subheadline.weight(.medium))
+						Label("Connect another computer", systemImage: "plus.circle").font(.subheadline.weight(.medium))
 					}.padding(.horizontal, 4)
 				}
 				if let notice = cloud.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
@@ -165,7 +165,7 @@ private struct CloudConversation: View {
 			HStack {
 				Button { cloud.select(nil) } label: {
 					Image(systemName: "chevron.left").frame(width: 44, height: 44)
-				}.accessibilityLabel("返回我的电脑")
+				}.accessibilityLabel("Back to My Computers")
 				Spacer()
 				Button {
 					composing = false
@@ -192,7 +192,7 @@ private struct CloudConversation: View {
 					} label: {
 						Image(systemName: "square.grid.2x2").font(.title3).frame(width: 44, height: 44)
 							.background(Color.canvas.opacity(0.8), in: Circle())
-					}.accessibilityLabel("工作区").accessibilityIdentifier("cloud.workspaces")
+					}.accessibilityLabel("Workspaces").accessibilityIdentifier("cloud.workspaces")
 				}
 			}.buttonStyle(.plain).padding(12).background(headerColor)
 			if let chat = cloud.chat {
@@ -203,7 +203,7 @@ private struct CloudConversation: View {
 							composing = false
 							showWorkspace = true
 						} label: {
-							Label(cloud.otherPending > 0 ? "工作区 · \(cloud.otherPending)" : "工作区", systemImage: cloud.otherPending > 0 ? "shield.lefthalf.filled" : "folder").font(.subheadline.weight(.medium))
+							Label(cloud.otherPending > 0 ? String(localized: "Workspaces · \(cloud.otherPending)") : String(localized: "Workspaces"), systemImage: cloud.otherPending > 0 ? "shield.lefthalf.filled" : "folder").font(.subheadline.weight(.medium))
 						}
 						.accessibilityIdentifier("cloud.workspaces")
 						Divider().frame(height: 16)
@@ -213,10 +213,10 @@ private struct CloudConversation: View {
 							showWorkspace = true
 						} label: {
 							HStack {
-								Text(cloud.thread?.label ?? "当前会话").lineLimit(1).foregroundStyle(Color.primary)
+								Text(cloud.thread?.label ?? String(localized: "Current conversation")).lineLimit(1).foregroundStyle(Color.primary)
 								Spacer()
 								if let pending = chat.sessions?.filter({ $0.id != chat.sessionId }).reduce(0, { $0 + $1.pending }), pending > 0 {
-									Text("\(pending) 待审批").foregroundStyle(Color.brand)
+									Text("\(pending) pending").foregroundStyle(Color.brand)
 								}
 								Image(systemName: "chevron.up.chevron.down")
 							}.font(.subheadline).foregroundStyle(Color.secondary).frame(minHeight: 44).contentShape(Rectangle())
@@ -227,7 +227,7 @@ private struct CloudConversation: View {
 				MessageTimeline(revision: chat.messages.last?.text, composing: $composing) {
 					if chat.messages.isEmpty {
 						PizzaDesk().frame(maxWidth: .infinity)
-						Text("把任务交给这台电脑上的 Pizza。").frame(maxWidth: .infinity).foregroundStyle(.secondary)
+						Text("Send a task to Pizza on this computer.").frame(maxWidth: .infinity).foregroundStyle(.secondary)
 					}
 					ForEach(Array(chat.messages.enumerated()), id: \.offset) { _, message in
 						let mine = message.role == "user"
@@ -252,12 +252,12 @@ private struct CloudConversation: View {
 									HStack(spacing: 12) {
 										Image(systemName: "shield.lefthalf.filled").font(.title2).foregroundStyle(Color.brand)
 										VStack(alignment: .leading, spacing: 4) {
-											Text("等待审批 · \(item.action)").font(.subheadline.bold())
-											Text(verbatim: item.desktopOnly ? "需要在电脑上核对" : item.detail)
+											Text("Review · \(item.action)").font(.subheadline.bold())
+											Text(verbatim: item.desktopOnly ? String(localized: "Review on your computer") : item.detail)
 												.font(.caption.monospaced()).lineLimit(1).foregroundStyle(.secondary)
 										}
 										Spacer()
-										Text("查看").font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
+										Text("Review").font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
 									}
 									.padding(14).background(Color.brand.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
 								}.buttonStyle(.plain).padding(.horizontal, 14).accessibilityIdentifier("cloud.approval." + item.id)
@@ -269,17 +269,17 @@ private struct CloudConversation: View {
 				}
 			} else if cloud.unavailable {
 				Spacer()
-				ContentUnavailableView("暂时无法打开工作区", systemImage: "folder.badge.questionmark",
-					description: Text("请确认电脑上的项目仍可用，或切换到其他工作区。"))
-				Button("重试") { cloud.select(device, workspace: cloud.workspace) }
+				ContentUnavailableView("Can’t open this workspace", systemImage: "folder.badge.questionmark",
+					description: Text("Check that the project is still available on your computer or switch workspaces."))
+				Button("Try Again") { cloud.select(device, workspace: cloud.workspace) }
 				Spacer()
 			} else if cloud.connected {
 				Spacer()
-				ProgressView("正在读取本机对话…")
+				ProgressView("Loading conversation…")
 				Spacer()
 			} else { Spacer() }
 			if !cloud.connected {
-				Button("电脑已断开，切换电脑", action: switchDevice).font(.subheadline).padding()
+				Button("Disconnected. Switch computers", action: switchDevice).font(.subheadline).padding()
 			}
 			if let notice = cloud.notice {
 				Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
@@ -299,10 +299,10 @@ private struct CloudConversation: View {
 		.sheet(isPresented: $showWorkspace) {
 			CloudWorkspaceView(showSessions: sessions).presentationDragIndicator(.visible)
 		}
-		.alert("切换到待审批会话？", isPresented: Binding(get: { cloud.requestedThread != nil }, set: { _ in })) {
-			Button("取消", role: .cancel) { cloud.cancelTarget() }
-			Button("切换并查看") { cloud.switchForReview() }
-		} message: { Text("将在电脑上同步切换到「" + (cloud.requestedThread?.label ?? "") + "」。") }
+		.alert("Switch to the conversation awaiting approval?", isPresented: Binding(get: { cloud.requestedThread != nil }, set: { _ in })) {
+			Button("Cancel", role: .cancel) { cloud.cancelTarget() }
+			Button("Switch and Review") { cloud.switchForReview() }
+		} message: { Text("This will also switch to “\(cloud.requestedThread?.label ?? "")” on your computer.") }
 		.sheet(item: $cloud.review) { item in
 			// A half-height sheet on a short phone can put even a one-line
 			// command entirely behind the decision bar.

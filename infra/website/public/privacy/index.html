@@ -22,7 +22,7 @@
 <p>在电脑上开启「允许手机访问」后，同一账号下的设备可查看工作区和近期对话，发起或停止任务，处理单次审批。Cloudflare 通过 TLS 转发电脑名称、系统、工作区与会话信息、消息、命令和审批决定。中转服务可以读取转发内容，不提供端到端加密。聊天正文不写入 Pizza 云端账号数据库。连接附件在连接期间保存路由信息。</p>
 <p>任务由电脑执行。电脑会按你选择的模型、工具和权限向相应服务发送任务所需的内容，可能包括代码、文件片段和工具结果。请只提交有权分享的内容。电脑上的原始记录按本地设置保存，同一系统用户下可能共享工作区。</p>
 <h2>通知和数据控制</h2>
-<p>启用审批通知后，Pizza 保存设备推送令牌，将提醒和定位标识交给 Apple 推送通知服务。通知不含命令、路径或聊天正文。在系统设置中关闭通知并重新打开 App，可撤销登记。退出登录会撤销该会话的推送登记。离线退出时，云端会话可能保留到过期。</p>
+<p>启用审批通知后，Pizza 保存设备推送令牌和当前 App 语言，以该语言发送审批提醒。提醒和定位标识由 Apple 推送通知服务分发。通知不含命令、路径或聊天正文。在系统设置中关闭通知并重新打开 App，可撤销登记。退出登录会撤销该会话的推送登记。离线退出时，云端会话可能保留到过期。</p>
 <p>关闭电脑上的手机访问即可断开转发。手机草稿只保留在内存中。Pizza 不将这些数据出售或用于跨应用广告追踪。</p>
 <h2>删除账号</h2>
 <p>在 iPhone「我的电脑 → 账号与隐私 → 删除账号」或桌面端「账号与用量 → 编辑资料 → 注销账号」重新授权后，Pizza 会删除 Clerk 身份、云端资料、统计和推送登记，撤销所有设备会话。服务会保留防止旧请求恢复已删账号的标记。电脑里的本地项目、对话、设置和第三方服务的记录需另行管理。</p>
@@ -39,7 +39,7 @@
 <p>Allowing phone access lets devices on the same account view projects and recent conversations, start or stop tasks and review individual actions. Cloudflare relays computer names, operating systems, workspace and session information, messages, commands and decisions over TLS. The relay can read this traffic. It is not end-to-end encrypted. Pizza does not store conversation bodies in its cloud account database. Routing information is held for the connection.</p>
 <p>Your computer runs tasks. Depending on the models, tools and permissions you choose, their providers may receive prompts, code, file excerpts or tool output. Only share content you are authorized to send. Local history follows desktop settings. People sharing an operating system profile may share local workspaces.</p>
 <h2>Notifications and control</h2>
-<p>With alerts enabled, Pizza stores a device token and sends generic reminders and routing IDs through Apple Push Notification service. Alerts omit commands, paths and chat text. Turn off notifications and reopen the app to unregister. Signing out revokes that session’s registration. Offline sessions may remain valid until expiry. Disable phone access on the desktop to disconnect. Drafts stay in memory. Pizza does not sell this data or use it for cross-app ad tracking.</p>
+<p>With alerts enabled, Pizza stores a device token and the current app language to send reminders in that language. Apple Push Notification service delivers these reminders and routing IDs. Alerts omit commands, paths and chat text. Turn off notifications and reopen the app to unregister. Signing out revokes that session’s registration. Offline sessions may remain valid until expiry. Disable phone access on the desktop to disconnect. Drafts stay in memory. Pizza does not sell this data or use it for cross-app ad tracking.</p>
 <h2>Delete your account</h2>
 <p>On iPhone, open My Computers → Account &amp; Privacy → Delete Account. On desktop, use Account &amp; usage → Edit profile → Delete account. Verify your identity to delete the Clerk user, cloud profile, usage and push registrations and revoke all sessions. A retirement marker prevents stale requests from recreating a deleted account. Manage computer files, local history, settings and third-party records separately.</p>
 <p>You can also stop using Pizza in Sign-In and Security → Sign in with Apple at <a href="https://account.apple.com/">Apple Account</a>. Contact the project through <a href="/support/#en">support</a>. Do not post personal information publicly.</p>

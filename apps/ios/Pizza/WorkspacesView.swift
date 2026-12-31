@@ -45,9 +45,9 @@ struct SessionRow: View {
 								Image(systemName: "waveform").font(.caption.bold()).foregroundStyle(Color.success)
 								Text(last.summary).foregroundStyle(Color.success)
 							case .approval:
-								Text("等待确认").foregroundStyle(Color.brand)
+								Text("Waiting for approval").foregroundStyle(Color.brand)
 							case .assistant:
-								Text("已完成")
+								Text("Completed")
 							default:
 								Text(last.summary)
 							}
@@ -73,11 +73,11 @@ struct RelativeTime: View {
 		TimelineView(.periodic(from: date, by: 60)) { context in
 			let minutes = Int(context.date.timeIntervalSince(date) / 60)
 			if minutes < 1 {
-				Text("刚刚")
+				Text("Just now")
 			} else if minutes < 60 {
-				Text("\(minutes) 分钟前")
+				Text("\(minutes) min ago")
 			} else {
-				Text(date, format: .relative(presentation: .named).locale(Locale(identifier: "zh_CN")))
+				Text(date, format: .relative(presentation: .named))
 			}
 		}
 		.foregroundStyle(.secondary)
@@ -99,12 +99,12 @@ struct WorkspacesView: View {
 							WorkspaceIcon(workspace: .main)
 							VStack(alignment: .leading, spacing: 3) {
 								Text("Pizza").font(.headline)
-								Text("常驻助理").font(.subheadline).foregroundStyle(.secondary)
+								Text("Main Assistant").font(.subheadline).foregroundStyle(.secondary)
 							}
 						}
 					}
 				}
-				Section("项目") {
+				Section("Projects") {
 					ForEach(store.projects) { workspace in
 						NavigationLink(value: Route.workspace(workspace)) {
 							HStack(spacing: 12) {
@@ -127,14 +127,14 @@ struct WorkspacesView: View {
 					$0.workspace.rawValue.localizedCaseInsensitiveContains(query)
 				}
 				if results.isEmpty {
-					ContentUnavailableView("没有匹配的会话", systemImage: "magnifyingglass")
+					ContentUnavailableView("No matching conversations", systemImage: "magnifyingglass")
 				}
 				ForEach(results) { SessionRow(session: $0) }
 			}
 		}
-		.navigationTitle("工作区")
+		.navigationTitle("Workspaces")
 		.toolbar { ComputerButton() }
-		.searchable(text: $query, prompt: "搜索项目或会话")
+		.searchable(text: $query, prompt: "Search projects or conversations")
 	}
 }
 
@@ -146,7 +146,7 @@ struct WorkspaceView: View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 8) {
 				Label(workspace.location, systemImage: "folder").foregroundStyle(.secondary)
-				Text("会话").font(.title3.bold()).padding(.top, 22)
+				Text("Conversations").font(.title3.bold()).padding(.top, 22)
 				ForEach(store.recent.filter { $0.workspace == workspace }) { session in
 					SessionRow(session: session)
 				}
@@ -164,9 +164,9 @@ struct ActivityView: View {
 	var body: some View {
 		ScrollView {
 			LazyVStack(alignment: .leading, spacing: 0) {
-				Picker("事件类型", selection: $approvalsOnly) {
-					Text("全部动态").tag(false)
-					Text("审批记录").tag(true)
+				Picker("Event type", selection: $approvalsOnly) {
+					Text("All activity").tag(false)
+					Text("Approvals").tag(true)
 				}
 				.pickerStyle(.segmented).padding(.bottom, 22)
 				ForEach(store.events.reversed()) { event in
@@ -201,7 +201,7 @@ struct ActivityView: View {
 			}
 			.padding(20)
 		}
-		.navigationTitle("动态")
+		.navigationTitle("Activity")
 		.toolbar { ComputerButton() }
 	}
 }

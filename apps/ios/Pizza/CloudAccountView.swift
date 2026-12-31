@@ -5,6 +5,41 @@ enum PizzaLinks {
 	static let support = URL(string: "https://pizza.hertzbeat.com/support/")!
 }
 
+struct AppLanguageLink: View {
+	var compact = false
+	@State private var showInstructions = false
+
+	var body: some View {
+		Button { showInstructions = true } label: {
+			if compact {
+				Image(systemName: "globe")
+					.frame(width: 44, height: 44)
+					.accessibilityLabel("Change App Language")
+			} else {
+				HStack {
+					Label("App Language", systemImage: "globe")
+					Spacer()
+					if let language = Bundle.main.preferredLocalizations.first {
+						Text(Locale(identifier: language).localizedString(forIdentifier: language) ?? language)
+							.foregroundStyle(.secondary)
+					}
+					Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+				}
+			}
+		}
+		.alert("App Language", isPresented: $showInstructions) {
+			Button("Open Settings") {
+				if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+			}
+			Button("Cancel", role: .cancel) {}
+		} message: {
+			Text("In Settings, choose Pizza → Language. If Language is missing, add a second language in General → Language & Region.")
+		}
+		.accessibilityHint("Open iOS Settings to change the language for Pizza.")
+		.accessibilityIdentifier("settings.language")
+	}
+}
+
 struct CloudAccountView: View {
 	@Environment(CloudClient.self) private var cloud
 	@Environment(\.dismiss) private var dismiss
@@ -18,45 +53,46 @@ struct CloudAccountView: View {
 					Label(cloud.user?.displayName ?? "Pizza", systemImage: "person.crop.circle")
 						.font(.headline)
 				} footer: {
-					Text("同一账号可以访问已开启「允许手机访问」的电脑。关闭电脑上的开关即可断开。")
+					Text("This account can access computers with “Allow phone access” turned on. Turn it off on a computer to disconnect it.")
 				}
 				Section {
-					Link(destination: PizzaLinks.privacy) { Label("隐私政策", systemImage: "hand.raised") }
-					Link(destination: PizzaLinks.support) { Label("使用帮助", systemImage: "questionmark.circle") }
+					AppLanguageLink()
+					Link(destination: PizzaLinks.privacy) { Label("Privacy Policy", systemImage: "hand.raised") }
+					Link(destination: PizzaLinks.support) { Label("Help", systemImage: "questionmark.circle") }
 				}
 				Section {
-					Button("退出登录") { signOut = true }
+					Button("Sign Out") { signOut = true }
 						.disabled(cloud.signingIn)
-						.confirmationDialog("退出登录", isPresented: $signOut) {
-							Button("退出此账号", role: .destructive) { cloud.logout() }
-						} message: { Text("清除此 iPhone 上的登录和草稿。电脑上的任务会继续运行。") }
+						.confirmationDialog("Sign Out", isPresented: $signOut) {
+							Button("Sign Out of This Account", role: .destructive) { cloud.logout() }
+						} message: { Text("This clears your sign-in and drafts on this iPhone. Tasks on your computers will keep running.") }
 				}
 				Section {
 					if cloud.signingIn {
 						HStack {
 							ProgressView()
-							Text(cloud.deleting ? "正在删除账号…" : "正在验证身份…")
+							Text(cloud.deleting ? String(localized: "Deleting account…") : String(localized: "Verifying identity…"))
 							Spacer()
-							if !cloud.deleting { Button("取消") { cloud.cancelLogin() } }
+							if !cloud.deleting { Button("Cancel") { cloud.cancelLogin() } }
 						}
 					} else {
-						Button("删除账号", role: .destructive) { confirmDeletion = true }
-							.confirmationDialog("永久删除当前 Pizza 账号？", isPresented: $confirmDeletion, titleVisibility: .visible) {
-								Button("验证身份并删除", role: .destructive) { cloud.deleteAccount() }
+						Button("Delete Account", role: .destructive) { confirmDeletion = true }
+							.confirmationDialog("Permanently delete this Pizza account?", isPresented: $confirmDeletion, titleVisibility: .visible) {
+								Button("Verify and Delete", role: .destructive) { cloud.deleteAccount() }
 							} message: {
-								Text("请在浏览器中核对账号。授权后会立即永久删除账号、云端资料、用量和通知登记，并让所有设备退出登录。此操作无法撤销。")
+								Text("Check the account in your browser. Once you authorize, Pizza immediately deletes your account, cloud profile, usage data and notification registrations, and signs you out on all devices. This can’t be undone.")
 							}
 					}
 					if let notice = cloud.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
 				} footer: {
-					Text("删除不会清除电脑上的本地项目、历史对话和设置。使用 Apple 登录的用户还可在系统设置 → Apple 账户 → 通过 Apple 登录中停止授权 Pizza。")
+					Text("Projects, conversations and settings on your computers will stay intact. If you used Sign in with Apple, you can also stop using Pizza in Settings → Apple Account → Sign in with Apple.")
 				}
 			}
-			.navigationTitle("账号与隐私")
+			.navigationTitle("Account & Privacy")
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar {
 				ToolbarItem(placement: .confirmationAction) {
-					Button("完成") { dismiss() }.disabled(cloud.signingIn)
+					Button("Done") { dismiss() }.disabled(cloud.signingIn)
 				}
 			}
 			.interactiveDismissDisabled(cloud.signingIn)

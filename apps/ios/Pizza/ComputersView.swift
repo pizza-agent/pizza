@@ -5,22 +5,38 @@ struct SignInView: View {
 	@State private var demo = false
 	@Environment(DemoRelay.self) private var relay
 
+	private var signInTitle: String {
+		if cloud.exchanging { return String(localized: "Finishing sign-in…") }
+		if cloud.signingIn { return String(localized: "Signing in…") }
+		return String(localized: "Sign In or Sign Up")
+	}
+
 	var body: some View {
+		GeometryReader { bounds in
+			content(compact: bounds.size.height < 720)
+		}
+	}
+
+	private func content(compact: Bool) -> some View {
 		ScrollView {
 			VStack(spacing: 0) {
 				Text("Pizza").font(.system(size: 38, weight: .black, design: .rounded))
-					.tracking(-1.4).padding(.top, 30)
+					.tracking(-1.4).padding(.top, compact ? 16 : 30)
+					.frame(maxWidth: .infinity)
+					.overlay(alignment: .bottomTrailing) {
+						AppLanguageLink(compact: true).foregroundStyle(.secondary).disabled(cloud.signingIn)
+					}
 				PizzaDesk()
-					.scaleEffect(1.35, anchor: .bottom)
-					.padding(.top, 96)
+					.scaleEffect(compact ? 1.1 : 1.35, anchor: .bottom)
+					.padding(.top, compact ? 44 : 96)
 					.background(alignment: .bottom) {
 						Tablecloth().frame(width: 800).offset(y: 13)
 					}
 					.frame(maxWidth: .infinity)
 				if demo {
 					VStack(spacing: 14) {
-						Text("选择演示账号").font(.title2.bold())
-						Text("无需电脑和账号，所有操作都在本机模拟。").font(.footnote).foregroundStyle(.secondary)
+						Text("Choose a demo account").font(.title2.bold())
+						Text("Explore Pizza on this iPhone without an account or computer.").font(.footnote).foregroundStyle(.secondary)
 						VStack(spacing: 12) {
 							ForEach(DemoAccount.allCases) { account in
 								Button {
@@ -29,7 +45,7 @@ struct SignInView: View {
 									HStack(spacing: 14) {
 										VStack(alignment: .leading, spacing: 5) {
 											Text(account.rawValue).font(.headline)
-											Text(account == .tom ? "切换电脑、查看工作区和审批任务" : "从空列表开始，体验连接第一台电脑")
+											Text(account == .tom ? String(localized: "Switch computers, browse workspaces and review requests") : String(localized: "Start with an empty list and connect your first computer"))
 												.font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading)
 										}
 										Spacer()
@@ -44,13 +60,14 @@ struct SignInView: View {
 								.accessibilityIdentifier("login.\(account.rawValue)")
 							}
 						}
-						Button("返回登录") { demo = false }.frame(minHeight: 44)
+						Button("Back to Sign In") { demo = false }.frame(minHeight: 44)
 					}.padding(.top, 36)
 				} else {
 					VStack(spacing: 12) {
-						Text("接着电脑上的工作").font(.title.bold())
-						Text("用电脑端的 Pizza 账号登录。\n首次登录会自动创建账号。")
-							.font(.callout).foregroundStyle(.secondary)
+						Text("Pick up where you left off").font(compact ? .title2.bold() : .title.bold())
+							.multilineTextAlignment(.center)
+						Text("Sign in with the account you use on your computer.\nNew to Pizza? We’ll create an account for you.")
+							.font(compact ? .subheadline : .callout).foregroundStyle(.secondary)
 							.multilineTextAlignment(.center).lineSpacing(4)
 					}
 					.padding(.top, 36)
@@ -58,23 +75,23 @@ struct SignInView: View {
 						Button { cloud.login() } label: {
 							HStack {
 								if cloud.signingIn { ProgressView().tint(Color.canvas) }
-								Text(cloud.exchanging ? "正在完成登录…" : cloud.signingIn ? "正在登录…" : "登录或注册 Pizza")
+								Text(signInTitle)
 							}.frame(maxWidth: .infinity, minHeight: 54)
 						}
 						.buttonStyle(PrimaryButton())
 						.accessibilityIdentifier("login.pizza")
 						.disabled(cloud.signingIn)
-						Text("支持 Apple、Google 和 GitHub").font(.footnote).foregroundStyle(.secondary)
+						Text("Use Apple, Google or GitHub").font(.footnote).foregroundStyle(.secondary)
 						if let notice = cloud.notice {
 							Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
 						}
-						Button(cloud.signingIn ? "取消登录" : "体验演示") {
+						Button(cloud.signingIn ? String(localized: "Cancel Sign-In") : String(localized: "Try the Demo")) {
 							if cloud.signingIn { cloud.cancelLogin() } else { demo = true }
 						}
 						.font(.subheadline.weight(.medium)).frame(minHeight: 44)
 						HStack(spacing: 24) {
-							Link("隐私政策", destination: PizzaLinks.privacy)
-							Link("使用帮助", destination: PizzaLinks.support)
+							Link("Privacy Policy", destination: PizzaLinks.privacy)
+							Link("Help", destination: PizzaLinks.support)
 						}.font(.footnote).foregroundStyle(.secondary).frame(minHeight: 44)
 					}
 					.padding(.top, 24)
@@ -126,7 +143,7 @@ struct ComputerButton: View {
 			.frame(minHeight: compact ? 18 : 44)
 		}
 		.buttonStyle(.plain)
-		.accessibilityLabel("切换电脑，当前为\(store.computer.rawValue)")
+		.accessibilityLabel("Switch computer, currently \(store.computer.rawValue)")
 		.accessibilityIdentifier("computers")
 		.sheet(isPresented: $showDevices) { ComputersView(account: store.owner) }
 	}
@@ -155,21 +172,21 @@ struct ComputersView: View {
 								.background(Color.canvas, in: Circle())
 						}
 						.buttonStyle(.plain)
-						.accessibilityLabel("账号与设置")
+						.accessibilityLabel("Account & Settings")
 					}
 					VStack(alignment: .leading, spacing: 8) {
-						Text(relay.connection == nil ? "我的电脑" : "切换电脑").font(.largeTitle.bold())
+						Text(relay.connection == nil ? String(localized: "My Computers") : String(localized: "Switch Computer")).font(.largeTitle.bold())
 						if !relay.devices.isEmpty {
 							let online = relay.devices.filter { !$0.offline }.count
-							Text("\(online) 台在线，共 \(relay.devices.count) 台电脑")
+							Text("\(online) of \(relay.devices.count) online")
 								.foregroundStyle(.secondary).font(.subheadline)
 						}
 					}
 					if relay.devices.isEmpty {
 						VStack(spacing: 12) {
 							PizzaDesk()
-							Text("还没有电脑登录").font(.headline)
-							Text("在电脑上打开 Pizza，用 \(account.email) 登录。")
+							Text("No computers signed in").font(.headline)
+							Text("Open Pizza on your computer and sign in as \(account.email).")
 								.multilineTextAlignment(.center)
 								.font(.subheadline).foregroundStyle(.secondary)
 						}
@@ -193,7 +210,7 @@ struct ComputersView: View {
 					NavigationLink {
 						AddComputerView(account: account)
 					} label: {
-						Label("添加电脑", systemImage: "plus.circle.fill")
+						Label("Add Computer", systemImage: "plus.circle.fill")
 							.font(.body.weight(.semibold))
 							.frame(maxWidth: .infinity, minHeight: 48)
 							.background(Color.canvas, in: Capsule())
@@ -207,7 +224,7 @@ struct ComputersView: View {
 							Image(systemName: "laptopcomputer")
 						}
 						.font(.title3)
-						Text("消息通过云端转发，任务在选中的电脑上运行。")
+						Text("Pizza Cloud relays your messages. Tasks run on the selected computer.")
 							.font(.footnote).multilineTextAlignment(.center)
 					}
 					.frame(maxWidth: .infinity).foregroundStyle(.secondary)
@@ -229,11 +246,11 @@ private struct ComputerRow: View {
 	let current: Bool
 
 	private var details: String {
-		if device.offline { return "查看上次同步的会话" }
+		if device.offline { return String(localized: "View last synced conversations") }
 		var activity = [device.computer.system]
-		if !device.running.isEmpty { activity.append("\(device.running.count) 项进行中") }
-		if !device.pending.isEmpty { activity.append("\(device.pending.count) 项待确认") }
-		if activity.count == 1 { activity.append("空闲") }
+		if !device.running.isEmpty { activity.append(String(localized: "\(device.running.count) running")) }
+		if !device.pending.isEmpty { activity.append(String(localized: "\(device.pending.count) awaiting approval")) }
+		if activity.count == 1 { activity.append(String(localized: "Idle")) }
 		return activity.joined(separator: " · ")
 	}
 
@@ -249,7 +266,7 @@ private struct ComputerRow: View {
 					Text(device.computer.rawValue).font(.headline)
 					HStack(spacing: 4) {
 						Circle().frame(width: 6, height: 6)
-						Text(device.offline ? "离线" : "在线").font(.caption.weight(.medium))
+						Text(device.offline ? String(localized: "Offline") : String(localized: "Online")).font(.caption.weight(.medium))
 					}
 					.foregroundStyle(device.offline ? Color.secondary : Color.success)
 				}
@@ -260,7 +277,7 @@ private struct ComputerRow: View {
 			Image(systemName: current ? "checkmark.circle.fill" : "chevron.right")
 				.font(current ? .title3 : .caption.bold())
 				.foregroundStyle(current ? Color.brand : .secondary)
-				.accessibilityLabel(current ? "已选择" : "进入")
+				.accessibilityLabel(current ? String(localized: "Selected") : String(localized: "Open"))
 		}
 		.padding(.horizontal, 15).padding(.vertical, 19)
 		.background(Color.canvas, in: RoundedRectangle(cornerRadius: 23))
@@ -277,8 +294,8 @@ private struct AddComputerView: View {
 		ScrollView {
 			VStack(spacing: 24) {
 				PizzaDesk().padding(.top, 18)
-				Text("在电脑端登录 Pizza").font(.title2.bold())
-				Text("在电脑上打开 Pizza，进入「账号与用量」，用下方账号登录并允许手机访问。电脑会自动出现在列表里。")
+				Text("Sign in on your computer").font(.title2.bold())
+				Text("Open “Account & usage” in Pizza on your computer. Sign in with the account below and turn on “Allow phone access”. Your computer will appear automatically.")
 					.font(.callout).lineSpacing(5)
 				HStack(spacing: 12) {
 					AccountLabel(account: account)
@@ -286,21 +303,21 @@ private struct AddComputerView: View {
 				}
 				.padding().background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
 				if relay.devices.contains(where: { $0.computer == .studio }) {
-					Label("Mac Studio 已登录", systemImage: "checkmark.circle.fill").foregroundStyle(Color.success)
+					Label("Mac Studio signed in", systemImage: "checkmark.circle.fill").foregroundStyle(Color.success)
 				} else {
 					Button {
 						relay.desktopSignIn(as: account, computer: .studio)
 						dismiss()
 					} label: {
-						Text("模拟 Mac Studio 登录").frame(maxWidth: .infinity, minHeight: 52)
+						Text("Simulate Mac Studio Sign-In").frame(maxWidth: .infinity, minHeight: 52)
 					}
 					.buttonStyle(PrimaryButton())
 				}
-				Text("演示只会添加一台示例电脑。").font(.footnote).foregroundStyle(.secondary)
+				Text("This demo adds a sample computer.").font(.footnote).foregroundStyle(.secondary)
 			}
 			.padding(24)
 		}
-		.navigationTitle("添加电脑")
+		.navigationTitle("Add Computer")
 		.navigationBarTitleDisplayMode(.inline)
 		.toolbar(.visible, for: .navigationBar)
 	}
@@ -319,29 +336,30 @@ private struct AccountSettings: View {
 			Section {
 				HStack(spacing: 12) { AccountLabel(account: account) }
 			} footer: {
-				Text("演示使用本地示例数据，不会连接真实电脑或执行命令。")
+				Text("This demo uses sample data on this iPhone. It never connects to your computer or runs commands.")
 			}
 			if let current = relay.connection?.device {
 				Section(current.computer.rawValue) {
 					@Bindable var device = current
-					Toggle("模拟离线", isOn: $device.offline)
+					Toggle("Simulate Offline Mode", isOn: $device.offline)
 				}
 			}
-			Section("外观") {
-				Toggle("跟随系统", isOn: $followSystem)
-				if !followSystem { Toggle("深色模式", isOn: $darkMode) }
+			Section("Appearance") {
+				AppLanguageLink()
+				Toggle("Follow System", isOn: $followSystem)
+				if !followSystem { Toggle("Dark Mode", isOn: $darkMode) }
 			}
 			Section {
-				Link("隐私政策", destination: PizzaLinks.privacy)
-				Link("使用帮助", destination: PizzaLinks.support)
+				Link("Privacy Policy", destination: PizzaLinks.privacy)
+				Link("Help", destination: PizzaLinks.support)
 			}
-			Button("退出登录", role: .destructive) { confirmLogout = true }
-				.confirmationDialog("退出后会清除这部手机上的草稿。电脑上的任务将继续运行。",
+			Button("Sign Out", role: .destructive) { confirmLogout = true }
+				.confirmationDialog("Signing out clears drafts on this iPhone. Tasks on your computers will keep running.",
 					isPresented: $confirmLogout, titleVisibility: .visible) {
-					Button("退出此账号", role: .destructive, action: signOut)
+					Button("Sign Out of This Account", role: .destructive, action: signOut)
 				}
 		}
-		.navigationTitle("账号与设置")
+		.navigationTitle("Account & Settings")
 		.navigationBarTitleDisplayMode(.inline)
 		.toolbar(.visible, for: .navigationBar)
 	}
@@ -355,7 +373,7 @@ struct OfflineBanner: View {
 		Button {
 			showDevice = true
 		} label: {
-			Label("这台电脑已离线，切换电脑", systemImage: "wifi.slash")
+			Label("Computer offline. Switch computers", systemImage: "wifi.slash")
 				.font(.subheadline)
 				.frame(maxWidth: .infinity, minHeight: 44)
 				.background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))

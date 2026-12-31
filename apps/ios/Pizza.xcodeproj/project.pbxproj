@@ -18,8 +18,8 @@
 			};
 			buildConfigurationList = EA0000000000000000000003 /* Build configuration list for Project */;
 			compatibilityVersion = "Xcode 16.0";
-			developmentRegion = "zh-Hans";
-			knownRegions = ("zh-Hans", Base, en);
+			developmentRegion = en;
+			knownRegions = (en, "zh-Hans", Base);
 			hasScannedForEncodings = 0;
 			mainGroup = EA0000000000000000000004 /* Root */;
 			productRefGroup = EA0000000000000000000005 /* Products */;
@@ -228,6 +228,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = Pizza.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.pizza.ios;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = 1;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -250,6 +251,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = Pizza.entitlements;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.pizza.ios;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = 1;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;

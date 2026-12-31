@@ -57,7 +57,7 @@ struct ApprovalCard: View {
 	}
 
 	private var reviewButton: some View {
-		Button("查看并确认", action: review)
+		Button("Review Request", action: review)
 			.buttonStyle(PrimaryButton())
 	}
 }
@@ -80,7 +80,7 @@ struct ChangeCount: View {
 
 	var body: some View {
 		HStack(spacing: 7) {
-			Text("\(files.count) 个文件").foregroundStyle(.secondary)
+			Text("\(files.count) files").foregroundStyle(.secondary)
 			Text("+\(files.map(\.added).reduce(0, +))").foregroundStyle(Color.success)
 			Text("−\(files.map(\.removed).reduce(0, +))").foregroundStyle(.red)
 		}
@@ -109,7 +109,7 @@ struct ReviewView: View {
 						Text(effect).font(.callout).lineSpacing(4)
 						Divider()
 						HStack {
-							Text("文件改动").font(.headline)
+							Text("File changes").font(.headline)
 							Spacer()
 							ChangeCount(files: files)
 						}
@@ -122,15 +122,18 @@ struct ReviewView: View {
 				.safeAreaInset(edge: .bottom, spacing: 0) {
 					VStack(spacing: 12) {
 						if store.offline { OfflineBanner() }
-						Text("本地演示，不会实际执行命令。")
+						Text("This is a demo. No commands will run.")
 							.font(.footnote).foregroundStyle(.secondary)
 						HStack(spacing: 12) {
-							Button("拒绝") { decide(false) }
+							Button("Deny") { decide(false) }
 								.buttonStyle(DeclineButton())
 							Button { decide(true) } label: {
-								Label("允许一次", systemImage: "checkmark")
-									.font(.headline)
-									.frame(maxWidth: .infinity, minHeight: 50)
+								ViewThatFits(in: .horizontal) {
+									Label("Approve Once", systemImage: "checkmark").fixedSize()
+									Text("Approve Once")
+								}
+								.font(.headline)
+								.frame(maxWidth: .infinity, minHeight: 50)
 							}
 							.buttonStyle(PrimaryButton())
 						}
@@ -139,11 +142,11 @@ struct ReviewView: View {
 					.padding(.horizontal, 20).padding(.vertical, 12)
 					.background(Color.canvas)
 				}
-				.navigationTitle("确认操作")
+				.navigationTitle("Confirm Action")
 				.navigationBarTitleDisplayMode(.inline)
 				.toolbar {
 					ToolbarItem(placement: .cancellationAction) {
-						Button("关闭", systemImage: "xmark") { dismiss() }
+						Button("Close", systemImage: "xmark") { dismiss() }
 					}
 				}
 			}

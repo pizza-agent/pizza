@@ -5,21 +5,24 @@ struct CloudUsageView: View {
 	let days: [CloudProfile.Day]
 	@State private var selected: Date?
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
-	private let weekdays = ["日", "一", "二", "三", "四", "五", "六"]
 
 	private var chosen: CloudProfile.Day? { days.first { $0.id == selected } }
 	private var calls: Int { chosen?.calls ?? days.reduce(0) { $0 + $1.calls } }
 	private var tokens: Int { chosen?.tokens ?? days.reduce(0) { $0 + $1.tokens } }
 	private var peak: Int { days.map(\.tokens).max() ?? 0 }
 	private var period: String {
-		guard let chosen else { return "近 7 天" }
-		return chosen.id.formatted(.dateTime.month(.defaultDigits).day().locale(Locale(identifier: "zh_CN")))
+		guard let chosen else { return String(localized: "Last 7 days") }
+		return chosen.id.formatted(.dateTime.month(.defaultDigits).day())
+	}
+
+	private func callCount(_ calls: Int) -> String {
+		String(localized: "\(calls) calls")
 	}
 
 	var body: some View {
 		VStack(spacing: 18) {
 			HStack {
-				Label("账号用量", systemImage: "chart.bar.fill")
+				Label("Account usage", systemImage: "chart.bar.fill")
 					.font(.subheadline.weight(.semibold))
 					.labelStyle(UsageLabel())
 				Spacer()
@@ -38,11 +41,11 @@ struct CloudUsageView: View {
 					.monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
 				Text("Tokens").font(.caption).foregroundStyle(.secondary)
 				Spacer(minLength: 4)
-				Text("\(calls.formatted()) 次调用").font(.subheadline.weight(.medium))
+				Text(callCount(calls)).font(.subheadline.weight(.medium))
 					.foregroundStyle(.secondary).monospacedDigit()
 			}
 			.accessibilityElement(children: .ignore)
-			.accessibilityLabel("\(period)，\(calls) 次调用，\(tokens) Tokens")
+			.accessibilityLabel("\(period), \(callCount(calls)), \(tokens.formatted()) Tokens")
 			.accessibilityIdentifier("cloud.usage.total")
 			HStack(alignment: .bottom, spacing: 0) {
 				ForEach(days) { day in
@@ -58,7 +61,7 @@ struct CloudUsageView: View {
 
 	private func column(_ day: CloudProfile.Day) -> some View {
 		let today = Calendar.current.isDateInToday(day.id)
-		let label = today ? "今天" : "周" + weekdays[Calendar.current.component(.weekday, from: day.id) - 1]
+		let label = today ? String(localized: "Today") : day.id.formatted(.dateTime.weekday(.abbreviated))
 		let highlighted = chosen == nil ? today : chosen?.id == day.id
 		let value = peak > 0 ? day.tokens : day.calls
 		let total = peak > 0 ? peak : days.map(\.calls).max() ?? 0
@@ -78,7 +81,7 @@ struct CloudUsageView: View {
 			.frame(maxWidth: .infinity).contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
-		.accessibilityLabel("\(label)，\(day.calls) 次调用，\(day.tokens) Tokens")
+		.accessibilityLabel("\(label), \(callCount(day.calls)), \(day.tokens.formatted()) Tokens")
 		.accessibilityAddTraits(chosen?.id == day.id ? .isSelected : [])
 	}
 }

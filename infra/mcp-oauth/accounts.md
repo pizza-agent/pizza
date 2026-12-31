@@ -36,6 +36,8 @@ Register the explicit App ID `ai.pizza.ios` with Push Notifications enabled. Use
 
 The authenticated `POST /api/account/push` endpoint binds the APNs token and environment to the current Pizza session. Registration replaces rotated tokens. Disabling notifications removes that registration on the next foreground check. Logout and account deletion remove registrations. Expired sessions are excluded. A phone can receive an alert even while disconnected from the relay. The Worker signs short-lived ES256 provider tokens and sends a generic notification with opaque routing IDs. No command or chat is included. Foreground alerts still work without APNs credentials.
 
+Each registration may include the current Pizza app language in `alertLanguage` (`en` or `zh-Hans`). The Worker chooses the notification text per registration so that a device using a different system language still receives alerts in the app language. Registration refreshes on foreground entry. Removing the registration also removes the language. Older builds continue to receive the original Chinese text.
+
 ## Usage
 
 **Account & usage** shows **Today**, **Last 7 days** and **Last 30 days** in the viewing device’s local time even when signed out or offline. The desktop app reads saved model calls from all local workspaces in the current Pizza session directory, across accounts. Calls from unsaved sessions and remote workspaces are excluded. Removing a workspace’s event log also removes its local totals on refresh.

@@ -52,7 +52,7 @@ struct MessageTimeline<Revision: Equatable, Content: View>: View {
 								.frame(width: 44, height: 44)
 								.background(.regularMaterial, in: Circle())
 						}
-						.accessibilityLabel("回到最新消息")
+						.accessibilityLabel("Jump to latest")
 						.padding(.trailing, 16).padding(.bottom, 8)
 					}
 				}

@@ -140,6 +140,10 @@ export class AccountStore {
 				session TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,
 				environment TEXT NOT NULL, token TEXT NOT NULL, registered INTEGER NOT NULL, UNIQUE(environment, token)
 			);
+			CREATE TABLE IF NOT EXISTS push_languages (
+				session TEXT PRIMARY KEY REFERENCES push_devices(session) ON DELETE CASCADE,
+				language TEXT NOT NULL
+			);
 			CREATE TABLE IF NOT EXISTS push_seen (id TEXT PRIMARY KEY, created INTEGER NOT NULL);
 			CREATE INDEX IF NOT EXISTS push_age ON push_seen(created);
 			CREATE TABLE IF NOT EXISTS usage (

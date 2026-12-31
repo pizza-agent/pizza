@@ -8,6 +8,12 @@ iOS 17+ 原生 SwiftUI 客户端。用 Xcode 16 或更新版本打开 `Pizza.xco
 | --- | --- | --- | --- |
 | ![七天用量](Screenshots/devices.png) | ![无用量的电脑列表](Screenshots/empty.png) | ![工作区和待审批数量](Screenshots/workspaces.png) | ![核对并审批命令](Screenshots/approval.png) |
 
+## 界面语言
+
+支持简体中文和英文，默认采用 iOS 首选语言列表中匹配的语言，无匹配时使用英文。点登录页右上角的地球图标，或打开 **账号与隐私 → App 语言**，点「打开设置」后选择 **Pizza → 语言**。如果系统直接打开 Pizza 设置页，点「语言」即可。若没有语言选项，先在 **设置 → 通用 → 语言与地区** 中添加另一种首选语言。
+
+界面文案、演示数据和辅助功能标签使用 `Pizza/Localizable.xcstrings`。允许推送后，手机会在登记设备时告知 Worker 当前 App 语言，供该设备的审批通知使用。电脑名、工作区名、真实会话、命令和文件内容始终保留原文。浏览器里的登录页有独立的语言切换入口。
+
 ## 从 iPhone 连接电脑
 
 1. 使用包含本分支转发功能的 Worker 和桌面端。更新前的云端仍可提供账号服务，无法转发手机消息。
@@ -43,7 +49,7 @@ iOS 17+ 原生 SwiftUI 客户端。用 Xcode 16 或更新版本打开 `Pizza.xco
 
 [查看 Apple 沙盒送达模拟器的通知截图](Screenshots/notification.png)
 
-在空闲测试模拟器上验证通知跳转时，为本地测试服务设置 `PIZZA_TEST_PUSH_SIM=<模拟器 UDID>`，同时为下文的 xcodebuild 设置 `TEST_RUNNER_PIZZA_TEST_PUSH=1`，并将测试范围设为 `-only-testing:PizzaUITests/LocalRelayUITests/testApprovalNotification`。此用例会在指定的测试模拟器上允许通知，使用本地测试账号、模拟工具和 `simctl push`。
+在空闲测试模拟器上验证通知跳转时，为本地测试服务设置 `PIZZA_TEST_PUSH_SIM=<模拟器 UDID>`，同时为下文的 xcodebuild 设置 `TEST_RUNNER_PIZZA_TEST_PUSH=1`，并将测试范围设为 `-only-testing:PizzaUITests/LocalRelayUITests/testApprovalNotification`。此用例会在指定的测试模拟器上允许通知，使用本地测试账号、模拟工具和 `simctl push`。默认验证中文提醒。验证英文时，为测试服务增加 `PIZZA_TEST_ALERT_LANGUAGE=en`，为 xcodebuild 增加 `TEST_RUNNER_PIZZA_TEST_ALERT_LANGUAGE=en`。
 
 ## TestFlight 内测
 
@@ -73,7 +79,7 @@ Apple 处理完后，在 App Store Connect → Pizza → TestFlight → Pizza In
 
 ## 自动验证
 
-在仓库根目录执行以下命令。把 `iPhone 16 Pro` 换成已安装的模拟器名称。常规 Xcode 测试只运行离线用例，未设置本地端口时跳过联调。
+在仓库根目录执行以下命令。把 `iPhone 16 Pro` 换成已安装的模拟器名称。常规 Xcode 测试覆盖两种语言的离线演示，未设置本地端口时跳过联调。启用联调后，`testEnglishRelay` 额外验证英文登录、用量、账号、输入框和审批，以及电脑返回的中文原文。
 
 ```sh
 npm ci

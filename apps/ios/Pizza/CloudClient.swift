@@ -19,7 +19,7 @@ struct CloudThread: Decodable, Identifiable {
 	let title: String
 	let running: Bool
 	let pending: Int
-	var label: String { title.isEmpty ? "会话 · " + id.suffix(6) : title }
+	var label: String { title.isEmpty ? String(localized: "Conversation · \(String(id.suffix(6)))") : title }
 }
 
 struct CloudApproval: Decodable, Identifiable, Equatable {
@@ -32,12 +32,12 @@ struct CloudApproval: Decodable, Identifiable, Equatable {
 
 	var action: String {
 		switch category {
-		case "file_write": "写入文件"
-		case "file_delete": "删除文件"
-		case "file_read": "读取文件"
-		case "network": "访问网络"
-		case "shell_safe", "shell_moderate", "shell_dangerous": "执行命令"
-		default: "调用工具"
+		case "file_write": String(localized: "Write file")
+		case "file_delete": String(localized: "Delete file")
+		case "file_read": String(localized: "Read file")
+		case "network": String(localized: "Network access")
+		case "shell_safe", "shell_moderate", "shell_dangerous": String(localized: "Run command")
+		default: String(localized: "Use tool")
 		}
 	}
 }
@@ -139,7 +139,7 @@ final class CloudClient {
 	private(set) var unavailable = false
 	private(set) var handled = Set<String>()
 	var approvals: [CloudApproval] { (chat?.approvals ?? []).filter { !handled.contains($0.id) } }
-	var workspaceName: String { workspace?.name ?? "常驻助理" }
+	var workspaceName: String { workspace?.name ?? String(localized: "Main Assistant") }
 	var thread: CloudThread? { chat?.sessions?.first { $0.id == chat?.sessionId } }
 	private(set) var waiting = false
 	private var socket: URLSessionWebSocketTask?
@@ -165,6 +165,11 @@ final class CloudClient {
 		guard let session = credentials else { throw LoginError.expired }
 		var input: [String: Any] = ["enabled": deviceToken != nil, "environment": environment]
 		input["token"] = deviceToken
+		// SpringBoard can resolve APNs localization keys in the system language even
+		// when the user has set a different language for Pizza.
+		if deviceToken != nil {
+			input["alertLanguage"] = Bundle.main.preferredLocalizations.first == "zh-Hans" ? "zh-Hans" : "en"
+		}
 		let data = try await AccountAPI.post("push", input, token: session.token)
 		struct Result: Decodable { let enabled: Bool }
 		return try JSONDecoder().decode(Result.self, from: data).enabled
@@ -189,7 +194,7 @@ final class CloudClient {
 
 	func openApproval(_ route: ApprovalRoute) {
 		guard user != nil else { return }
-		guard !waiting else { notice = "请等当前操作完成后再查看审批。"; return }
+		guard !waiting else { notice = String(localized: "Wait for the current action to finish before reviewing this request."); return }
 		dismissBanner()
 		review = nil
 		requestedThread = nil
@@ -212,7 +217,7 @@ final class CloudClient {
 		guard let route = target else { return }
 		guard let device = computer(for: route.source) else {
 			cancelTarget()
-			notice = "无法定位发起审批的电脑，请检查电脑连接和当前账号。"
+			notice = String(localized: "Can’t find the computer that requested approval. Check its connection and your account.")
 			return
 		}
 		// First select Main for an authenticated, current workspace directory.
@@ -238,7 +243,7 @@ final class CloudClient {
 		if let id = route.workspaceId, workspace == nil {
 			guard let project = workspaces.first(where: { $0.id == id }) else {
 				cancelTarget()
-				notice = "工作区已不可用。"
+				notice = String(localized: "This workspace is no longer available.")
 				return
 			}
 			select(device, workspace: project, locating: true)
@@ -257,7 +262,7 @@ final class CloudClient {
 			return
 		}
 		cancelTarget()
-		notice = "这项审批已处理或已失效。"
+		notice = String(localized: "This request has already been handled or has expired.")
 	}
 
 	// A desktop login has a stable source across WebSocket reconnects. Bind
@@ -378,13 +383,13 @@ final class CloudClient {
 		computers = []
 		drafts.removeAll()
 		chat = nil
-		notice = deleted ? "Pizza 账号已删除，所有设备已退出登录。" : expired ? LoginError.expired.localizedDescription : nil
+		notice = deleted ? String(localized: "Your Pizza account was deleted. All devices have been signed out.") : expired ? LoginError.expired.localizedDescription : nil
 		do { try AccountAPI.save(nil) } catch { notice = LoginError.storage.localizedDescription }
 		if !expired, !deleted, let token {
 			Task {
 				do { _ = try await AccountAPI.post("logout", [:], token: token) }
 				catch {
-					if credentials == nil { notice = "本机已退出，云端会话未能撤销，将自动到期。" }
+					if credentials == nil { notice = String(localized: "Signed out on this iPhone. The cloud session couldn’t be revoked and will expire automatically.") }
 				}
 			}
 		}
@@ -402,7 +407,7 @@ final class CloudClient {
 		} catch LoginError.expired {
 			if credentials?.token == token { logout(expired: true) }
 		} catch {
-			if credentials?.token == token && profile == nil { notice = "未能同步账号用量，请下拉刷新。" }
+			if credentials?.token == token && profile == nil { notice = String(localized: "Couldn’t sync usage. Pull down to refresh.") }
 		}
 	}
 
@@ -531,7 +536,7 @@ final class CloudClient {
 					self.workspace = updated
 				} else {
 					select(selected)
-					notice = "此工作区已不可用，已返回常驻助理。"
+					notice = String(localized: "This workspace is no longer available. You’re back in Main Assistant.")
 				}
 			}
 		} else if frame.type == "snapshot" || frame.type == "unavailable" {
@@ -545,10 +550,10 @@ final class CloudClient {
 			if let error = frame.error {
 				if switchingThread { cancelTarget() }
 				notice = switch error {
-				case "busy": "电脑正在处理其他任务。"
-				case "invalid": "请发送普通文字，手机端不支持斜杠命令。"
-				case "stale": "会话或审批状态已变化，请核对电脑上的最新状态。"
-				default: "电脑未能完成请求，请检查桌面端。"
+				case "busy": String(localized: "This computer is busy with another task.")
+				case "invalid": String(localized: "Send a text message. Slash commands aren’t available on iPhone.")
+				case "stale": String(localized: "The conversation or approval has changed. Check the latest status on your computer.")
+				default: String(localized: "The request failed. Check Pizza on your computer.")
 				}
 			}
 			if let pending, frame.id == pending.id {
@@ -608,7 +613,7 @@ final class CloudClient {
 			guard pending?.id == id else { return }
 			clearPending()
 			if switchingThread { cancelTarget() }
-			notice = "尚未收到电脑回执，请先检查会话。消息不会自动重发。"
+			notice = String(localized: "No reply from your computer yet. Check the conversation before sending again. Pizza won’t retry automatically.")
 		}
 		write(frame)
 	}

@@ -9,6 +9,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { handleMobile } from "../../dist/src/core/account/mobile-session.js";
 import { MobileHost } from "../../dist/src/core/account/mobile-host.js";
 import { clerkBindings, mockClerk } from "./test-account-runtime.mjs";
+import { approvalAlert } from "./push.mjs";
 
 const temp = await mkdtemp(join(tmpdir(), "pizza-ios-"));
 let worker;
@@ -153,7 +154,7 @@ async function start(name, greeting) {
 			if (simulator && text === "push") {
 				setTimeout(() => execFileSync("xcrun", ["simctl", "push", simulator, "ai.pizza.ios", "-"], {
 					input: JSON.stringify({
-						aps: { alert: { title: "有操作等待审批", body: "打开 Pizza 查看详情并决定是否允许。" }, sound: "default" },
+						aps: { alert: approvalAlert(process.env.PIZZA_TEST_ALERT_LANGUAGE), sound: "default" },
 						approval: { source, workspaceId: projectId, sessionId: "release", intentId: "check" },
 					}),
 				}), 3800);

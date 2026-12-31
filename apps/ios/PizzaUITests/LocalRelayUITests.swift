@@ -113,6 +113,7 @@ final class LocalRelayUITests: XCTestCase {
 		tap("cloud.MacBook Pro")
 		let field = app.textViews["cloud.composer"]
 		XCTAssertTrue(field.waitForExistence(timeout: 10))
+		XCTAssertEqual(field.label, "给 Pizza 发消息")
 		let send = app.buttons["发送消息"]
 		XCTAssertFalse(send.isEnabled)
 		capture("input")
@@ -170,10 +171,12 @@ final class LocalRelayUITests: XCTestCase {
 		guard let port = env["PIZZA_TEST_WORKER_PORT"], env["PIZZA_TEST_PUSH"] == "1" else {
 			throw XCTSkip("Requires the isolated notification simulator fixture.")
 		}
+		let english = env["PIZZA_TEST_ALERT_LANGUAGE"] == "en"
 		continueAfterFailure = false
 		let app = XCUIApplication()
 		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
-		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", english ? "(en)" : "(zh-Hans)",
+			"-AppleLocale", english ? "en_US" : "zh_CN"]
 		app.launch()
 		func tap(_ name: String) {
 			let button = app.buttons[name]
@@ -184,30 +187,32 @@ final class LocalRelayUITests: XCTestCase {
 		respondToLogin()
 		tap("cloud.notifications")
 		let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-		if app.buttons["允许通知"].waitForExistence(timeout: 2) {
-			tap("允许通知")
+		let permission = english ? "Allow Notifications" : "允许通知"
+		if app.buttons[permission].waitForExistence(timeout: 2) {
+			tap(permission)
 			let allow = board.buttons.matching(NSPredicate(format: "label == 'Allow' OR label == '允许'")).firstMatch
 			if allow.waitForExistence(timeout: 5) { allow.tap() }
 		}
-		tap("完成")
+		tap(english ? "Done" : "完成")
 		func send(_ text: String) {
 			let field = app.descendants(matching: .any)["cloud.composer"]
 			XCTAssertTrue(field.waitForExistence(timeout: 8))
 			field.tap()
 			app.typeText(text)
-			tap("发送消息")
+			tap(english ? "Send message" : "发送消息")
 		}
 		tap("cloud.Mac mini")
 		send("notify")
 		tap("cloud.alert")
 		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 8))
 		XCTAssertEqual(app.staticTexts["approval.command"].label, "npm test")
-		tap("稍后")
-		tap("返回我的电脑")
+		tap(english ? "Later" : "稍后")
+		tap(english ? "Back to My Computers" : "返回我的电脑")
 		tap("cloud.MacBook Pro")
 		send("push")
 		XCUIDevice.shared.press(.home)
-		let notification = board.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '有操作等待审批'")).firstMatch
+		let title = english ? "Approval requested" : "有操作等待审批"
+		let notification = board.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
 		XCTAssertTrue(notification.waitForExistence(timeout: 12))
 		let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
 		attachment.name = "push"
@@ -217,7 +222,66 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 12))
 		XCTAssertEqual(app.staticTexts["approval.command"].label, "npm test")
 		XCTAssertTrue(app.buttons["approval.once"].exists)
-		XCTAssertTrue(app.buttons["拒绝"].exists)
+		XCTAssertTrue(app.buttons[english ? "Deny" : "拒绝"].exists)
+	}
+
+	func testEnglishRelay() throws {
+		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
+			throw XCTSkip("Requires the local relay fixture.")
+		}
+		continueAfterFailure = false
+		let app = XCUIApplication()
+		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+		app.launch()
+		func tap(_ name: String) {
+			let button = app.buttons[name]
+			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
+			button.tap()
+		}
+		func capture(_ name: String) {
+			let attachment = XCTAttachment(screenshot: app.screenshot())
+			attachment.name = name
+			attachment.lifetime = .keepAlways
+			add(attachment)
+		}
+		tap("login.pizza")
+		respondToLogin(continueLogin: false)
+		XCTAssertTrue(app.staticTexts["Sign-in canceled."].waitForExistence(timeout: 6))
+		tap("login.pizza")
+		respondToLogin()
+		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
+		XCTAssertTrue(app.staticTexts["My Computers"].exists)
+		let usage = app.descendants(matching: .any)["cloud.usage.total"]
+		if ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] == "1" {
+			XCTAssertFalse(usage.exists)
+		} else {
+			XCTAssertTrue(usage.waitForExistence(timeout: 5))
+			XCTAssertTrue(usage.label.contains("14 calls"), usage.label)
+		}
+		capture("english-computers")
+		tap("cloud.account")
+		XCTAssertTrue(app.navigationBars["Account & Privacy"].waitForExistence(timeout: 5))
+		XCTAssertTrue(app.descendants(matching: .any)["settings.language"].label.contains("App Language"))
+		XCTAssertTrue(app.descendants(matching: .any)["Privacy Policy"].exists)
+		capture("english-account")
+		tap("Done")
+		tap("cloud.MacBook Pro")
+		// Computer-provided content is always verbatim, even when Pizza is in English.
+		XCTAssertTrue(app.staticTexts["这里是 MacBook Pro。需要我帮你检查最近的代码改动吗？"].waitForExistence(timeout: 5))
+		XCTAssertEqual(app.textViews["cloud.composer"].label, "Message Pizza")
+		XCTAssertTrue(app.buttons["Send message"].exists)
+		tap("cloud.workspaces")
+		tap("project.ws_123456abcdef")
+		tap("cloud.approval.check")
+		let command = app.staticTexts["approval.command"]
+		XCTAssertTrue(command.waitForExistence(timeout: 5))
+		XCTAssertEqual(command.label, "npm test")
+		XCTAssertTrue(app.staticTexts["Medium risk"].exists)
+		XCTAssertEqual(app.buttons["approval.once"].label, "Allow Once")
+		XCTAssertTrue(app.buttons["Deny"].exists)
+		capture("english-review")
+		tap("Later")
 	}
 
 	func testRelay() throws {

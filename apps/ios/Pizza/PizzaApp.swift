@@ -17,11 +17,11 @@ struct PizzaApp: App {
 				} else if let connection = relay.connection {
 					TabView {
 						RootStack { HomeView() }
-							.tabItem { Label("首页", systemImage: "house.fill") }
+							.tabItem { Label("Home", systemImage: "house.fill") }
 						RootStack { WorkspacesView() }
-							.tabItem { Label("工作区", systemImage: "square.grid.2x2.fill") }
+							.tabItem { Label("Workspaces", systemImage: "square.grid.2x2.fill") }
 						RootStack { ActivityView() }
-							.tabItem { Label("动态", systemImage: "waveform.path.ecg") }
+							.tabItem { Label("Activity", systemImage: "waveform.path.ecg") }
 					}
 					.environment(connection)
 					.environment(connection.device)
