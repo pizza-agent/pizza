@@ -23,13 +23,10 @@ import { createContextRouterExtension, CONTEXT_ROUTER_EXTENSION_ID } from "./con
 import { createMcpExtension, MCP_EXTENSION_ID } from "./mcp/index.js";
 import {
 	AGENT_DESKTOP_EXTENSION_ID,
-	checkAgentDesktopInstalled,
 	createAgentDesktopExtension,
 	getAgentDesktopPermissionStatus,
 	openAgentDesktopPermissionSettings,
 	recheckAgentDesktopPermissionStatus,
-	runAgentDesktopInstall,
-	runAgentDesktopUninstall,
 } from "./agent-desktop/index.js";
 import { createInteractionExtension, INTERACTION_EXTENSION_ID } from "./interaction/index.js";
 import {
@@ -121,10 +118,6 @@ export const BUILTIN_EXTENSIONS: readonly BuiltinExtension[] = [
 		name: "agent-desktop",
 		description: "Native desktop control via agent-desktop (prefer agent-browser for web pages).",
 		factory: createAgentDesktopExtension,
-		installable: true,
-		checkInstalled: (cwd) => checkAgentDesktopInstalled(cwd),
-		install: (cwd) => runAgentDesktopInstall(cwd),
-		uninstall: (cwd) => runAgentDesktopUninstall(cwd),
 		checkPermissions: (cwd) => getAgentDesktopPermissionStatus(cwd),
 		recheckPermissions: (cwd) => recheckAgentDesktopPermissionStatus(cwd),
 		openPermissionSettings: (cwd, kind) => openAgentDesktopPermissionSettings(cwd, kind),

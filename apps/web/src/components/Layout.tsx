@@ -1,9 +1,10 @@
-import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { Settings as SettingsIcon, Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Server, Pencil, Search, X, GitBranch, GitFork, ChevronRight, ChevronDown } from "lucide-react";
+import { Outlet, useLocation } from "react-router-dom";
+import { Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Server, Pencil, Search, X, GitBranch, GitFork, ChevronRight, ChevronDown } from "lucide-react";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ThemeToggle, Button, MoreMenu, type ContextMenuItem } from "./ui";
+import { AccountMenu } from "./AccountMenu";
+import { Button, MoreMenu, type ContextMenuItem } from "./ui";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
 import { DeleteManagedSpaceDialog } from "./DeleteManagedSpaceDialog";
 import { confirmDialog, alertDialog } from "@/lib/confirm";
@@ -20,27 +21,6 @@ import type { RpcSessionState, WorkspaceMeta } from "@/lib/types";
 
 const PINNED_KEY = "pizza:pinned-workspaces";
 const COLLAPSED_KEY = "pizza:sidebar-collapsed";
-
-function CustomizeIcon({ className }: { className?: string }) {
-	return (
-		<svg
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			strokeWidth="2"
-			strokeLinecap="round"
-			strokeLinejoin="round"
-			aria-hidden="true"
-			className={className}
-		>
-			<rect width="7" height="7" x="3" y="3" rx="1" />
-			<rect width="7" height="7" x="3" y="14" rx="1" />
-			<rect width="7" height="7" x="14" y="14" rx="1" />
-			<path d="M14.5 6.5h6" />
-			<path d="M17.5 3.5v6" />
-		</svg>
-	);
-}
 
 /** Context passed to routed views so their top header can clear the macOS traffic lights + toggle when the sidebar is collapsed. */
 export type LayoutOutletContext = { sidebarCollapsed: boolean; isMainAgent?: boolean };
@@ -163,10 +143,6 @@ export default function Layout({
 	const location = useLocation();
 	const isSettingsRoute = location.pathname.startsWith("/settings");
 	const agentPet = usePet(!isSettingsRoute);
-	const isPluginsActive =
-		location.pathname === "/settings" &&
-		new URLSearchParams(location.search).get("page") === "plugins";
-	const isGeneralSettingsActive = isSettingsRoute && !isPluginsActive;
 	// macOS overlay title bar needs left padding so the collapse/expand
 	// buttons clear the traffic lights; other platforms have a normal title
 	// bar and need no reserved space. Evaluated once — platform never changes.
@@ -905,58 +881,7 @@ export default function Layout({
 					})()}
 				</div>
 
-				{/* Unified single-row footer: Customize + (offline notice only when abnormal) + Settings & Theme */}
-				<div className="border-t border-border px-3 py-2">
-					<div className="flex items-center justify-between gap-2">
-						<div className="flex min-w-0 items-center gap-1.5">
-							<NavLink
-								to="/settings?page=plugins"
-								className={cn(
-									"inline-flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-colors",
-									isPluginsActive
-										? "bg-surface-2 font-medium text-fg"
-										: "text-muted hover:bg-surface-2/60 hover:text-fg",
-								)}
-								title={t("layout.plugins")}
-							>
-								<CustomizeIcon className={cn("h-4 w-4 shrink-0", isPluginsActive ? "text-accent" : "text-muted")} />
-								<span className="truncate">{t("layout.plugins")}</span>
-							</NavLink>
-							{!online && (
-								<span
-									className={cn(
-										"inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px]",
-										sidecarExitCode !== null ? "bg-danger/10 text-danger" : "text-muted",
-									)}
-								>
-									<span
-										aria-hidden="true"
-										className={cn(
-											"h-1.5 w-1.5 shrink-0 rounded-full",
-											sidecarExitCode !== null ? "bg-danger" : "bg-warning animate-pulse",
-										)}
-									/>
-									<span>
-										{sidecarExitCode !== null ? t("layout.statusOffline") : t("layout.statusConnecting")}
-									</span>
-								</span>
-							)}
-						</div>
-						<div className="flex shrink-0 items-center gap-0.5">
-							<NavLink
-								to="/settings"
-								className={cn(
-									"flex h-7 w-7 items-center justify-center rounded-md transition-colors",
-									isGeneralSettingsActive ? "bg-surface-2 text-accent" : "text-muted hover:bg-surface-2/60 hover:text-fg",
-								)}
-								title={t("common.settings")}
-							>
-								<SettingsIcon className="h-4 w-4" />
-							</NavLink>
-							<ThemeToggle />
-						</div>
-					</div>
-				</div>
+				{!isSettingsRoute && showSidebar && <AccountMenu online={online} exited={sidecarExitCode !== null} />}
 			</aside>
 
 			<main className={cn("flex min-w-0 flex-1 flex-col overflow-hidden", collapsed && "[--window-controls-width:120px]")}>

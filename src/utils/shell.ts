@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.js";
 import { mergePathValues, resolveLoginShellPath } from "./login-shell-path.js";
@@ -56,21 +57,50 @@ function makeShellConfig(shell: string, kind: ShellKind = "bash"): ShellConfig {
 let cachedDefaultShell: { key: string; config: ShellConfig } | undefined;
 
 function shellCacheKey(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
-	return [platform, env.ProgramFiles ?? "", env["ProgramFiles(x86)"] ?? "", env.PATH ?? env.Path ?? ""].join("\u0000");
+	return [
+		platform,
+		env.ProgramFiles ?? "",
+		env["ProgramFiles(x86)"] ?? "",
+		env.PATH ?? env.Path ?? "",
+		env.SystemRoot || env.windir || "",
+	].join("\u0000");
+}
+
+/**
+ * True for the WSL launcher aliases (`C:\Windows\System32\bash.exe`,
+ * `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`). They cannot run as a
+ * local Windows shell: `-c` lands in a Linux filesystem and Windows cwd/path
+ * arguments are not understood. Keep looking for Git Bash/MSYS2/Cygwin.
+ */
+export function isWslBashPath(path: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	const normalized = win32.normalize(path).toLowerCase();
+	if (/(?:^|\\)windowsapps\\bash\.exe$/.test(normalized)) return true;
+
+	const root = env.SystemRoot || env.windir;
+	if (!root) return /(?:^|\\)windows\\(?:system32|syswow64|sysnative)\\bash\.exe$/.test(normalized);
+	return ["System32", "SysWOW64", "Sysnative"].some(
+		(dir) => win32.join(root, dir, "bash.exe").toLowerCase() === normalized,
+	);
 }
 
 /**
  * Find bash executable on PATH (cross-platform)
  */
-function findBashOnPath(platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): string | null {
+function findBashOnPath(
+	platform: NodeJS.Platform,
+	exists: (path: string) => boolean,
+	env: NodeJS.ProcessEnv,
+): string | null {
 	if (platform === "win32") {
 		// Windows: Use 'where' and verify file exists (where can return non-existent paths)
 		try {
 			const result = spawnSync("where", ["bash.exe"], { encoding: "utf-8", timeout: 5000, windowsHide: true });
 			if (result.status === 0 && result.stdout) {
-				const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-				if (firstMatch && exists(firstMatch)) {
-					return firstMatch;
+				for (const candidate of result.stdout.split(/\r?\n/)) {
+					const match = candidate.trim();
+					if (match && exists(match) && !isWslBashPath(match, env)) {
+						return match;
+					}
 				}
 			}
 		} catch {
@@ -119,7 +149,7 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 	const platform = deps.platform ?? process.platform;
 	const env = deps.env ?? process.env;
 	const exists = deps.exists ?? existsSync;
-	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists));
+	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists, env));
 	const findPowerShell = deps.findPowerShell ?? (() => findPowerShellOnPath(platform, exists));
 
 	// 1. Check user-specified shell path
@@ -148,9 +178,11 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 			}
 		}
 
-		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, WSL, etc.)
+		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, etc.). Skip WSL's
+		// bash.exe launcher even when where returns it first; it is not a local
+		// Windows shell.
 		const bashOnPath = findBash();
-		if (bashOnPath) {
+		if (bashOnPath && !isWslBashPath(bashOnPath, env)) {
 			return makeShellConfig(bashOnPath);
 		}
 
@@ -215,7 +247,7 @@ export function getShellDiagnostics(deps: ShellResolutionDeps = {}): ShellDiagno
 	const platform = deps.platform ?? process.platform;
 	const env = deps.env ?? process.env;
 	const exists = deps.exists ?? existsSync;
-	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists));
+	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists, env));
 	const findPowerShell = deps.findPowerShell ?? (() => findPowerShellOnPath(platform, exists));
 
 	let config: ShellConfig | undefined;
@@ -242,11 +274,8 @@ export function getShellDiagnostics(deps: ShellResolutionDeps = {}): ShellDiagno
 	if (platform === "win32") {
 		const programFiles = env.ProgramFiles;
 		const programFilesX86 = env["ProgramFiles(x86)"];
-		const bashCandidates = [
-			...(programFiles ? [`${programFiles}\\Git\\bin\\bash.exe`] : []),
-			...(programFilesX86 ? [`${programFilesX86}\\Git\\bin\\bash.exe`] : []),
-		];
-		gitBash = bashCandidates.find((candidate) => exists(candidate)) ?? findBash() ?? undefined;
+		// Resolution already tried every local Bash candidate before falling back.
+		gitBash = config?.kind === "bash" ? config.shell : undefined;
 		const powerShellCandidates = [
 			...(programFiles ? [`${programFiles}\\PowerShell\\7\\pwsh.exe`] : []),
 			...(programFilesX86 ? [`${programFilesX86}\\PowerShell\\7\\pwsh.exe`] : []),

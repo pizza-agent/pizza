@@ -1,8 +1,9 @@
 import { McpTab } from "./McpTab";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Card, Badge, Button, MoreMenu, type ContextMenuItem } from "@/components/ui";
+import { Card, Badge, Button, MiniSwitch, MoreMenu, type ContextMenuItem } from "@/components/ui";
 import { confirmDialog, alertDialog } from "@/lib/confirm";
+import { isMac } from "@/lib/platform";
 import { cn, isMainChatCwd, pathBasename } from "@/lib/utils";
 import {
 	fetchSkillsSh,
@@ -43,7 +44,7 @@ import {
 
 type PluginTab = "skills" | "mcps" | "extensions" | "channels";
 const PERMISSION_CHECK_SLOW_MS = 6000;
-const PERMISSION_OPEN_BUSY_MS = 3000;
+const PERMISSION_OPEN_TIMEOUT_MS = 7000;
 
 interface TabConfig {
 	key: PluginTab;
@@ -56,21 +57,6 @@ const TABS: TabConfig[] = [
 	{ key: "extensions", icon: Puzzle },
 	{ key: "channels", icon: Radio },
 ];
-
-function permissionFallbackState(
-	extensionId: string,
-	installed: boolean,
-	message: string,
-): ExtensionPermissionState {
-	return {
-		extensionId,
-		supported: true,
-		installed,
-		ready: false,
-		message,
-		permissions: [],
-	};
-}
 
 function InstalledSkillCard({
 	skill,
@@ -397,10 +383,6 @@ function ExtensionCard({
 	onToggle,
 	onInstall,
 	onUninstall,
-	permissionState,
-	permissionBusy,
-	onOpenPermission,
-	onRecheckPermissions,
 	onRemovePackage,
 	busyId,
 }: {
@@ -408,10 +390,6 @@ function ExtensionCard({
 	onToggle: (id: string, enabled: boolean) => void;
 	onInstall: (id: string) => void;
 	onUninstall: (id: string) => void;
-	permissionState?: ExtensionPermissionState;
-	permissionBusy: string | null;
-	onOpenPermission: (id: string, kind: ExtensionPermissionKind) => void;
-	onRecheckPermissions: (id: string) => void;
 	onRemovePackage: (source: string) => void;
 	busyId: string | null;
 }) {
@@ -421,12 +399,16 @@ function ExtensionCard({
 	// An installable extension that hasn't had its external dependency installed
 	// is not yet usable — only offer Install, and hide the enabled/disabled badge
 	// and toggle to avoid implying the extension is operational.
-	const notInstalledInstallable = ext.installable && !ext.installed;
+	const desktop = isDesktopControl(ext);
+	const title = desktop ? t("plugins.extensions.desktopName") : ext.name;
+	const description = desktop ? t("plugins.extensions.desktopDescription") : ext.description;
+	const installable = !desktop && ext.installable;
+	const notInstalledInstallable = installable && !ext.installed;
 	const showToggle = ext.canToggle && !notInstalledInstallable;
 	const showEnabledBadge = !notInstalledInstallable;
-	const showPermissionGuide = extensionShowsPermissionGuide(ext);
+	const showPermissionGuide = desktop && ext.enabled && isMac();
 	const menuItems: ContextMenuItem[] = [
-		...(ext.installable
+		...(installable
 			? [{
 					icon: ext.installed ? Trash2 : Download,
 					label: busy
@@ -436,7 +418,7 @@ function ExtensionCard({
 					onClick: () => (ext.installed ? onUninstall(ext.id) : onInstall(ext.id)),
 				}]
 			: []),
-		...(showToggle
+		...(showToggle && !desktop
 			? [{
 					icon: Power,
 					label: ext.enabled ? t("plugins.extensions.disable") : t("plugins.extensions.enable"),
@@ -459,11 +441,11 @@ function ExtensionCard({
 			<div className="flex flex-col gap-3 @sm:flex-row @sm:items-start @sm:justify-between">
 				<div className="min-w-0 flex-1">
 					<div className="flex items-center gap-2">
-						<Puzzle className="h-4 w-4 shrink-0 text-accent" />
-						<span className="truncate text-sm font-medium text-fg">{ext.name}</span>
+						{desktop ? <Monitor className="h-4 w-4 shrink-0 text-accent" /> : <Puzzle className="h-4 w-4 shrink-0 text-accent" />}
+						<span className="truncate text-sm font-medium text-fg">{title}</span>
 					</div>
-					{ext.description && (
-						<p className="mt-2 line-clamp-2 text-xs text-muted">{ext.description}</p>
+					{description && (
+						<p className="mt-2 line-clamp-2 text-xs text-muted">{description}</p>
 					)}
 					<div className="mt-3 flex flex-wrap items-center gap-2">
 						{showEnabledBadge &&
@@ -476,7 +458,7 @@ function ExtensionCard({
 						{ext.loadError && (
 							<Badge tone="danger">{t("plugins.extensions.loadFailed")}</Badge>
 						)}
-						{ext.installable && (
+						{installable && (
 							<Badge tone={ext.installed ? "success" : "warning"}>
 								{ext.installed ? t("plugins.extensions.installed") : t("plugins.extensions.notInstalled")}
 							</Badge>
@@ -504,6 +486,10 @@ function ExtensionCard({
 					)}
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
+					{desktop && showToggle && (
+						<MiniSwitch checked={ext.enabled} disabled={busy} aria-label={title}
+							onChange={(enabled) => onToggle(ext.id, enabled)} />
+					)}
 					{menuItems.length > 0 && (
 						<MoreMenu
 							disabled={busy}
@@ -513,15 +499,7 @@ function ExtensionCard({
 					)}
 				</div>
 			</div>
-			{showPermissionGuide && (
-				<ExtensionPermissionGuide
-					extensionId={ext.id}
-					state={permissionState}
-					busy={permissionBusy}
-					onOpen={(kind) => onOpenPermission(ext.id, kind)}
-					onRecheck={() => onRecheckPermissions(ext.id)}
-				/>
-			)}
+			{showPermissionGuide && <ExtensionPermissionGuide extensionId={ext.id} />}
 		</Card>
 	);
 }
@@ -603,68 +581,93 @@ function PiPackageCard({
 	);
 }
 
-function ExtensionPermissionGuide({
-	extensionId,
-	state,
-	busy,
-	onOpen,
-	onRecheck,
-}: {
-	extensionId: string;
-	state?: ExtensionPermissionState;
-	busy: string | null;
-	onOpen: (kind: ExtensionPermissionKind) => void;
-	onRecheck: () => void;
-}) {
+function ExtensionPermissionGuide({ extensionId }: { extensionId: string }) {
 	const { t } = useTranslation();
-	const permissions = state?.permissions.length
-		? state.permissions
-		: [
-				{ kind: "accessibility" as const, label: "Accessibility", description: "", granted: false, required: true },
-				{ kind: "screenRecording" as const, label: "Screen Recording", description: "", granted: false, required: true },
-			];
-	const checking = !state;
-	const ready = state?.ready === true;
-	const missing = permissions.filter((permission) => permission.required && !permission.granted);
-	const busyRecheck = busy === `${extensionId}:recheck`;
+	const [attempt, setAttempt] = useState(0);
+	const [state, setState] = useState<ExtensionPermissionState | "slow" | "failed">();
+	const [opening, setOpening] = useState<ExtensionPermissionKind | null>(null);
+	const [openFailed, setOpenFailed] = useState(false);
+
+	useEffect(() => {
+		let cancelled = false;
+		const timeout = window.setTimeout(() => setState("slow"), PERMISSION_CHECK_SLOW_MS);
+		const check = attempt === 0 ? getExtensionPermissions : recheckExtensionPermissions;
+		void check(extensionId).then(
+			(result) => { if (!cancelled) setState(result); },
+			() => { if (!cancelled) setState("failed"); },
+		).finally(() => window.clearTimeout(timeout));
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timeout);
+		};
+	}, [extensionId, attempt]);
+
+	function onRecheck() {
+		setOpenFailed(false);
+		setState(undefined);
+		setAttempt((n) => n + 1);
+	}
+
+	async function onOpen(kind: ExtensionPermissionKind) {
+		setOpenFailed(false);
+		setOpening(kind);
+		let timeout: number | undefined;
+		try {
+			const result = await Promise.race([
+				openExtensionPermissionSettings(extensionId, kind),
+				new Promise<{ ok: false }>((resolve) => {
+					timeout = window.setTimeout(() => resolve({ ok: false }), PERMISSION_OPEN_TIMEOUT_MS);
+				}),
+			]);
+			setOpenFailed(!result.ok);
+		} catch {
+			setOpenFailed(true);
+		} finally {
+			window.clearTimeout(timeout);
+			setOpening(null);
+		}
+	}
+
+	const status = typeof state === "object" ? state : undefined;
+	const permissions = status?.installed ? status.permissions : [];
+	const checking = state === undefined;
+	const ready = status?.ready === true;
+	const missing = permissions.some((permission) => permission.required && !permission.granted);
+	let label = t("plugins.extensions.permissions.unknown");
+	if (checking) label = t("plugins.extensions.permissions.checking");
+	else if (state === "slow") label = t("plugins.extensions.permissions.checkSlow");
+	else if (status && !status.installed) label = t("plugins.extensions.permissions.missingRuntime");
+	else if (ready) label = t("plugins.extensions.permissions.ready");
+	else if (missing) label = t("plugins.extensions.permissions.needsSetup");
 
 	return (
 		<div className={cn(
 			"mt-4 rounded-lg border px-3 py-3",
-			ready ? "border-success/30 bg-success/5" : "border-warning/30 bg-warning/5",
+			checking ? "border-border bg-surface-2" : ready ? "border-success/30 bg-success/5" : "border-warning/30 bg-warning/5",
 		)}>
 			<div className="flex flex-col gap-2 @sm:flex-row @sm:items-center @sm:justify-between">
 				<div className="min-w-0">
 					<div className="flex items-center gap-2 text-xs font-medium text-fg">
-						<ShieldCheck className={cn("h-3.5 w-3.5", ready ? "text-success" : "text-warning")} />
-						<span>
-							{checking
-								? t("plugins.extensions.permissions.checking")
-								: ready
-									? t("plugins.extensions.permissions.ready")
-									: t("plugins.extensions.permissions.needsSetup")}
-						</span>
+						<ShieldCheck className={cn("h-3.5 w-3.5", checking ? "text-muted" : ready ? "text-success" : "text-warning")} />
+						<span>{label}</span>
 					</div>
-					{state?.message && (
-						<p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-muted">{state.message}</p>
-					)}
 				</div>
 				<Button
 					size="sm"
 					tone="neutral"
 					variant="outline"
 					iconLeft={<RotateCw className="h-3.5 w-3.5" />}
-					loading={busyRecheck}
-					disabled={busy !== null || checking}
+					loading={checking && attempt > 0}
+					disabled={opening !== null || checking}
 					onClick={onRecheck}
 				>
 					{t("plugins.extensions.permissions.recheck")}
 				</Button>
 			</div>
-			<div className="mt-3 space-y-2">
+			<div className="mt-3 space-y-2 empty:hidden">
 				{permissions.map((permission) => {
 					const Icon = permission.kind === "screenRecording" ? Monitor : MousePointer2;
-					const rowBusy = busy === `${extensionId}:${permission.kind}`;
+					const rowBusy = opening === permission.kind;
 					return (
 						<div
 							key={permission.kind}
@@ -676,25 +679,22 @@ function ExtensionPermissionGuide({
 									<span className="text-xs font-medium text-fg">
 										{t(`plugins.extensions.permissions.${permission.kind}`)}
 									</span>
-									<Badge tone={permission.granted ? "success" : "warning"}>
-										{checking
-											? t("plugins.extensions.permissions.detecting")
-											: permission.granted
-											? t("plugins.extensions.permissions.granted")
-											: t("plugins.extensions.permissions.missing")}
+									<Badge tone={permission.granted ? "success" : permission.required ? "warning" : "neutral"}>
+										{t(permission.granted ? "plugins.extensions.permissions.granted" : permission.required
+											? "plugins.extensions.permissions.missing" : "plugins.extensions.permissions.optional")}
 									</Badge>
 								</div>
 								<p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-muted">
 									{t(`plugins.extensions.permissions.${permission.kind}Hint`)}
 								</p>
 							</div>
-							{!checking && !permission.granted && (
+							{!permission.granted && (
 								<Button
 									size="sm"
 									variant="soft"
 									iconRight={<ExternalLink className="h-3.5 w-3.5" />}
 									loading={rowBusy}
-									disabled={busy !== null}
+									disabled={opening !== null}
 									onClick={() => onOpen(permission.kind)}
 								>
 									{t("plugins.extensions.permissions.openSettings")}
@@ -704,7 +704,10 @@ function ExtensionPermissionGuide({
 					);
 				})}
 			</div>
-			{!checking && missing.length > 0 && (
+			{openFailed && (
+				<p className="mt-2 text-[11px] text-danger" role="alert">{t("plugins.extensions.permissions.openFailed")}</p>
+			)}
+			{missing && (
 				<p className="mt-2 text-[11px] leading-relaxed text-muted">
 					{t("plugins.extensions.permissions.afterOpen")}
 				</p>
@@ -713,9 +716,8 @@ function ExtensionPermissionGuide({
 	);
 }
 
-/** Desktop extensions whose OS permission panes belong on the plugin card. */
-function extensionShowsPermissionGuide(ext: { id: string; installable?: boolean; installed?: boolean }): boolean {
-	return ext.id === "agent-desktop" && Boolean(ext.installable && ext.installed);
+function isDesktopControl(ext: ExtensionInfo): boolean {
+	return ext.kind === "builtin" && ext.id === "agent-desktop";
 }
 
 /** Extract the npm package name from an installed package source ("npm:foo@1.2.3" -> "foo"). */
@@ -730,63 +732,13 @@ function packageSourceNpmName(source: string | undefined): string | null {
 function ExtensionsTab() {
 	const { t } = useTranslation();
 	const [extensions, setExtensions] = useState<ExtensionInfo[]>([]);
-	const [extensionPermissions, setExtensionPermissions] = useState<Record<string, ExtensionPermissionState>>({});
 	const [dirPackages, setDirPackages] = useState<PiPackage[]>(() => getCachedPiPackages() ?? []);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState("");
 	const [reloadHint, setReloadHint] = useState(false);
-	const [permissionBusy, setPermissionBusy] = useState<string | null>(null);
 	const [search, setSearch] = useState("");
 	const [installingName, setInstallingName] = useState<string | null>(null);
 	const [installedNames, setInstalledNames] = useState<Set<string>>(() => new Set());
-	const permissionRequestSeq = useRef(0);
-
-	const refreshPermissions = useCallback(async (exts: ExtensionInfo[]) => {
-		const permissionExts = exts.filter((ext) => extensionShowsPermissionGuide(ext));
-		if (permissionExts.length === 0) {
-			setExtensionPermissions({});
-			return;
-		}
-		const ids = new Set(permissionExts.map((ext) => ext.id));
-		setExtensionPermissions((prev) => Object.fromEntries(
-			Object.entries(prev).filter(([id]) => ids.has(id)),
-		));
-		for (const ext of permissionExts) {
-			const requestId = ++permissionRequestSeq.current;
-			let settled = false;
-			const timeout = window.setTimeout(() => {
-				if (settled || permissionRequestSeq.current !== requestId) return;
-				setExtensionPermissions((prev) => ({
-					...prev,
-					[ext.id]: permissionFallbackState(
-						ext.id,
-						ext.installed,
-						t("plugins.extensions.permissions.checkSlow"),
-					),
-				}));
-			}, PERMISSION_CHECK_SLOW_MS);
-			void getExtensionPermissions(ext.id)
-				.then((result) => {
-					settled = true;
-					window.clearTimeout(timeout);
-					if (permissionRequestSeq.current !== requestId) return;
-					setExtensionPermissions((prev) => ({ ...prev, [ext.id]: result }));
-				})
-				.catch((e) => {
-					settled = true;
-					window.clearTimeout(timeout);
-					if (permissionRequestSeq.current !== requestId) return;
-					setExtensionPermissions((prev) => ({
-						...prev,
-						[ext.id]: permissionFallbackState(
-							ext.id,
-							ext.installed,
-							e instanceof Error ? e.message : String(e),
-						),
-					}));
-				});
-		}
-	}, [t]);
 
 	const refresh = useCallback(async () => {
 		try {
@@ -798,7 +750,6 @@ function ExtensionsTab() {
 			if (exts.status === "fulfilled") {
 				setExtensions(exts.value);
 				setLoading(false);
-				void refreshPermissions(exts.value);
 			} else {
 				setError(exts.reason instanceof Error ? exts.reason.message : String(exts.reason));
 				setLoading(false);
@@ -808,24 +759,26 @@ function ExtensionsTab() {
 			setError(e instanceof Error ? e.message : String(e));
 			setLoading(false);
 		}
-	}, [refreshPermissions]);
+	}, []);
 
 	useEffect(() => {
 		refresh();
 	}, [refresh]);
 
-	const handleToggle = useCallback(
-		async (id: string, enabled: boolean) => {
-			const requiresReload = await setExtensionEnabled(id, enabled);
-			setReloadHint(requiresReload);
-			// Optimistically flip the local state; a full refresh re-syncs with the agent.
-			// A package toggle (id is the package source) flips every extension it provides.
+	const handleToggle = useCallback(async (id: string, enabled: boolean) => {
+		setBusyId(id);
+		setInstallMessage(null);
+		try {
+			setReloadHint(await setExtensionEnabled(id, enabled));
 			setExtensions((prev) =>
 				prev.map((e) => (e.id === id || e.packageSource === id ? { ...e, enabled } : e)),
 			);
-		},
-		[],
-	);
+		} catch (e) {
+			setInstallMessage({ text: e instanceof Error ? e.message : String(e), error: true });
+		} finally {
+			setBusyId(null);
+		}
+	}, []);
 
 	const [busyId, setBusyId] = useState<string | null>(null);
 	/** Action feedback banner — errors render in danger color so failures aren't missed. */
@@ -944,71 +897,6 @@ function ExtensionsTab() {
 		[t],
 	);
 
-	const handleOpenPermission = useCallback(async (id: string, kind: ExtensionPermissionKind) => {
-		if (permissionBusy) return;
-		setPermissionBusy(`${id}:${kind}`);
-		const busyTimeout = window.setTimeout(() => setPermissionBusy(null), PERMISSION_OPEN_BUSY_MS);
-		try {
-			const result = await openExtensionPermissionSettings(id, kind);
-			if (!result.ok && result.message) setInstallMessage({ text: result.message, error: true });
-		} catch (e) {
-			setInstallMessage({ text: e instanceof Error ? e.message : String(e), error: true });
-		} finally {
-			window.clearTimeout(busyTimeout);
-			setPermissionBusy(null);
-		}
-	}, [permissionBusy]);
-
-	const handleRecheckPermissions = useCallback(async (id: string) => {
-		if (permissionBusy) return;
-		setPermissionBusy(`${id}:recheck`);
-		const requestId = ++permissionRequestSeq.current;
-		let settled = false;
-		const ext = extensions.find((item) => item.id === id);
-		setExtensionPermissions((prev) => {
-			const next = { ...prev };
-			delete next[id];
-			return next;
-		});
-		const timeout = window.setTimeout(() => {
-			if (settled || permissionRequestSeq.current !== requestId) return;
-			setExtensionPermissions((prev) => ({
-				...prev,
-				[id]: permissionFallbackState(
-					id,
-					ext?.installed ?? true,
-					t("plugins.extensions.permissions.checkSlow"),
-				),
-			}));
-			setPermissionBusy(null);
-		}, PERMISSION_CHECK_SLOW_MS);
-		try {
-			const result = await recheckExtensionPermissions(id);
-			settled = true;
-			window.clearTimeout(timeout);
-			if (permissionRequestSeq.current !== requestId) return;
-			setExtensionPermissions((prev) => ({ ...prev, [id]: result }));
-			setInstallMessage(result.ready
-				? { text: t("plugins.extensions.permissions.ready"), error: false }
-				: { text: t("plugins.extensions.permissions.stillMissing"), error: true });
-		} catch (e) {
-			settled = true;
-			window.clearTimeout(timeout);
-			if (permissionRequestSeq.current !== requestId) return;
-			setInstallMessage({ text: e instanceof Error ? e.message : String(e), error: true });
-			setExtensionPermissions((prev) => ({
-				...prev,
-				[id]: permissionFallbackState(
-					id,
-					ext?.installed ?? true,
-					e instanceof Error ? e.message : String(e),
-				),
-			}));
-		} finally {
-			if (permissionRequestSeq.current === requestId) setPermissionBusy(null);
-		}
-	}, [extensions, permissionBusy, t]);
-
 	if (loading) {
 		return (
 			<Card>
@@ -1030,6 +918,7 @@ function ExtensionsTab() {
 		? extensions.filter(
 				(e) =>
 					e.name.toLowerCase().includes(query) ||
+					(isDesktopControl(e) && t("plugins.extensions.desktopName").toLowerCase().includes(query)) ||
 					e.description?.toLowerCase().includes(query) ||
 					e.packageSource?.toLowerCase().includes(query),
 			)
@@ -1102,10 +991,6 @@ function ExtensionsTab() {
 								onToggle={handleToggle}
 								onInstall={handleInstall}
 								onUninstall={handleUninstall}
-								permissionState={extensionPermissions[ext.id]}
-								permissionBusy={permissionBusy}
-								onOpenPermission={handleOpenPermission}
-								onRecheckPermissions={handleRecheckPermissions}
 								onRemovePackage={handleRemovePackage}
 								busyId={busyId}
 							/>

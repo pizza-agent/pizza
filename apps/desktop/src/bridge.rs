@@ -271,6 +271,19 @@ fn gateway_command((program, mut args): (String, Vec<String>)) -> (String, Vec<S
 	(program, args)
 }
 
+/// Ask the bundled runtime to stop only the desktop worker it owns.
+pub(crate) fn desktop_worker_stop_command(app: &AppHandle) -> Command {
+	let (program, args) = gateway_command(resolve_pizza_command(app));
+	let mut cmd = Command::new(program);
+	cmd.args(args)
+		.args(["--mode", "desktop-worker", "stop"])
+		.stdin(Stdio::null())
+		.stdout(Stdio::null())
+		.stderr(Stdio::null());
+	hidden_process::hide_console(&mut cmd);
+	cmd
+}
+
 /// Sidecar entry: the process + which windows are using it.
 struct SidecarEntry {
 	child: Child,

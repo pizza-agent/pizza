@@ -57,4 +57,30 @@ describe("Cloudflare OAuth metadata Worker", () => {
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
+	it.each(["sign-in", "sign-up/sso-callback", "user/security", "oauth-consent"])("isolates the %s portal from static assets", async path => {
+		const fetch = vi.fn(async (_request: Request) => new Response("account", { headers: {
+			"Content-Security-Policy": "form-action 'none'", "Content-Type": "text/html", "Cache-Control": "public",
+		} }));
+		const request = new Request(new URL(`/account/${path}?state=private`, base), { headers: { Cookie: "test=private" } });
+		const response = await worker.fetch(request, { ASSETS: { fetch } });
+		const [asset] = fetch.mock.calls[0];
+		expect(asset.url).toBe("https://pizza.hertzbeat.com/account/");
+		expect(asset.headers.has("cookie")).toBe(false);
+		expect(response.headers.get("cache-control")).toContain("no-store");
+		expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+		const policy = response.headers.get("content-security-policy");
+		expect(policy).toContain("frame-ancestors 'none'");
+		expect(policy).toContain("form-action 'self' https://clerk.pizza.hertzbeat.com http://127.0.0.1:*/callback");
+		expect(policy).not.toMatch(/script-src[^;]*'unsafe-/);
+		expect(await response.text()).toBe("account");
+	});
+
+	it("keeps unknown account pages and form submissions off the asset binding", async () => {
+		const fetch = vi.fn();
+		for (const [path, method, status] of [["other", "GET", 404], ["oauth-consent", "POST", 405]] as const) {
+			const request = new Request(new URL(`/account/${path}`, base), { method });
+			expect((await worker.fetch(request, { ASSETS: { fetch } })).status).toBe(status);
+		}
+		expect(fetch).not.toHaveBeenCalled();
+	});
 });

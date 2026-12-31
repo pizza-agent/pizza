@@ -175,8 +175,6 @@ jobs:
             npm run build:desktop -- --config tauri.updater.conf.json
           fi
         env:
-          PIZZA_REQUIRE_GOOGLE_DESKTOP_CLIENT: '1'
-          PIZZA_GOOGLE_DESKTOP_CLIENT_JSON: ${{ secrets.PIZZA_GOOGLE_DESKTOP_CLIENT_JSON }}
           PIZZA_VENDOR_TOOL_TARGETS: current
           # Keep the custom DMG background and icon positions on macOS CI.
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'

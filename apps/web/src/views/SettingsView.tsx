@@ -5,7 +5,8 @@ import { Card, Badge, Button } from "@/components/ui";
 import { normalizeAuthLoginAnswer } from "@/lib/auth-login";
 import { confirmDialog } from "@/lib/confirm";
 import { Z } from "@/lib/z-index";
-import { Mic } from "lucide-react";
+import { Mic, CircleUserRound } from "lucide-react";
+import { AccountPage } from "@/views/AccountPage";
 import { VoiceSettings } from "@/components/VoiceSettings";
 import { cn, isTauri, hasMacTrafficLights, isRemoteWorkspaceKey } from "@/lib/utils";
 import { PixelSelect, PixelCombobox } from "@pxlkit/ui-kit";
@@ -582,7 +583,7 @@ function AboutPage() {
 }
 
 /**
- * "Sign in with an account" dialog — drives the CLI OAuth flow
+ * Model provider sign-in dialog — drives the CLI OAuth flow
  * (`pizza auth login --mode jsonl`) via bridge events.
  */
 function AccountLoginDialog({
@@ -1650,10 +1651,10 @@ function ExtensionMenuPage({ menu, onAction }: { menu: ExtensionMenuWire; onActi
 	);
 }
 
-type SettingsPageId = "general" | "voice" | "pet" | "scheduler" | "about" | "provider" | "plugins" | "storage";
+type SettingsPageId = "account" | "general" | "voice" | "pet" | "scheduler" | "about" | "provider" | "plugins" | "storage";
 /** Static pages plus extension-contributed pages addressed as `ext:<menuId>`. */
 type SettingsPage = SettingsPageId | `ext:${string}`;
-const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["general", "voice", "pet", "scheduler", "about", "provider", "plugins", "storage"];
+const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["account", "general", "voice", "pet", "scheduler", "about", "provider", "plugins", "storage"];
 const EXT_PAGE_PREFIX = "ext:";
 
 export default function SettingsView({
@@ -1743,6 +1744,7 @@ export default function SettingsView({
 			label: t("settings.tabs.general"),
 			items: [
 				{ id: "general", icon: SlidersHorizontal, label: t("settings.nav.general") },
+				{ id: "account", icon: CircleUserRound, label: t("account.title") },
 				...(isTauri() ? [{ id: "voice" as const, icon: Mic, label: t("composer.voiceInput") }] : []),
 				{ id: "pet", icon: PawPrint, label: t("settings.nav.pet") },
 				{ id: "scheduler", icon: Clock, label: t("settings.nav.scheduler") },
@@ -1778,8 +1780,16 @@ export default function SettingsView({
 		? extMenus.find((m) => `${EXT_PAGE_PREFIX}${m.id}` === page)
 		: undefined;
 
+	const openPage = (id: SettingsPage) => {
+		if (id === page) return;
+		const next = new URLSearchParams(location.search);
+		next.set("page", id);
+		navigate({ pathname: "/settings", search: next.toString() });
+	};
+
 	const pageTitle =
 		page === "general" ? t("settings.nav.general")
+		: page === "account" ? t("account.title")
 		: page === "voice" ? t("composer.voiceInput")
 		: page === "pet" ? t("settings.nav.pet")
 		: page === "scheduler" ? t("settings.nav.scheduler")
@@ -1827,11 +1837,20 @@ export default function SettingsView({
 				>
 					<ArrowRight className="h-4 w-4" />
 				</button>
+				<div className="ml-auto flex min-w-0 items-center gap-2 text-xs sm:hidden">
+					<button type="button" className="shrink-0" onClick={backToApp}>{t("settings.nav.backToApp")}</button>
+					<select aria-label={t("common.settings")} value={page} onChange={e => openPage(e.target.value as SettingsPage)}
+						className="h-8 min-w-0 rounded-md border border-border bg-bg px-1.5">
+						{navGroups.map(group => <optgroup key={group.label} label={group.label}>
+							{group.items.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+						</optgroup>)}
+					</select>
+				</div>
 			</div>
 
 			<div className="flex min-h-0 flex-1">
 				{/* Settings nav — Codex-style: back to app, search, grouped entries */}
-				<aside className="w-60 shrink-0 overflow-y-auto border-r border-border/60 bg-surface px-2 py-3">
+				<aside className="hidden w-48 shrink-0 overflow-y-auto border-r border-border/60 bg-surface px-2 py-3 sm:block md:w-60">
 					<button
 						type="button"
 						onClick={backToApp}
@@ -1858,12 +1877,7 @@ export default function SettingsView({
 									<button
 										key={item.id}
 										type="button"
-										onClick={() => {
-											if (item.id === page) return;
-											const next = new URLSearchParams(location.search);
-											next.set("page", item.id);
-											navigate({ pathname: "/settings", search: next.toString() });
-										}}
+										onClick={() => openPage(item.id)}
 										className={cn(
 											"flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors",
 											active ? "bg-surface-2 font-medium text-fg" : "text-fg/80 hover:bg-surface-2/60",
@@ -1881,8 +1895,8 @@ export default function SettingsView({
 
 				{/* Page content — centered column; the plugins page keeps the
 				    wider card-grid layout it was designed for. */}
-				<div data-settings-content className="scrollbar-hide min-h-0 flex-1 overflow-y-auto">
-					<div className={cn("mx-auto px-10 pb-16 pt-8", page === "plugins" ? "max-w-5xl" : "max-w-4xl")}>
+				<div data-settings-content className="scrollbar-hide min-h-0 min-w-0 flex-1 overflow-y-auto">
+					<div className={cn("mx-auto px-5 pb-16 pt-8 lg:px-10", page === "plugins" ? "max-w-5xl" : "max-w-4xl")}>
 						<h1 className="mb-6 text-xl font-semibold tracking-tight text-fg">
 							{isSetupMode && page === "provider" ? t("settings.setup.title") : pageTitle}
 						</h1>
@@ -1901,6 +1915,7 @@ export default function SettingsView({
 							</div>
 						)}
 
+						{page === "account" && <AccountPage />}
 						{page === "general" && <GeneralPage />}
 						{page === "scheduler" && <SchedulerPage />}
 						{page === "storage" && <StoragePage />}

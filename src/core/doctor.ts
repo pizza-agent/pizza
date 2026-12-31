@@ -221,13 +221,13 @@ export function scanPizzaHome(pizzaHome: string = defaultPizzaHome()): DoctorRep
 	}
 	findings.push(...stores.sort((a, b) => b.bytes - a.bytes).slice(0, 10));
 
-	// 5. computer-use runtime package — informational only.
+	// 5. Legacy pi-computer-use dependencies. Older installations may still use them.
 	const cuPkg = join(pizzaHome, "agent", "computer-use", "pkg");
 	if (existsSync(cuPkg)) {
 		add({
 			category: "computer-use-pkg",
 			path: cuPkg,
-			note: "computer-use runtime dependencies (node_modules) — informational",
+			note: "Legacy pi-computer-use dependencies. Current Pizza releases include desktop control.",
 			cleanable: false,
 		});
 	}

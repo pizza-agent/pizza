@@ -4,6 +4,8 @@ Public endpoint: `https://pizza.hertzbeat.com/oauth/client.json`.
 
 CIMD lets an MCP authorization server read Pizza's client identity from this URL instead of registering a new client. These metadata routes remain public JSON and receive no credentials. Separate `/oauth/google/` routes now host Google's Web OAuth registration so desktop users never configure an app secret. See [Google broker deployment and security](google-broker.md).
 
+The Worker also hosts [Pizza cloud accounts and usage sync](accounts.md) under `/api/account/`, with independent sessions and storage.
+
 The domain homepage also serves the [Pizza website](../website/README.md). Wrangler builds its static assets before checking or deploying this Worker; `/oauth/` remains reserved for authorization.
 
 ## Deploy to Cloudflare Workers

@@ -8,6 +8,8 @@
  * src/modes/rpc/rpc-types.ts with proper type parameters filled in.
  */
 
+export type { AccountRequest, AccountSnapshot, AccountUser, AccountUsage, UsageCounts } from "./account.js";
+import type { AccountRequest, AccountSnapshot } from "./account.js";
 export type { InteractionCard, InteractionField, InteractionAction, InteractionOption, InteractionAnswer, InteractionRecord, InteractionCapability } from "./interaction.js";
 import type { InteractionAnswer, InteractionRecord } from "./interaction.js";
 
@@ -314,6 +316,7 @@ export interface DelegationOrigin {
 }
 
 export type RpcCommand =
+	| { id?: string; type: "account"; request: AccountRequest }
 	// Prompting
 	| { id?: string; type: "delegation_reply"; message: string; origin: DelegationOrigin; inReplyTo: string }
 	| { id?: string; type: "prompt_audio"; audioB64: string; provider: string; modelId: string; sessionId: string }
@@ -821,6 +824,7 @@ export interface RpcTokenUsage {
 // ============================================================================
 
 export type RpcResponse =
+	| { id?: string; type: "response"; command: "account"; success: true; data: AccountSnapshot }
 	// Prompting (async - events follow)
 	| { id?: string; type: "response"; command: "delegation_reply"; success: true }
 	| { id?: string; type: "response"; command: "prompt_audio"; success: true }

@@ -131,5 +131,27 @@ fn stop_agent_runtime(app: &AppHandle) -> Result<(), String> {
 			}
 		}
 	}
-	Ok(())
+	// The desktop worker is detached from both the sidecars and gateway.
+	// Release the old executable and its native library before replacement.
+	let mut stop = bridge::desktop_worker_stop_command(app)
+		.spawn()
+		.map_err(|e| format!("Cannot check desktop control before updating: {e}"))?;
+	let deadline = Instant::now() + Duration::from_secs(15);
+	loop {
+		match stop.try_wait().map_err(|e| e.to_string())? {
+			Some(status) if status.success() => return Ok(()),
+			Some(_) => {
+				return Err(
+					"Could not stop desktop control. Finish any desktop actions and retry.".into(),
+				)
+			}
+			None if Instant::now() >= deadline => {
+				// Only this short-lived control command belongs to us.
+				let _ = stop.kill();
+				let _ = stop.wait();
+				return Err("Desktop control did not respond. Please retry the update.".into());
+			}
+			None => std::thread::sleep(Duration::from_millis(50)),
+		}
+	}
 }
