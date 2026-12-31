@@ -26,9 +26,16 @@ The local sidecar owns the session token in a private SQLite file under the agen
 
 **Account & usage → Allow phone access** lets devices signed into the same Pizza account use this computer’s Main assistant, access local workspaces and review pending tool calls. The switch starts off for each desktop login. Access lasts while the local Main process stays connected, even if its window is closed. Turn the switch off to disconnect the computer. Signing out of the iPhone leaves other devices signed in.
 
-Both clients open outbound WebSockets under `/api/account/relay/` with independent Pizza bearer sessions. The Worker reuses the account rate limiter, the `PIZZA_ACCOUNTS` binding and the existing session database. Configure the iPhone OAuth client and deploy the Worker before distributing the app. The iPhone stores its own session in the device Keychain.
+Configure the iPhone OAuth client and deploy the Worker before distributing the app. The iPhone keeps its own session in the device Keychain. Both clients open outbound WebSockets under `/api/account/relay/`, with their own bearer tokens in the authorization header. The Worker validates each session and routes traffic within the corresponding `PIZZA_ACCOUNTS` Durable Object.
 
-The relay sees the desktop hostname, OS, selected conversation text, commands and replies in transit. It does not store conversation bodies in account SQLite. The phone can submit prompts to Main with its existing local permissions and stop its current task. The same switch lets devices view local project names and recent chats, create or switch sessions, and approve or decline pending tool calls. The relay also sees those fields and the displayed operation details. Long or potentially sensitive operations require desktop approval. Mobile approval always applies to a single pending intent. See [the mobile protocol](../../apps/ios/Relay.md) and [the local simulator fixture](../../apps/ios/README.md).
+### Relay protocol
+
+- **Discovery.** Each desktop connection receives a new ID. After a reconnect, the phone restores a selection only when the original desktop login has a unique match. Two computers can have the same name.
+- **Subscriptions.** The phone selects a computer and an optional workspace with a fresh subscription ID. Main lists up to 100 registered local projects. Only the selected project can wake its agent. SSH targets are excluded. The phone discards frames from previous subscriptions and waits for a fresh snapshot before sending commands.
+- **Actions.** The phone can switch or create conversations, submit plain text (up to 4,096 UTF-16 units), stop the current turn or answer a pending approval. The desktop checks the session, turn and pending intent before accepting a decision. An approval applies once. Long or potentially sensitive operations require desktop approval. The phone never retries an unacknowledged action automatically.
+- **Data scope.** TLS protects both connections. The Worker can read hostnames, workspace and session titles, selected messages, commands and decisions in transit. It does not write conversation bodies to account SQLite. Original events stay on the computer. The phone keeps chats and drafts in memory.
+
+See the [wire types](../../packages/protocol/mobile.ts), [relay implementation](relay.mjs) and [iPhone simulator tests](../../apps/ios/README.md#test-locally).
 
 ### Approval notifications
 

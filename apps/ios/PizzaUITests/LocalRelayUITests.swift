@@ -102,12 +102,6 @@ final class LocalRelayUITests: XCTestCase {
 			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
 			button.tap()
 		}
-		func capture(_ name: String) {
-			let shot = XCTAttachment(screenshot: app.screenshot())
-			shot.name = name
-			shot.lifetime = .keepAlways
-			add(shot)
-		}
 		tap("login.pizza")
 		respondToLogin()
 		tap("cloud.MacBook Pro")
@@ -116,7 +110,6 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertEqual(field.label, "给 Pizza 发消息")
 		let send = app.buttons["发送消息"]
 		XCTAssertFalse(send.isEnabled)
-		capture("input")
 		field.tap()
 		app.typeText("/help")
 		XCTAssertTrue(app.staticTexts["composer.command"].waitForExistence(timeout: 3))
@@ -131,12 +124,10 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertEqual(field.value as? String, code)
 		XCTAssertGreaterThanOrEqual(field.frame.minY, app.buttons["cloud.sessions"].frame.maxY)
 		XCTAssertLessThanOrEqual(field.frame.maxY, app.buttons["composer.code"].frame.minY + 1)
-		capture("multiline")
 		tap("composer.expand")
 		let editor = app.textViews["composer.expanded"]
 		XCTAssertTrue(editor.waitForExistence(timeout: 5))
 		XCTAssertEqual(editor.value as? String, code)
-		capture("expanded")
 		app.typeText(" --watch=false")
 		let edited = code.replacingOccurrences(of: "--run", with: "--run --watch=false")
 		XCTAssertEqual(editor.value as? String, edited)
@@ -149,7 +140,6 @@ final class LocalRelayUITests: XCTestCase {
 		field.tap()
 		app.typeText("next step")
 		XCTAssertFalse(send.isEnabled)
-		capture("draft")
 		XCTAssertTrue(app.staticTexts["MacBook Pro 已收到任务。"].isHittable)
 		tap("composer.dismiss")
 		tap("停止任务")
@@ -214,10 +204,6 @@ final class LocalRelayUITests: XCTestCase {
 		let title = english ? "Approval requested" : "有操作等待审批"
 		let notification = board.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
 		XCTAssertTrue(notification.waitForExistence(timeout: 12))
-		let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-		attachment.name = "push"
-		attachment.lifetime = .keepAlways
-		add(attachment)
 		notification.tap()
 		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 12))
 		XCTAssertEqual(app.staticTexts["approval.command"].label, "npm test")
@@ -239,12 +225,6 @@ final class LocalRelayUITests: XCTestCase {
 			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
 			button.tap()
 		}
-		func capture(_ name: String) {
-			let attachment = XCTAttachment(screenshot: app.screenshot())
-			attachment.name = name
-			attachment.lifetime = .keepAlways
-			add(attachment)
-		}
 		tap("login.pizza")
 		respondToLogin(continueLogin: false)
 		XCTAssertTrue(app.staticTexts["Sign-in canceled."].waitForExistence(timeout: 6))
@@ -257,7 +237,6 @@ final class LocalRelayUITests: XCTestCase {
 			if mode == "manual" {
 				let link = web.links.matching(NSPredicate(format: "label IN %@", ["Return to Pizza", "返回 Pizza"])).firstMatch
 				XCTAssertTrue(link.waitForExistence(timeout: 8))
-				capture("manual-return")
 				link.tap()
 			}
 		}
@@ -270,12 +249,10 @@ final class LocalRelayUITests: XCTestCase {
 			XCTAssertTrue(usage.waitForExistence(timeout: 5))
 			XCTAssertTrue(usage.label.contains("14 calls"), usage.label)
 		}
-		capture("english-computers")
 		tap("cloud.account")
 		XCTAssertTrue(app.navigationBars["Account & Privacy"].waitForExistence(timeout: 5))
 		XCTAssertTrue(app.descendants(matching: .any)["settings.language"].label.contains("App Language"))
 		XCTAssertTrue(app.descendants(matching: .any)["Privacy Policy"].exists)
-		capture("english-account")
 		tap("Done")
 		tap("cloud.MacBook Pro")
 		// Computer-provided content is always verbatim, even when Pizza is in English.
@@ -291,7 +268,6 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.staticTexts["Medium risk"].exists)
 		XCTAssertEqual(app.buttons["approval.once"].label, "Allow Once")
 		XCTAssertTrue(app.buttons["Deny"].exists)
-		capture("english-review")
 		tap("Later")
 	}
 
@@ -304,12 +280,6 @@ final class LocalRelayUITests: XCTestCase {
 		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
 		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
 		app.launch()
-		func capture(_ name: String) {
-			let attachment = XCTAttachment(screenshot: app.screenshot())
-			attachment.name = name
-			attachment.lifetime = .keepAlways
-			add(attachment)
-		}
 		func tap(_ name: String) {
 			let button = app.buttons[name]
 			XCTAssertTrue(button.waitForExistence(timeout: 10))
@@ -326,12 +296,10 @@ final class LocalRelayUITests: XCTestCase {
 		if ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] == "1" {
 			XCTAssertFalse(usage.waitForExistence(timeout: 3))
 			XCTAssertFalse(app.staticTexts["账号用量"].exists)
-			capture("empty")
 			return
 		}
 		XCTAssertTrue(usage.waitForExistence(timeout: 5))
 		XCTAssertTrue(usage.label.contains("14 次调用"))
-		capture("devices")
 		tap("cloud.MacBook Pro")
 		let field = app.descendants(matching: .any)["cloud.composer"]
 		XCTAssertTrue(app.staticTexts["这里是 MacBook Pro。需要我帮你检查最近的代码改动吗？"].waitForExistence(timeout: 5))
@@ -350,12 +318,10 @@ final class LocalRelayUITests: XCTestCase {
 		tap("cloud.MacBook Pro")
 		XCTAssertTrue(app.buttons["停止任务"].waitForExistence(timeout: 5))
 		XCTAssertFalse(String(describing: field.value).contains("on mini"))
-		capture("live")
 		tap("停止任务")
 		XCTAssertTrue(app.staticTexts["MacBook Pro 已停止任务。"].waitForExistence(timeout: 5))
 		tap("cloud.workspaces")
 		XCTAssertTrue(app.buttons["project.ws_123456abcdef"].waitForExistence(timeout: 5))
-		capture("workspaces")
 		tap("project.ws_123456abcdef")
 		tap("cloud.approval.check")
 		let command = app.staticTexts["approval.command"]
@@ -364,7 +330,6 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertGreaterThan(command.frame.height, 0)
 		XCTAssertGreaterThan(command.frame.minY, app.buttons["稍后"].frame.maxY)
 		XCTAssertLessThan(command.frame.maxY, app.buttons["approval.once"].frame.minY)
-		capture("approval")
 		tap("approval.once")
 		tap("确认允许")
 		XCTAssertTrue(app.staticTexts["已允许本次测试。"].waitForExistence(timeout: 6))
