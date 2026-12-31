@@ -1,6 +1,6 @@
 import { createInteraction } from "../src/core/interaction/store.js";
 import { CloudAccount } from "../src/core/account/cloud-account.js";
-import { initializeMainAgent } from "../src/core/agent/main-agent.js";
+import { handleMobile } from "../src/core/account/mobile-session.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,6 +164,51 @@ describe("runRpcModeWithFacade", () => {
 		]);
 	});
 
+	it.each(["allow", "deny"] as const)("resolves a live Main approval exactly once on mobile (%s)", async decision => {
+		const attach = vi.spyOn(CloudAccount.prototype, "attachMobile");
+		const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "done" }], is_error: false }));
+		vi.spyOn(emptyRegistry, "get").mockImplementation(name => name === "cli" ? {
+			execute, getMetadata: () => ({ name, category: "shell_moderate", defaultRisk: "moderate" }),
+		} : undefined);
+		let started = false;
+		const facade = createFacade({
+			async complete() {
+				if (started) return makeTextResponse("finished");
+				started = true;
+				return {
+					...makeTextResponse(""),
+					stopReason: "tool_use",
+					content: [{ type: "tool_call", id: "write", name: "cli", arguments: { command: "echo hi > out.txt" } }],
+				};
+			},
+		});
+		facade.runtime.setSafeMode(true);
+		facade.runtime.setApprovalHandler({ requestApproval() {}, cancelApproval() {} });
+		const mainDir = makeTempDir();
+		initializeMainAgent(mainDir);
+		Object.defineProperty(facade, "mainAgent", { value: { mainDir, memoryDir: join(mainDir, "memory") } });
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+		const [main] = attach.mock.calls[0];
+		const alert = vi.spyOn(attach.mock.results[0].value, "pending");
+		const { sessionId } = main.session();
+		const turn = main.prompt(sessionId, "write a file");
+		await vi.waitFor(() => expect(alert).toHaveBeenCalledWith("main", [{ sessionId, intentId: expect.any(String) }]));
+		const { snapshot } = handleMobile(main, { type: "snapshot" }, vi.fn());
+		expect(snapshot?.approvals).toMatchObject([{ detail: "echo hi > out.txt", desktopOnly: false }]);
+		const intentId = snapshot!.approvals![0].id;
+		const request = { type: "decision", sessionId, intentId, turnId: snapshot!.turnId!, decision } as const;
+		expect(handleMobile(main, request, vi.fn())).toEqual({});
+		expect(handleMobile(main, request, vi.fn())).toEqual({ error: "stale" });
+		await turn;
+		await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith("main", []));
+		expect(execute).toHaveBeenCalledTimes(decision === "allow" ? 1 : 0);
+		const events = facade.runtime.store.query({ types: ["USER_APPROVAL", "USER_REJECTION"] });
+		expect(events).toMatchObject([decision === "allow"
+			? { type: "USER_APPROVAL", payload: { intent_event_id: intentId, scope: "once" } }
+			: { type: "USER_REJECTION", payload: { intent_event_id: intentId } }]);
+	});
+
 	it("releases the mobile connection and RPC listeners when Main is disposed in process", async () => {
 		const before = [process.listenerCount("SIGTERM"), process.stdin.listenerCount("end")];
 		const attach = vi.spyOn(CloudAccount.prototype, "attachMobile");
@@ -252,7 +297,7 @@ describe("runRpcModeWithFacade", () => {
 		expect(existsSync(radarMarker())).toBe(false);
 
 		const preview = (await send("preview", { ...list, request: { op: "testWatch", spec: snapshot.watchDraft } })).data as WatchPreview;
-		expect(preview.probe.snippet).toContain("healthy");
+		expect(preview.probe?.snippet).toContain("healthy");
 		const enabled = (await send("enable", { ...list, request: { op: "createWatch", ticket: preview.ticket } })).data as RadarSnapshot;
 		expect(enabled.watches).toMatchObject([{ name: "Main watch", enabled: true }]);
 		expect(existsSync(radarMarker())).toBe(true);
