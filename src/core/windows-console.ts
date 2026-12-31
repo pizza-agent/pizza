@@ -48,14 +48,17 @@ function readWindowsCodePage(): number | undefined {
 
 function detectTerminal(env: NodeJS.ProcessEnv): string | undefined {
 	if (env.WT_SESSION) return "Windows Terminal";
-	if (env.TERM_PROGRAM) return env.TERM_PROGRAM;
 	if (env.ConEmuANSI) return "ConEmu";
+	if (env.TERM_PROGRAM) return env.TERM_PROGRAM;
 	if (env.TERM) return env.TERM;
 	return undefined;
 }
 
+/** Environment hints only. These do not test the console's current VT mode. */
 function hasModernTerminalMarker(env: NodeJS.ProcessEnv): boolean {
-	return Boolean(env.WT_SESSION || env.TERM_PROGRAM || env.ConEmuANSI || /256color|truecolor|vte|xterm/i.test(env.TERM ?? ""));
+	if (env.WT_SESSION) return true;
+	if (env.ConEmuANSI) return env.ConEmuANSI.toUpperCase() === "ON";
+	return Boolean(env.TERM_PROGRAM || /256color|truecolor|vte|xterm/i.test(env.TERM ?? ""));
 }
 
 export function inspectWindowsConsole(deps: WindowsConsoleDeps = {}): WindowsConsoleReport {
@@ -70,9 +73,11 @@ export function inspectWindowsConsole(deps: WindowsConsoleDeps = {}): WindowsCon
 		if (!isTTY) {
 			notice = "stdout is not a TTY (interactive checks skipped)";
 		} else if (codePage !== undefined && codePage !== 65001) {
-			notice = `Console code page is ${codePage}; run \`chcp 65001\` or use Windows Terminal for Unicode/VT output`;
+			notice = `Console code page is ${codePage}. Run \`chcp 65001\` for UTF-8 output.`;
+		} else if (terminal === "ConEmu" && env.ConEmuANSI?.toUpperCase() === "OFF") {
+			notice = "ConEmu reports that ANSI processing is disabled. Enable ANSI support in ConEmu settings.";
 		} else if (!modernTerminal) {
-			notice = "No modern terminal marker detected; use Windows Terminal if ANSI colors or input look wrong";
+			notice = "If ANSI colors or input look wrong, try Windows Terminal.";
 		}
 	}
 	return { platform, isTTY, ...(codePage !== undefined ? { codePage } : {}), ...(terminal ? { terminal } : {}), modernTerminal, ...(notice ? { notice } : {}) };
@@ -87,7 +92,7 @@ export function formatWindowsConsoleReport(report: WindowsConsoleReport): string
 	lines.push(`TTY: ${report.isTTY ? "yes" : "no"}`);
 	lines.push(`Code page: ${report.codePage ?? "unknown"}`);
 	lines.push(`Terminal: ${report.terminal ?? "unknown"}`);
-	lines.push(`VT/modern marker: ${report.modernTerminal ? "yes" : "not detected"}`);
+	lines.push(`Modern terminal marker (environment hint): ${report.modernTerminal ? "detected" : "not detected"}`);
 	if (report.notice) lines.push(`Notice: ${report.notice}`);
 	return lines.join("\n");
 }

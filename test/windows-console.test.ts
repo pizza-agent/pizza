@@ -23,7 +23,41 @@ describe("Windows console diagnostics", () => {
 		expect(report.notice).toBeUndefined();
 	});
 
-	it("warns on a legacy OEM code page and suggests chcp/Windows Terminal", () => {
+	it("recognizes ConEmu with ANSI disabled even when TERM advertises colors", () => {
+		const report = inspectWindowsConsole({
+			platform: "win32",
+			env: { ConEmuANSI: "OFF", TERM: "xterm-256color" },
+			isTTY: true,
+			codePage: 65001,
+		});
+		expect(report).toMatchObject({ terminal: "ConEmu", modernTerminal: false });
+		expect(report.notice).toContain("ANSI processing is disabled");
+		expect(formatWindowsConsoleReport(report)).toContain("environment hint): not detected");
+	});
+
+	it("treats ConEmu ANSI support as a terminal hint when enabled", () => {
+		const report = inspectWindowsConsole({
+			platform: "win32",
+			env: { ConEmuANSI: "ON" },
+			isTTY: true,
+			codePage: 65001,
+		});
+		expect(report).toMatchObject({ terminal: "ConEmu", modernTerminal: true });
+		expect(report.notice).toBeUndefined();
+		expect(formatWindowsConsoleReport(report)).toContain("environment hint): detected");
+	});
+
+	it("skips interactive advice when output is redirected", () => {
+		const report = inspectWindowsConsole({
+			platform: "win32",
+			env: { ConEmuANSI: "OFF" },
+			isTTY: false,
+			codePage: 936,
+		});
+		expect(report.notice).toContain("not a TTY");
+	});
+
+	it("warns on a legacy OEM code page and suggests switching to UTF-8", () => {
 		const report = inspectWindowsConsole({
 			platform: "win32",
 			env: { TERM: "xterm" },
