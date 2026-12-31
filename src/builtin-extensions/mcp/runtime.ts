@@ -1,4 +1,4 @@
-import { resolveConnectorOAuth, createConnectorTransport, connectorClientSecret } from "../connectors/registry.js";
+import { resolveConnectorOAuth, createConnectorTransport } from "../connectors/registry.js";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -216,7 +216,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			deviceAuthorizationUrl: oauth.deviceAuthorizationUrl,
 			clientSecret:
 				oauth.clientSecret === undefined
-					? connectorClientSecret(this.entry, oauth.clientId)
+					? undefined
 					: resolveConfigValueOrThrow(oauth.clientSecret, `MCP server "${this.entry.name}" oauth.clientSecret`),
 			callbackPort: oauth.callbackPort,
 			callbackUrl: oauth.callbackUrl,
