@@ -2,15 +2,36 @@ import XCTest
 
 @MainActor
 final class LocalRelayUITests: XCTestCase {
+	private let app = XCUIApplication()
+
+	private func launch(port: String, english: Bool = false) {
+		continueAfterFailure = false
+		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
+		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", english ? "(en)" : "(zh-Hans)",
+			"-AppleLocale", english ? "en_US" : "zh_CN"]
+		app.launch()
+	}
+
+	private func tap(_ name: String, timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line) {
+		let button = app.buttons[name]
+		XCTAssertTrue(button.waitForExistence(timeout: timeout), name, file: file, line: line)
+		button.tap()
+	}
+
 	// Only interact with the system sign-in prompt for the local simulator fixture.
 	private func respondToLogin(continueLogin: Bool = true) {
 		let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 		let alert = springboard.alerts.containing(.staticText, identifier: nil)
-			.matching(NSPredicate(format: "label CONTAINS '127.0.0.1'")).firstMatch
+			.matching(NSPredicate(format: "label CONTAINS 'Pizza' AND label CONTAINS '127.0.0.1'")).firstMatch
 		let labels = continueLogin ? ["继续", "Continue"] : ["取消", "Cancel"]
 		let action = alert.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
 		XCTAssertTrue(action.waitForExistence(timeout: 8))
 		action.tap()
+		// A cold simulator can ignore the first tap during the alert animation.
+		if !alert.waitForNonExistence(timeout: 2) {
+			if action.isHittable { action.tap() }
+			XCTAssertTrue(alert.waitForNonExistence(timeout: 3), "The local sign-in prompt is still open")
+		}
 	}
 
 	#if DEBUG && targetEnvironment(simulator)
@@ -19,16 +40,7 @@ final class LocalRelayUITests: XCTestCase {
 			ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] == "18764" else {
 			throw XCTSkip("Only run against a disposable local account fixture.")
 		}
-		continueAfterFailure = false
-		let app = XCUIApplication()
-		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = "18764"
-		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-		app.launch()
-		func tap(_ name: String) {
-			let button = app.buttons[name]
-			XCTAssertTrue(button.waitForExistence(timeout: 12))
-			button.tap()
-		}
+		launch(port: "18764")
 		tap("login.pizza")
 		respondToLogin()
 		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
@@ -53,16 +65,7 @@ final class LocalRelayUITests: XCTestCase {
 		guard let port = env["PIZZA_TEST_WORKER_PORT"], env["PIZZA_TEST_RECONNECT"] == "1" else {
 			throw XCTSkip("Requires the desktop reconnect fixture.")
 		}
-		continueAfterFailure = false
-		let app = XCUIApplication()
-		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
-		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-		app.launch()
-		func tap(_ name: String) {
-			let button = app.buttons[name]
-			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
-			button.tap()
-		}
+		launch(port: port)
 		tap("login.pizza")
 		respondToLogin()
 		tap("cloud.MacBook Pro")
@@ -92,16 +95,7 @@ final class LocalRelayUITests: XCTestCase {
 		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
 			throw XCTSkip("Requires the local relay fixture.")
 		}
-		continueAfterFailure = false
-		let app = XCUIApplication()
-		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
-		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-		app.launch()
-		func tap(_ name: String) {
-			let button = app.buttons[name]
-			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
-			button.tap()
-		}
+		launch(port: port)
 		tap("login.pizza")
 		respondToLogin()
 		tap("cloud.MacBook Pro")
@@ -162,20 +156,10 @@ final class LocalRelayUITests: XCTestCase {
 			throw XCTSkip("Requires the isolated notification simulator fixture.")
 		}
 		let english = env["PIZZA_TEST_ALERT_LANGUAGE"] == "en"
-		continueAfterFailure = false
-		let app = XCUIApplication()
-		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
-		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", english ? "(en)" : "(zh-Hans)",
-			"-AppleLocale", english ? "en_US" : "zh_CN"]
-		app.launch()
-		func tap(_ name: String) {
-			let button = app.buttons[name]
-			XCTAssertTrue(button.waitForExistence(timeout: 15), name)
-			button.tap()
-		}
+		launch(port: port, english: english)
 		tap("login.pizza")
 		respondToLogin()
-		tap("cloud.notifications")
+		tap("cloud.notifications", timeout: 15)
 		let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 		let permission = english ? "Allow Notifications" : "允许通知"
 		if app.buttons[permission].waitForExistence(timeout: 2) {
@@ -215,16 +199,7 @@ final class LocalRelayUITests: XCTestCase {
 		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
 			throw XCTSkip("Requires the local relay fixture.")
 		}
-		continueAfterFailure = false
-		let app = XCUIApplication()
-		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
-		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-		app.launch()
-		func tap(_ name: String) {
-			let button = app.buttons[name]
-			XCTAssertTrue(button.waitForExistence(timeout: 10), name)
-			button.tap()
-		}
+		launch(port: port, english: true)
 		tap("login.pizza")
 		respondToLogin(continueLogin: false)
 		XCTAssertTrue(app.staticTexts["Sign-in canceled."].waitForExistence(timeout: 6))
@@ -275,16 +250,7 @@ final class LocalRelayUITests: XCTestCase {
 		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
 			throw XCTSkip("Start the local Worker fixture and set TEST_RUNNER_PIZZA_TEST_WORKER_PORT.")
 		}
-		continueAfterFailure = false
-		let app = XCUIApplication()
-		app.launchEnvironment["PIZZA_TEST_WORKER_PORT"] = port
-		app.launchArguments = ["-PizzaUITest", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-		app.launch()
-		func tap(_ name: String) {
-			let button = app.buttons[name]
-			XCTAssertTrue(button.waitForExistence(timeout: 10))
-			button.tap()
-		}
+		launch(port: port)
 		tap("login.pizza")
 		respondToLogin(continueLogin: false)
 		XCTAssertTrue(app.staticTexts["已取消授权。"].waitForExistence(timeout: 6))
