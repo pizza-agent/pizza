@@ -1,5 +1,5 @@
 import { type ExecFileException, execFile, spawnSync } from "child_process";
-import { existsSync, type FSWatcher, readFileSync, statSync, unwatchFile, watch, watchFile } from "fs";
+import { existsSync, type FSWatcher, readFileSync, stat, type Stats, statSync, unwatchFile, watch, watchFile } from "fs";
 import { dirname, join, resolve } from "path";
 
 type GitPaths = {
@@ -104,7 +104,7 @@ export class FooterDataProvider {
 	private headWatcher: FSWatcher | null = null;
 	private reftableWatcher: FSWatcher | null = null;
 	private reftableTablesListWatcher: FSWatcher | null = null;
-	private reftableTablesListPath: string | null = null;
+	private stopTablesPoll?: () => void;
 	private branchChangeCallbacks = new Set<() => void>();
 	private availableProviderCount = 0;
 	private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -183,10 +183,8 @@ export class FooterDataProvider {
 			this.reftableTablesListWatcher.close();
 			this.reftableTablesListWatcher = null;
 		}
-		if (this.reftableTablesListPath) {
-			unwatchFile(this.reftableTablesListPath);
-			this.reftableTablesListPath = null;
-		}
+		this.stopTablesPoll?.();
+		this.stopTablesPoll = undefined;
 		this.cachedBranch = undefined;
 		this.gitPaths = findGitPaths(cwd);
 		this.setupGitWatcher();
@@ -212,10 +210,8 @@ export class FooterDataProvider {
 			this.reftableTablesListWatcher.close();
 			this.reftableTablesListWatcher = null;
 		}
-		if (this.reftableTablesListPath) {
-			unwatchFile(this.reftableTablesListPath);
-			this.reftableTablesListPath = null;
-		}
+		this.stopTablesPoll?.();
+		this.stopTablesPoll = undefined;
 		this.branchChangeCallbacks.clear();
 	}
 
@@ -324,8 +320,8 @@ export class FooterDataProvider {
 			}
 
 			const tablesListPath = join(reftableDir, "tables.list");
-			if (existsSync(tablesListPath)) {
-				this.reftableTablesListPath = tablesListPath;
+			try {
+				const initial = statSync(tablesListPath);
 				try {
 					this.reftableTablesListWatcher = closeOnWatchError(
 						watch(tablesListPath, () => {
@@ -335,15 +331,27 @@ export class FooterDataProvider {
 				} catch {
 					// Silently fail if we can't watch
 				}
-				watchFile(tablesListPath, { interval: 250 }, (current, previous) => {
-					if (
-						current.mtimeMs !== previous.mtimeMs ||
-						current.ctimeMs !== previous.ctimeMs ||
-						current.size !== previous.size
-					) {
+				const changed = (current: Stats, previous: Stats) => {
+					if (current.ino !== previous.ino || current.mtimeMs !== previous.mtimeMs ||
+						current.ctimeMs !== previous.ctimeMs || current.size !== previous.size) {
 						this.scheduleRefresh();
 					}
+				};
+				watchFile(tablesListPath, { interval: 250 }, changed);
+				// watchFile reads its first sample asynchronously. A branch switch
+				// during startup can become that baseline before watch is ready.
+				const stop = () => unwatchFile(tablesListPath, changed);
+				this.stopTablesPoll = stop;
+				setImmediate(() => {
+					if (this.stopTablesPoll !== stop) return;
+					stat(tablesListPath, (error, current) => {
+						if (this.stopTablesPoll !== stop) return;
+						if (error) this.scheduleRefresh();
+						else changed(current, initial);
+					});
 				});
+			} catch {
+				// The directory watcher still works if the list is missing or unreadable.
 			}
 		}
 	}
