@@ -532,6 +532,11 @@ export async function main(args: string[], options?: MainOptions) {
 		const { inspectShell, formatShellReport } = await import("./core/shell-doctor.js");
 		console.log("");
 		console.log(formatShellReport(inspectShell()));
+		if (process.platform === "win32") {
+			const { inspectWindowsConsole, formatWindowsConsoleReport } = await import("./core/windows-console.js");
+			console.log("");
+			console.log(formatWindowsConsoleReport(inspectWindowsConsole()));
+		}
 		if (parsed.clean && report.cleanableBytes >= 0) {
 			const { removed, skipped } = cleanFindings(report);
 			console.log("");
