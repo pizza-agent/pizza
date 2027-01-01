@@ -1111,6 +1111,8 @@
 		"hint": "Agent 正在等待你的确认。",
 		"approve": "批准",
 		"reject": "拒绝",
+		"stale": "此请求已无需审批。",
+		"failed": "未能确认审批结果，请检查连接后重试。",
 		"riskPrefix": "风险:",
 		"approved": "已批准",
 		"rejected": "已拒绝"

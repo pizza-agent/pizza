@@ -6,6 +6,7 @@ import {
 	compactDisplayPath,
 	describeToolCall,
 	findFinalAssistantItemIds,
+	settleToolApproval,
 	summarizeActivityGroup,
 } from "../apps/web/src/lib/conversation-groups";
 import type { TimelineItem } from "../apps/web/src/components/Conversation";
@@ -32,6 +33,20 @@ function cliTool(id: string, command: string, extra: Partial<TimelineItem> = {})
 		...extra,
 	};
 }
+
+describe("settleToolApproval", () => {
+	it("keeps the phone decision in either delivery order and isolates reused tool call IDs", () => {
+		const old = cliTool("call", "write", { status: "PENDING", pendingApproval: { intentEventId: "old", status: "pending" } });
+		const next = cliTool("call", "write", { status: "PENDING", pendingApproval: { intentEventId: "next", status: "pending" } });
+		const settled = settleToolApproval([old, next], "old", "rejected");
+		expect(settled[0]).toMatchObject({ status: "REJECTED", pendingApproval: { status: "rejected" } });
+		expect(settled[1]).toBe(next);
+		expect(settleToolApproval(settled, "old", "stale")[0]).toBe(settled[0]);
+		const stale = settleToolApproval([old], "old", "stale");
+		expect(stale[0].pendingApproval?.status).toBe("stale");
+		expect(settleToolApproval(stale, "old", "approved")[0].pendingApproval?.status).toBe("approved");
+	});
+});
 
 describe("compactDisplayPath", () => {
 	it("keeps short paths intact and trims deeply nested ones to 3 segments", () => {

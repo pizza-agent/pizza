@@ -1113,6 +1113,8 @@
 		"hint": "The agent is waiting for your approval.",
 		"approve": "Approve",
 		"reject": "Reject",
+		"stale": "This request is no longer pending.",
+		"failed": "Couldn’t confirm your decision. Check your connection and try again.",
 		"riskPrefix": "Risk:",
 		"approved": "Approved",
 		"rejected": "Rejected"

@@ -200,6 +200,10 @@ describe("runRpcModeWithFacade", () => {
 		const request = { type: "decision", sessionId, intentId, turnId: snapshot!.turnId!, decision } as const;
 		expect(handleMobile(main, request, vi.fn())).toEqual({});
 		expect(handleMobile(main, request, vi.fn())).toEqual({ error: "stale" });
+		rpcIo.lineHandler!(JSON.stringify({ id: "desktop", type: decision === "allow" ? "reject" : "approve", intentEventId: intentId }));
+		await vi.waitFor(() => expect(parseOutputLines().find(row => row.id === "desktop")).toMatchObject({
+			success: false, error: "Approval is no longer pending",
+		}));
 		await turn;
 		await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith("main", []));
 		expect(execute).toHaveBeenCalledTimes(decision === "allow" ? 1 : 0);
