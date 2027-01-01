@@ -1,5 +1,5 @@
-import { createRequire } from "node:module";
 import { basename } from "node:path";
+import { openReadOnlyDatabase } from "../../src/core/event-store/sqlite-store.js";
 import type { EventBase } from "../../src/core/event-store/types.js";
 import type { EventSourcedRuntime } from "../../src/core/runtime/runtime.js";
 import type { MobileActivity, MobileSnapshot } from "../protocol/mobile.js";
@@ -27,8 +27,7 @@ function status(type: string, reason?: unknown): MobileActivity["kind"] | undefi
 export function mobileOverview(path: string, workspaceId: string) {
 	const result: (MobileActivity & { workspaceId: string; title: string })[] = [];
 	try {
-		const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
-		const db = new DatabaseSync(path, { readOnly: true });
+		const db = openReadOnlyDatabase(path);
 		try {
 			const rows = db.prepare(`SELECT e.event_id, e.session_id, e.timestamp, e.type, s.name,
 				CASE WHEN e.type = 'AGENT_TURN_COMPLETED' THEN json_extract(e.payload_json, '$.reason') END AS reason

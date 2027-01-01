@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -12,6 +12,9 @@ it("limits activity to active local sessions and projects file stats without fil
 	const path = join(dir, "events.sqlite");
 	const store = new SqliteEventStore("project", path);
 	try {
+		const missing = join(dir, "missing.sqlite");
+		expect(mobileOverview(missing, "missing")).toEqual([]);
+		expect(existsSync(missing)).toBe(false);
 		store.saveSessionIndex({ sessions: ["active", "background", "closed"].map(status => ({
 			session_id: status, workspace_id: "project", created_at: 1, created_by: "user_explicit",
 			status: status as "active" | "background" | "closed", name: status + " title",

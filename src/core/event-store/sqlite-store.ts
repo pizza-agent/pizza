@@ -14,6 +14,8 @@ import { deriveWorkspaceId, getEventDatabasePath } from "./workspace.js";
 const require = createRequire(import.meta.url);
 type DatabaseSyncConstructor = typeof import("node:sqlite").DatabaseSync;
 let DatabaseSyncCtor: DatabaseSyncConstructor | undefined;
+type BunDatabaseConstructor = new (path: string, options?: { readonly: boolean }) => DatabaseSync;
+let BunDatabase: BunDatabaseConstructor | undefined;
 
 type EventRow = {
 	sequence: number;
@@ -709,11 +711,17 @@ export function loadDatabaseSync(): DatabaseSyncConstructor {
 		} catch {
 			// Bun (pre-1.4) doesn't implement node:sqlite. Fall back to bun:sqlite,
 			// whose Database class exposes a compatible API (exec/prepare/all/get/run).
-			const bunSqlite = require("bun:sqlite") as { Database: new (path: string) => DatabaseSync };
-			DatabaseSyncCtor = bunSqlite.Database as unknown as DatabaseSyncConstructor;
+			BunDatabase = (require("bun:sqlite") as { Database: BunDatabaseConstructor }).Database;
+			DatabaseSyncCtor = BunDatabase as unknown as DatabaseSyncConstructor;
 		}
 	}
 	return DatabaseSyncCtor;
+}
+
+/** Bun rejects Node's readOnly spelling, even when readonly is also set. */
+export function openReadOnlyDatabase(path: string): DatabaseSync {
+	const Database = loadDatabaseSync();
+	return BunDatabase ? new BunDatabase(path, { readonly: true }) : new Database(path, { readOnly: true });
 }
 
 export function createEventStore(cwd: string, agentDir?: string, runtimeId?: string): SqliteEventStore {
