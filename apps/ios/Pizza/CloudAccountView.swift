@@ -45,6 +45,7 @@ struct CloudAccountView: View {
 	@Environment(\.dismiss) private var dismiss
 	@State private var signOut = false
 	@State private var confirmDeletion = false
+	@State private var showSharing = false
 
 	var body: some View {
 		NavigationStack {
@@ -56,6 +57,15 @@ struct CloudAccountView: View {
 					Text("This account can access computers with “Allow phone access” turned on. Turn it off on a computer to disconnect it.")
 				}
 				Section {
+					Button { showSharing = true } label: {
+						LabeledContent {
+							Text(cloud.sharingAllowed ? String(localized: "Allowed") : String(localized: "Ask First"))
+						} label: {
+							Label("AI Task Sharing", systemImage: "hand.raised")
+						}
+					}
+					.accessibilityIdentifier("account.sharing")
+					.sheet(isPresented: $showSharing) { TaskSharing() }
 					AppLanguageLink()
 					Link(destination: PizzaLinks.privacy) { Label("Privacy Policy", systemImage: "hand.raised") }
 					Link(destination: PizzaLinks.support) { Label("Help", systemImage: "questionmark.circle") }

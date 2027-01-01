@@ -138,6 +138,7 @@ struct CloudReview: View {
 	@Environment(\.dismiss) private var dismiss
 	let approval: CloudApproval
 	@State private var confirming = false
+	@State private var showSharing = false
 
 	private var risk: String {
 		switch approval.risk {
@@ -182,8 +183,11 @@ struct CloudReview: View {
 						dismiss()
 					}.buttonStyle(.bordered).controlSize(.large)
 					if !approval.desktopOnly {
-						Button { confirming = true } label: { Text("Allow Once").frame(maxWidth: .infinity) }
+						Button {
+							if cloud.sharingAllowed { confirming = true } else { showSharing = true }
+						} label: { Text("Allow Once").frame(maxWidth: .infinity) }
 							.buttonStyle(PrimaryButton()).accessibilityIdentifier("approval.once")
+							.sheet(isPresented: $showSharing) { TaskSharing() }
 							.confirmationDialog("Allow this action in “\(cloud.workspaceName)”?", isPresented: $confirming, titleVisibility: .visible) {
 								Button("Confirm", role: approval.risk == "dangerous" ? .destructive : nil) {
 									cloud.decide(approval, allow: true)

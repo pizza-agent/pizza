@@ -119,6 +119,7 @@ final class CloudClient {
 	private(set) var profile: CloudProfile?
 	private(set) var signingIn = false
 	private(set) var deleting = false
+	private(set) var deletedAccount = false
 	private(set) var exchanging = false
 	var notice: String?
 	private var credentials: PizzaSession?
@@ -290,6 +291,7 @@ final class CloudClient {
 
 	func login() {
 		guard credentials == nil else { return }
+		deletedAccount = false
 		authorize()
 	}
 
@@ -331,7 +333,8 @@ final class CloudClient {
 				}
 				exchanging = true
 				let data = try await AccountAPI.post("exchange", proof)
-				let session = try JSONDecoder().decode(PizzaSession.self, from: data)
+				var session = try JSONDecoder().decode(PizzaSession.self, from: data)
+				session.taskSharingVersion = nil
 				guard !Task.isCancelled else {
 					_ = try? await AccountAPI.post("logout", [:], token: session.token)
 					return
@@ -384,6 +387,7 @@ final class CloudClient {
 		computers = []
 		drafts.removeAll()
 		chat = nil
+		deletedAccount = deleted
 		notice = deleted ? String(localized: "Your Pizza account was deleted. All devices have been signed out.") : expired ? LoginError.expired.localizedDescription : nil
 		do { try AccountAPI.save(nil) } catch { notice = LoginError.storage.localizedDescription }
 		if !expired, !deleted, let token {
@@ -568,8 +572,18 @@ final class CloudClient {
 		if frame.type == "snapshot" || frame.type == "workspaces" { resolveTarget() }
 	}
 
+	var sharingAllowed: Bool { credentials?.taskSharingVersion == 1 }
+
+	func setSharing(_ enabled: Bool) -> Bool {
+		guard var session = credentials, !session.expired else { return false }
+		session.taskSharingVersion = enabled ? 1 : nil
+		do { try AccountAPI.save(session) } catch { return false }
+		credentials = session
+		return true
+	}
+
 	func submitDraft(_ key: String) {
-		guard draftKey == key, chat?.running == false, connected, !waiting else { return }
+		guard sharingAllowed, draftKey == key, approvals.isEmpty, chat?.running == false, connected, !waiting else { return }
 		let draft = MessageDraft(text: draft(for: key))
 		guard draft.valid else { return }
 		send(["type": "prompt", "text": draft.text])
@@ -582,7 +596,7 @@ final class CloudClient {
 
 	func decide(_ approval: CloudApproval, allow: Bool) {
 		guard supportsWorkspaces, let turn = chat?.turnId, chat?.running == true,
-			approvals.contains(approval), !allow || !approval.desktopOnly else { return }
+			approvals.contains(approval), !allow || (sharingAllowed && !approval.desktopOnly) else { return }
 		send(["type": "decision", "intentId": approval.id, "turnId": turn, "decision": allow ? "allow" : "deny"])
 	}
 

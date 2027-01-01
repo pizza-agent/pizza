@@ -7,6 +7,11 @@ if [[ ! ${1:-} =~ ^[1-9][0-9]*$ || $# -gt 2 || ( $# -eq 2 && $2 != --upload ) ]]
 	exit 2
 fi
 
+case "${PIZZA_IOS_DISTRIBUTION:-internal}" in
+	internal) internal=true ;;
+	app-store) internal=false ;;
+	*) echo "Invalid iOS distribution mode." >&2; exit 2 ;;
+esac
 mkdir -p build
 out=$(mktemp -d "$PWD/build/TestFlight-$1.XXXXXX")
 archive="$out/Pizza.xcarchive"
@@ -37,7 +42,7 @@ if [[ -n ${PIZZA_IOS_PROFILE_UUID:-} ]]; then
 else
 	plutil -insert signingStyle -string automatic "$options"
 fi
-plutil -insert testFlightInternalTestingOnly -bool YES "$options"
+plutil -insert testFlightInternalTestingOnly -bool "$internal" "$options"
 plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
 plutil -insert uploadSymbols -bool YES "$options"
 
@@ -46,6 +51,8 @@ export_archive() {
 		-exportOptionsPlist "$options" -exportPath "$out/$1"
 }
 export_archive Export
+test "$(plutil -extract testFlightInternalTestingOnly raw -o - "$out/Export/ExportOptions.plist")" = "$internal"
+echo "Verified internal-only export flag is $internal"
 unzip -q "$out/Export/Pizza.ipa" -d "$out/verify"
 app="$out/verify/Payload/Pizza.app"
 codesign --verify --strict "$app"

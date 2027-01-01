@@ -87,6 +87,12 @@ struct SignInView: View {
 						} else {
 							Text("Use Apple, Google or GitHub").font(.footnote).foregroundStyle(.secondary)
 						}
+						if cloud.deletedAccount {
+							Text("If you used Apple, check Sign in with Apple in Settings and remove Pizza if it’s still listed.")
+								.font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+							Link("Manage Sign in with Apple", destination: URL(string: "https://account.apple.com/")!)
+								.accessibilityIdentifier("login.appleRevocation")
+						}
 						Button(cloud.signingIn ? String(localized: "Cancel Sign-In") : String(localized: "Try the Demo")) {
 							if cloud.signingIn { cloud.cancelLogin() } else { demo = true }
 						}

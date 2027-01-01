@@ -50,6 +50,9 @@ struct MessageComposer: View {
 	let sending: Bool
 	let send: () -> Void
 	let stop: (() -> Void)?
+	var needsSharingPermission = false
+	@State private var askInline = false
+	@State private var askExpanded = false
 
 	@State private var expanded = false
 	@State private var expandedFocus = false
@@ -141,6 +144,9 @@ struct MessageComposer: View {
 		PromptField(text: $text, focused: large ? $expandedFocus : $focused, marking: $marking,
 					selection: selection, large: large, placeholder: placeholder,
 					identifier: large ? "composer.expanded" : identifier, submit: submit)
+			.sheet(isPresented: large ? $askExpanded : $askInline) {
+				TaskSharing(onSend: completeSubmission)
+			}
 			.frame(minHeight: 44)
 			.overlay(alignment: .topLeading) {
 				if text.isEmpty {
@@ -190,7 +196,8 @@ struct MessageComposer: View {
 						.frame(width: 44, height: 44).contentShape(Rectangle())
 				}.accessibilityLabel("Dismiss keyboard").accessibilityIdentifier("composer.dismiss")
 			}
-			sendButton
+			if large { sendButton.accessibilityIdentifier("composer.expanded.send") }
+			else { sendButton }
 		}
 		.font(.body.weight(.medium)).buttonStyle(.plain).foregroundStyle(.secondary)
 	}
@@ -206,6 +213,15 @@ struct MessageComposer: View {
 	}
 
 	private func submit() {
+		guard canSend else { return }
+		if needsSharingPermission {
+			if expanded { askExpanded = true } else { askInline = true }
+			return
+		}
+		completeSubmission()
+	}
+
+	private func completeSubmission() {
 		guard canSend else { return }
 		focused = false
 		expandedFocus = false

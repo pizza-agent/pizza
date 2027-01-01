@@ -72,3 +72,19 @@ test("never assigns an external, expired, failed or mismatched build", async () 
 		assert.deepEqual(rejected.posts, []);
 	}
 });
+
+test("store candidates validate without a group, distribution or submission request", async () => {
+	const api = async (path, params, body) => {
+		assert.equal(body, undefined);
+		switch (path) {
+			case "apps": return [{ id: "pizza", attributes: { bundleId: "ai.pizza.ios" } }];
+			case "builds": return [{ id: "build", attributes: { ...ready, buildAudienceType: "APP_STORE_ELIGIBLE" } }];
+			case "builds/build/preReleaseVersion": return { attributes: release };
+			default: throw new Error("Unexpected store request " + path);
+		}
+	};
+	const store = await destination(api, "app-store");
+	await distribute(api, store, release.version, "5");
+	await assert.rejects(destination(api, "store"), /Invalid/);
+	await assert.rejects(distribute(async () => [{ id: "build", attributes: ready }], store, release.version, "5"), /APP_STORE_ELIGIBLE/);
+});

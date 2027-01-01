@@ -180,16 +180,15 @@ final class DemoStore: Identifiable {
 			!running.contains(where: { $0.id == session.id }) else { return }
 		drafts[session.id] = ""
 		append(.user(text), to: session)
-		// A local projection is useful in the demo without pretending to call a model.
+		// The demo projects real local state and never contacts an AI provider.
 		let topics = ["进度", "任务", "确认", "task", "progress", "approval", "status"]
-		if session.id == main.id && topics.contains(where: text.localizedCaseInsensitiveContains) {
-			let waiting = pending.compactMap { self.session($0.session) }
-			let tasks = waiting.map { TaskLink(session: $0, needsApproval: true) }
-				+ running.map { TaskLink(session: $0, needsApproval: false) }
-			append(.report(tasks), to: session)
-		} else {
-			append(.assistant(String(localized: "This message stays in the demo. It won’t be sent to a computer.")), to: session)
+		if session.id != main.id || !topics.contains(where: text.localizedCaseInsensitiveContains) {
+			append(.assistant(String(localized: "Demo reply · Your message stayed on this iPhone. Here’s what’s happening on the sample computer.")), to: session)
 		}
+		let waiting = pending.compactMap { self.session($0.session) }
+		let tasks = waiting.map { TaskLink(session: $0, needsApproval: true) }
+			+ running.map { TaskLink(session: $0, needsApproval: false) }
+		append(.report(tasks), to: session)
 	}
 
 	private func append(_ body: EventBody, to session: Session, at time: Date = .now) {

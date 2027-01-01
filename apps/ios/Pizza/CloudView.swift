@@ -124,12 +124,8 @@ struct CloudView: View {
 						}
 					}
 				}
-				if cloud.selected == nil, let days = cloud.profile?.week, !days.isEmpty {
-					CloudUsageView(days: days)
-				}
 				if cloud.computers.isEmpty {
-					Text("Sign in to Pizza on your computer with the same account. Go to “Account & usage” and turn on “Allow phone access”.")
-						.font(.footnote).foregroundStyle(.secondary).lineSpacing(4)
+					if cloud.online { FirstComputerGuide() }
 				} else {
 					DisclosureGroup {
 						Text("On another computer, sign in to Pizza with the same account. Go to “Account & usage” and turn on “Allow phone access”. Tasks run on the computer you select.")
@@ -138,6 +134,9 @@ struct CloudView: View {
 					} label: {
 						Label("Connect another computer", systemImage: "plus.circle").font(.subheadline.weight(.medium))
 					}.padding(.horizontal, 4)
+				}
+				if cloud.selected == nil, let days = cloud.profile?.week, !days.isEmpty {
+					CloudUsageView(days: days)
 				}
 				if let notice = cloud.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
 			}
@@ -292,7 +291,8 @@ private struct CloudConversation: View {
 					connected: cloud.connected, running: chat.running, pendingApproval: !cloud.approvals.isEmpty,
 					waiting: cloud.waiting, sending: cloud.sendingPrompt,
 					send: { cloud.submitDraft(key) },
-					stop: chat.turnId.map { turn in { cloud.stopTask(turn, for: key) } }
+					stop: chat.turnId.map { turn in { cloud.stopTask(turn, for: key) } },
+					needsSharingPermission: !cloud.sharingAllowed
 				).id(key)
 			}
 		}
@@ -310,6 +310,33 @@ private struct CloudConversation: View {
 			CloudReview(approval: item)
 				.presentationDetents(needsRoom ? [.large] : [.height(460), .large])
 				.presentationDragIndicator(.visible)
+		}
+	}
+}
+
+private struct FirstComputerGuide: View {
+	var body: some View {
+		VStack(alignment: .leading, spacing: 18) {
+			step("1.circle.fill", "Open Pizza Desktop", "Install the latest version and sign in with the same Pizza account.")
+			step("2.circle.fill", "Allow phone access", "In Account & usage, turn on “Allow phone access”.")
+			step("3.circle.fill", "Keep Pizza running", "Leave your computer awake and connected. It will appear here automatically.")
+			Divider()
+			Link(destination: PizzaLinks.support) {
+				Label("Setup and troubleshooting", systemImage: "questionmark.circle").font(.subheadline.weight(.semibold))
+			}
+		}
+		.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+		.background(.background, in: RoundedRectangle(cornerRadius: 22))
+		.accessibilityIdentifier("cloud.setup")
+	}
+
+	private func step(_ number: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
+		HStack(alignment: .top, spacing: 12) {
+			Image(systemName: number).font(.title2).foregroundStyle(Color.brand)
+			VStack(alignment: .leading, spacing: 4) {
+				Text(title).font(.headline)
+				Text(detail).font(.subheadline).foregroundStyle(.secondary).lineSpacing(3)
+			}
 		}
 	}
 }

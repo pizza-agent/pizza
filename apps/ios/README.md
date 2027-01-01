@@ -71,3 +71,11 @@ bash apps/ios/testflight.sh "${BUILD_NUMBER:?Set BUILD_NUMBER first}"
 The script exports an IPA under `apps/ios/build/` and checks the signature, application ID, production push entitlement and beta and debugging flags. Append `--upload` to upload after verification. Use `existing_build` in Actions or add the build to **Pizza Internal** in App Store Connect. [APNs credentials](../../infra/mcp-oauth/accounts.md#approval-notifications) stay on the Worker.
 
 Public distribution requires a separate archive. Before submission, verify sign-in, deletion with a disposable account, device isolation and lock-screen notifications on a real iPhone. Check the [privacy policy](https://pizza.hertzbeat.com/privacy/), [support page](https://pizza.hertzbeat.com/support/) and App Store disclosures against the shipping build.
+
+## App Store candidates
+
+Run **Actions → iOS App Store Candidate → Run workflow** on `main`. The default run exports and verifies a disposable signed IPA. Enable `upload` only when preparing a new candidate. The job shares the TestFlight signing environment, build history and concurrency group. It waits for Apple to report a valid, unexpired `APP_STORE_ELIGIBLE` build for the current iOS version. It never assigns a testing group, submits a review or publishes a release. Check App Store Connect before retrying an interrupted upload.
+
+To export a candidate locally, use `PIZZA_IOS_DISTRIBUTION=app-store bash apps/ios/testflight.sh "$BUILD_NUMBER"`. The script checks Xcode's exported distribution options. Omitting this environment variable keeps the internal-only default.
+
+For review, provide a dedicated account on an isolated computer with sample projects. Keep that computer online throughout review. The local **Try the Demo → Tom → MacBook Pro** walkthrough demonstrates workspaces, pending actions, conversation history and switching computers without using a live provider. It cannot deliver APNs or execute real tasks. Verify the selected App Store version matches the archived marketing version and choose manual release.

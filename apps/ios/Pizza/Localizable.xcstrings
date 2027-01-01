@@ -282,6 +282,26 @@
         }
       }
     },
+    "AI and tool providers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 与工具服务商"
+          }
+        }
+      }
+    },
+    "AI Task Sharing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 任务数据共享"
+          }
+        }
+      }
+    },
     "All 8 tests passed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -352,12 +372,52 @@
         }
       }
     },
+    "Allow phone access" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许手机访问"
+          }
+        }
+      }
+    },
+    "Allow Sharing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同意共享"
+          }
+        }
+      }
+    },
+    "Allow Sharing and Send" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同意共享并发送"
+          }
+        }
+      }
+    },
     "Allow this action in “%@”?" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "允许在「%@」执行本次操作？"
+          }
+        }
+      }
+    },
+    "Allowed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已允许"
           }
         }
       }
@@ -438,6 +498,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "允许一次"
+          }
+        }
+      }
+    },
+    "Ask First" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用前询问"
           }
         }
       }
@@ -760,6 +830,16 @@
         }
       }
     },
+    "Cloudflare relays messages and decisions to the computer you select. The connection is encrypted, but the relay can read the data." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cloudflare 将消息和审批决定转发至你选择的电脑。传输经过加密，中转服务可以读取这些数据。"
+          }
+        }
+      }
+    },
     "Comparing build output" : {
       "localizations" : {
         "zh-Hans" : {
@@ -956,6 +1036,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在删除账号…"
+          }
+        }
+      }
+    },
+    "Demo reply · Your message stayed on this iPhone. Here’s what’s happening on the sample computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "演示回复 · 消息仅保留在这台 iPhone 上。以下是示例电脑上的任务进度。"
           }
         }
       }
@@ -1260,6 +1350,26 @@
         }
       }
     },
+    "If you used Apple, check Sign in with Apple in Settings and remove Pizza if it’s still listed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果你使用 Apple 登录，请在系统设置的「通过 Apple 登录」中检查 Pizza。如仍在列表中，请移除授权。"
+          }
+        }
+      }
+    },
+    "In Account & usage, turn on “Allow phone access”." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「账号与用量」中打开「允许手机访问」。"
+          }
+        }
+      }
+    },
     "In progress" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1286,6 +1396,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "插入代码块"
+          }
+        }
+      }
+    },
+    "Install the latest version and sign in with the same Pizza account." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装最新版，用同一个 Pizza 账号登录。"
           }
         }
       }
@@ -1320,6 +1440,16 @@
         }
       }
     },
+    "Keep Pizza running" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持 Pizza 运行"
+          }
+        }
+      }
+    },
     "Last 7 days" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1346,6 +1476,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "稍后"
+          }
+        }
+      }
+    },
+    "Leave your computer awake and connected. It will appear here automatically." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让电脑保持唤醒和联网，稍后它会自动出现在这里。"
           }
         }
       }
@@ -1406,6 +1546,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "常驻助理"
+          }
+        }
+      }
+    },
+    "Manage Sign in with Apple" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理通过 Apple 登录的 App"
           }
         }
       }
@@ -1626,6 +1776,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "前往系统通知设置"
+          }
+        }
+      }
+    },
+    "Open Pizza Desktop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 Pizza 桌面端"
           }
         }
       }
@@ -1993,6 +2153,26 @@
         }
       }
     },
+    "Setup and troubleshooting" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接指南与常见问题"
+          }
+        }
+      }
+    },
+    "Sharing tasks with AI" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与 AI 共享任务数据"
+          }
+        }
+      }
+    },
     "Shorten your message by %lld characters." : {
       "localizations" : {
         "en" : {
@@ -2047,16 +2227,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "登录或注册 Pizza"
-          }
-        }
-      }
-    },
-    "Sign in to Pizza on your computer with the same account. Go to “Account & usage” and turn on “Allow phone access”." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在电脑上用同一账号登录 Pizza，前往「账号与用量」，打开「允许手机访问」。"
           }
         }
       }
@@ -2361,6 +2531,16 @@
         }
       }
     },
+    "This applies to all your computers for this sign-in on this iPhone. You can withdraw permission in Account & Privacy. This won’t stop tasks already running." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次登录期间，授权适用于这台 iPhone 连接的所有电脑。你可以随时在「账号与隐私」撤回授权。已在运行的任务不会停止。"
+          }
+        }
+      }
+    },
     "This clears your sign-in and drafts on this iPhone. Tasks on your computers will keep running." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2417,16 +2597,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这里是 %@ 上的 Pizza。我可以帮你汇总这台电脑上各个工作区的任务。"
-          }
-        }
-      }
-    },
-    "This message stays in the demo. It won’t be sent to a computer." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "消息已留在这段演示会话里。当前未连接真实的 Pizza，消息不会发送到电脑。"
           }
         }
       }
@@ -2634,6 +2804,16 @@
         }
       }
     },
+    "Withdraw Permission" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撤回授权"
+          }
+        }
+      }
+    },
     "Working" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2738,6 +2918,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有 %lld 个任务，点开就能接着处理。"
+          }
+        }
+      }
+    },
+    "Your choice" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由你决定"
+          }
+        }
+      }
+    },
+    "Your computer may share prompts, code, file excerpts and tool results with the third-party AI and tool providers configured in Pizza Desktop. Check those providers before sharing personal data." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的电脑可能会将提示词、代码、文件片段和工具输出发送给 Pizza 桌面端配置的第三方 AI 与工具服务商。发送个人信息前，请先核对服务商。"
+          }
+        }
+      }
+    },
+    "Your computers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的电脑"
           }
         }
       }
