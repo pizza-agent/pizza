@@ -26,7 +26,7 @@ jobs:
       - run: |
           bash -n apps/ios/testflight.sh
           bash -n apps/ios/sign-testflight.sh
-          node --test apps/ios/testflight.test.mjs
+          node --test apps/ios/test-testflight.mjs
 
   internal:
     needs: check
