@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import { SessionFacade } from "../src/core/session/session-facade.js";
 import { createSessionFacade } from "../src/core/session/session-facade-factory.js";
 import { createSyntheticSourceInfo } from "../src/core/skills/source-info.js";
 import { SettingsManager } from "../src/core/config/settings-manager.js";
+import { gitSupportsCommitTrailer, PIZZA_CO_AUTHOR_TRAILER } from "../src/core/git-attribution.js";
 
 describe("createSessionFacade", () => {
 	const tempDirs: string[] = [];
@@ -90,6 +92,42 @@ describe("createSessionFacade", () => {
 			model: fakeModel,
 		};
 	}
+
+	it.skipIf(!gitSupportsCommitTrailer())("updates Git attribution and prompt guidance in a running session", async () => {
+		const options = makeOptions();
+		const agentDir = makeTempDir();
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: options.cwd, encoding: "utf8" });
+		git("init", "-q");
+		git("config", "user.name", "Test");
+		git("config", "user.email", "test@example.org");
+		git("config", "core.hooksPath", makeTempDir());
+		const manager = SettingsManager.create(options.cwd, agentDir);
+		const editor = SettingsManager.create(makeTempDir(), agentDir);
+		const seen: string[] = [];
+		const { facade, runtime } = await createSessionFacade({
+			...options, agentDir, settingsManager: manager, tools: ["shell"],
+			shell: { spawnHook: context => { seen.push(context.command); return context; } },
+		});
+		async function commit(label: string, enabled: boolean) {
+			const command = "git commit --allow-empty --no-gpg-sign -m " + label;
+			expect(runtime.refreshSystemPromptForCurrentSession().includes("Co-Authored-By: pizza-agent[bot]")).toBe(enabled);
+			const result = await runtime.runtimeAdapter.executeTool({
+				tool_name: "cli", tool_call_id: label, arguments: { command },
+			});
+			expect(result.error_message).toBeUndefined();
+			expect(seen.at(-1)?.includes(PIZZA_CO_AUTHOR_TRAILER)).toBe(enabled);
+			const message = git("log", "-1", "--format=%B").trim();
+			expect(message).toBe(enabled ? label + "\n\n" + PIZZA_CO_AUTHOR_TRAILER : label);
+		}
+		try {
+			await commit("default", true);
+			expect(await editor.setGitCommitCoAuthor(false)).toBe(true);
+			await commit("disabled", false);
+			expect(SettingsManager.create(options.cwd, agentDir).getGitCommitCoAuthor()).toBe(false);
+			expect(await editor.setGitCommitCoAuthor(true)).toBe(true);
+			await commit("enabled", true);
+		} finally { await facade.disposeAsync(); }
+	});
 
 	it("wires an event-sourced SessionFacade with tools and system prompt", async () => {
 		const { facade, runtime, model, thinkingLevel } = await createSessionFacade({ ...makeOptions() });

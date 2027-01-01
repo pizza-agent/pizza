@@ -730,6 +730,23 @@ export function summarizeActivityGroup(entries: ActivityEntry[]): ActivityGroupS
 	};
 }
 
+/** A phone decision and a desktop acknowledgement can arrive in either order. */
+export function settleToolApproval(
+	items: TimelineItem[],
+	intentEventId: string,
+	outcome: "approved" | "rejected" | "stale",
+): TimelineItem[] {
+	return items.map((item) => {
+		const approval = item.pendingApproval;
+		if (approval?.intentEventId !== intentEventId || approval.status === "approved" || approval.status === "rejected") return item;
+		return {
+			...item,
+			pendingApproval: { ...approval, status: outcome },
+			...(outcome === "rejected" && { status: "REJECTED", streaming: false }),
+		};
+	});
+}
+
 /** Keep partially generated answers interrupted in both live and restored timelines. */
 export function assistantEndStatus(reason: unknown, hasError = false): TimelineItem["status"] {
 	if (reason === "aborted") return "INTERRUPTED";

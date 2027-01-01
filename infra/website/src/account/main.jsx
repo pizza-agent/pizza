@@ -1,10 +1,11 @@
-import { Component, useEffect, useMemo, useState } from 'react';
+import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
 	ClerkProvider, ClerkLoaded, ClerkFailed, ClerkLoading, RedirectToSignIn,
-	SignIn, SignUp, SignOutButton, Show, UserProfile, OAuthConsent,
+	SignIn, SignUp, SignOutButton, Show, UserProfile, OAuthConsent, useClerk,
 } from '@clerk/react';
-import { ArrowClockwise, LockSimple, Moon, ShieldCheck, SignOut, Sun } from '@phosphor-icons/react';
+import { ArrowClockwise, LockSimple, Moon, ShieldCheck, SignOut, Sun, UserSwitch } from '@phosphor-icons/react';
+import { consentSignInUrl } from './consent';
 import { labels, localization } from './language';
 import './portal.css';
 
@@ -37,10 +38,10 @@ function appearance() {
 	};
 }
 
-function Status({ t, retry = false }) {
+function Status({ t, retry = false, title }) {
 	return <section className="notice" role="alert">
 		<img src="/media/pizza-icon.webp" alt="" width="64" height="64" />
-		<h1>{retry ? t.failed : t.invalid}</h1>
+		<h1>{title ?? (retry ? t.failed : t.invalid)}</h1>
 		<p>{retry ? t.hint : t.restart}</p>
 		{retry && <button className="action" onClick={() => location.reload()}><ArrowClockwise {...icon} />{t.retry}</button>}
 	</section>;
@@ -52,13 +53,60 @@ class AccountBoundary extends Component {
 	render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
-function Loading({ t }) {
+function Loading({ t, message = t.loading }) {
 	const [slow, setSlow] = useState(false);
 	useEffect(() => {
 		const timer = setTimeout(() => setSlow(true), 15000);
 		return () => clearTimeout(timer);
 	}, []);
-	return slow ? <Status t={t} retry /> : <div className="loading" role="status">{t.loading}</div>;
+	return slow ? <Status t={t} retry /> : <div className="loading" role="status">{message}</div>;
+}
+
+function Consent({ t, fallback }) {
+	const clerk = useClerk();
+	const dialog = useRef(null);
+	const [status, setStatus] = useState('idle');
+	const redirectUrl = consentSignInUrl(location);
+	if (!redirectUrl) return <Status t={t} />;
+	// Clerk temporarily hides both branches of Show while ending a session.
+	// Keep progress and recovery outside it and let signOut own the redirect.
+	if (status === 'pending') return <Loading t={t} message={t.switching} />;
+	if (status === 'failed') return <Status t={t} retry title={t.switchFailed} />;
+
+	async function switchAccount() {
+		setStatus('pending');
+		try {
+			await clerk.signOut({ redirectUrl });
+		} catch {
+			setStatus('failed');
+		}
+	}
+
+	return <Show when="signed-in" fallback={<RedirectToSignIn />}>
+		<div className="review">
+			<button className="action switch-account" aria-haspopup="dialog" onClick={() => dialog.current.showModal()}>
+				<UserSwitch {...icon} />{t.switchAccount}
+			</button>
+			<dialog ref={dialog} aria-labelledby="switch-title" aria-describedby="switch-hint">
+				<h1 id="switch-title">{t.switchAccount}</h1>
+				<p id="switch-hint">{t.switchHint}</p>
+				<div className="switch-actions">
+					<button className="action" onClick={() => dialog.current.close()}>{t.cancel}</button>
+					<button className="action confirm" onClick={switchAccount}>{t.confirmSwitch}</button>
+				</div>
+			</dialog>
+			<OAuthConsent fallback={fallback} />
+			<p className="aside"><ShieldCheck {...icon} />{t.review}</p>
+			{/* Clerk supplies these scope names in English. Keep its choices intact. */}
+			{t.glossary && <details className="glossary">
+				<summary>{t.glossary}</summary>
+				<dl>
+					<dt lang="en">Verify your identity</dt><dd>{t.identity}</dd>
+					<dt lang="en">Your basic profile information</dt><dd>{t.basic}</dd>
+				</dl>
+			</details>}
+		</div>
+	</Show>;
 }
 
 function AccountFlow({ t }) {
@@ -75,27 +123,16 @@ function AccountFlow({ t }) {
 				{register ? <SignUp routing="path" path={paths.register} fallback={fallback} /> :
 					<SignIn routing="path" path={paths.login} fallback={fallback} />}
 				<p className="aside"><LockSimple {...icon} />{t.local}</p>
+				<nav className="help-links">
+					<a href={t === labels.en ? '/privacy/#en' : '/privacy/'} target="_blank" rel="noreferrer">{t.privacy}</a>
+					<a href={t === labels.en ? '/support/#en' : '/support/'} target="_blank" rel="noreferrer">{t.support}</a>
+				</nav>
 			</div>
 		</div>;
 	}
-	const consent = page === 'oauth-consent';
-	if (consent) {
-		const params = new URLSearchParams(location.search);
-		if (!params.get('client_id') || !params.get('redirect_uri')) return <Status t={t} />;
-	}
+	if (page === 'oauth-consent') return <Consent t={t} fallback={fallback} />;
 	return <Show when="signed-in" fallback={<RedirectToSignIn />}>
-		{consent ? <div className="review">
-			<OAuthConsent fallback={fallback} />
-			<p className="aside"><ShieldCheck {...icon} />{t.review}</p>
-			{/* Clerk supplies these scope names in English. Keep its choices intact. */}
-			{t.glossary && <details className="glossary">
-				<summary>{t.glossary}</summary>
-				<dl>
-					<dt lang="en">Verify your identity</dt><dd>{t.identity}</dd>
-					<dt lang="en">Your basic profile information</dt><dd>{t.basic}</dd>
-				</dl>
-			</details>}
-		</div> : <div className="profile">
+		<div className="profile">
 			<div className="profile-heading">
 				<div><h1>{t.user}</h1><p>{t.profile}</p></div>
 				<SignOutButton redirectUrl={paths.login}>
@@ -104,7 +141,7 @@ function AccountFlow({ t }) {
 			</div>
 			<UserProfile routing="path" path={paths.profile} fallback={fallback} />
 			<p id="browser-only" className="aside">{t.signOutHint}</p>
-		</div>}
+		</div>
 	</Show>;
 }
 

@@ -97,7 +97,7 @@ export interface TimelineItem {
 		category?: string;
 		description?: string;
 		affectedFiles?: string[];
-		status: "pending" | "approved" | "rejected";
+		status: "pending" | "approved" | "rejected" | "stale";
 	};
 	/** Unix ms timestamp when the message was emitted. */
 	timestamp?: number;
@@ -373,16 +373,30 @@ function approvalRiskTone(risk?: string): "neutral" | "warning" | "danger" {
 	}
 }
 
+type ResolveApproval = (intentEventId: string, approved: boolean) => Promise<void>;
+
 /** Inline approval card rendered inside a tool card when safe mode pauses a risky call. */
 function ApprovalSection({
 	approval,
 	onResolve,
 }: {
 	approval: NonNullable<TimelineItem["pendingApproval"]>;
-	onResolve?: (approved: boolean) => void;
+	onResolve?: ResolveApproval;
 }) {
 	const { t } = useTranslation();
+	const [delivery, setDelivery] = useState<"idle" | "sending" | "failed">("idle");
 	const pending = approval.status === "pending";
+	const sending = delivery === "sending";
+	async function submit(approved: boolean) {
+		if (!pending || sending || !onResolve) return;
+		setDelivery("sending");
+		try {
+			await onResolve(approval.intentEventId, approved);
+			setDelivery("idle");
+		} catch {
+			setDelivery("failed");
+		}
+	}
 	return (
 		<div className="rounded-xl border border-warning/30 bg-warning/5 px-3 py-2.5">
 			<div className="flex flex-wrap items-center gap-2">
@@ -415,14 +429,17 @@ function ApprovalSection({
 						size="sm"
 						tone="danger"
 						variant="soft"
-						onClick={() => onResolve(false)}
+						disabled={sending}
+						onClick={() => void submit(false)}
 					>
 						{t("approval.reject")}
 					</Button>
-					<Button size="sm" variant="solid" onClick={() => onResolve(true)}>
+					<Button size="sm" variant="solid" disabled={sending} onClick={() => void submit(true)}>
 						{t("approval.approve")}
 					</Button>
 				</div>
+			) : approval.status === "stale" ? (
+				<span className="mt-1.5 block text-[11px] text-muted">{t("approval.stale")}</span>
 			) : approval.status === "approved" ? (
 				<span className="mt-1.5 block text-[11px] font-medium text-success">
 					{t("approval.approved")}
@@ -432,6 +449,9 @@ function ApprovalSection({
 					{t("approval.rejected")}
 				</span>
 			) : null}
+			{pending && delivery === "failed" && (
+				<p role="alert" className="mt-1.5 text-xs text-danger">{t("approval.failed")}</p>
+			)}
 		</div>
 	);
 }
@@ -553,7 +573,7 @@ const ApprovalCard = memo(function ApprovalCard({
 	highlightActive,
 }: {
 	item: TimelineItem;
-	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
+	onResolveApproval?: ResolveApproval;
 	highlight?: string;
 	highlightActive?: boolean;
 }) {
@@ -593,14 +613,7 @@ const ApprovalCard = memo(function ApprovalCard({
 							)}
 						</div>
 					)}
-					<ApprovalSection
-						approval={approval}
-						onResolve={
-							onResolveApproval
-								? (approved) => onResolveApproval(approval.intentEventId, item.id, approved)
-								: undefined
-						}
-					/>
+					<ApprovalSection key={approval.intentEventId} approval={approval} onResolve={onResolveApproval} />
 				</div>
 			</div>
 		</div>
@@ -621,7 +634,7 @@ const ToolRow = memo(function ToolRow({
 	forceExpanded,
 }: {
 	item: TimelineItem;
-	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
+	onResolveApproval?: ResolveApproval;
 	highlight?: string;
 	highlightActive?: boolean;
 	workspace?: string | null;
@@ -828,14 +841,7 @@ const ToolRow = memo(function ToolRow({
 						</div>
 					)}
 					{item.pendingApproval && (
-						<ApprovalSection
-							approval={item.pendingApproval}
-							onResolve={
-								onResolveApproval
-									? (approved) => onResolveApproval(item.pendingApproval!.intentEventId, item.id, approved)
-									: undefined
-							}
-						/>
+						<ApprovalSection key={item.pendingApproval.intentEventId} approval={item.pendingApproval} onResolve={onResolveApproval} />
 					)}
 					{item.toolImages && item.toolImages.length > 0 && (
 						<div className="flex flex-wrap gap-2">
@@ -957,7 +963,7 @@ const ActivityGroup = memo(function ActivityGroup({
 	isLastBlock?: boolean;
 	/** True while the active agent turn is still running. */
 	turnStreaming?: boolean;
-	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
+	onResolveApproval?: ResolveApproval;
 	highlight?: string;
 	highlightActiveId?: string | null;
 	workspace?: string | null;
@@ -1915,7 +1921,7 @@ export function Conversation({
 	sidecarExitCode: number | null;
 	/** True while the active agent turn is streaming. */
 	isStreaming?: boolean;
-	onResolveApproval?: (intentEventId: string, toolCallId: string, approved: boolean) => void;
+	onResolveApproval?: ResolveApproval;
 	/** Active chat-search query (empty/undefined when search is off). */
 	searchQuery?: string;
 	/** Item id of the currently-focused search match, for highlight + scroll. */

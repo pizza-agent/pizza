@@ -898,6 +898,12 @@ export class EventSourcedRuntime {
 		});
 	}
 
+	/** Only live, unresolved requests are actionable, never historical intents. */
+	pendingApprovalIds(sessionId: string): string[] {
+		const turn = this._activeTurns.get(sessionId);
+		return turn ? [...turn.turnState.pendingApprovals.keys()] : [];
+	}
+
 	approve(intentEventId: string, options?: { scope?: "once" | "session"; category?: string }): void {
 		const intentEvent = this.rawStore.get(intentEventId);
 		this._appendForSession({

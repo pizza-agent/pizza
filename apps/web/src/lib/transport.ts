@@ -190,9 +190,14 @@ export async function sendCommandAwait<T = unknown>(
 	// Browser: generate id, register waiter BEFORE sending to avoid race
 	const id = (command.id as string) ?? crypto.randomUUID();
 	command.id = id;
-	ensureSse();
 	const promise = waitForResponse<T>(id, timeoutMs, String(command.type ?? ""));
-	await sendCommandRaw(command);
+	void sendCommandRaw(command).catch((error) => {
+		const waiter = responseWaiters.get(id);
+		if (!waiter) return;
+		responseWaiters.delete(id);
+		clearTimeout(waiter.timer);
+		waiter.reject(error);
+	});
 	return promise;
 }
 
@@ -780,20 +785,25 @@ export async function abortBash(runId?: string): Promise<void> {
 	try { await sendCommandAwait({ type: "abort_bash", runId }, 5000); } catch { /* ignore */ }
 }
 
-// --- Tool approval (safe mode) ---
-
-/** Approve a pending tool call awaiting user approval. */
-export async function approveToolCall(intentEventId: string): Promise<void> {
-	try {
-		await sendCommandAwait({ type: "approve", intentEventId }, 5000);
-	} catch { /* ignore */ }
+/** Keep the desktop preference on this machine even when an SSH project is open. */
+export async function gitCommitCoAuthor(enabled?: boolean): Promise<boolean> {
+	const command = enabled === undefined ? { type: "get_git_commit_co_author" } : { type: "set_git_commit_co_author", enabled };
+	const result = await sendCommandAwait<{ enabled: boolean }>(command, 5000, isTauri());
+	if (!result.success || typeof result.data?.enabled !== "boolean") throw new Error(result.error ?? "Git attribution unavailable");
+	return result.data.enabled;
 }
 
-/** Reject (deny) a pending tool call awaiting user approval. */
-export async function rejectToolCall(intentEventId: string): Promise<void> {
+// --- Tool approval (safe mode) ---
+
+/** Only an acknowledged decision can settle a pending card. */
+export async function resolveToolCall(intentEventId: string, approved: boolean): Promise<"approved" | "rejected" | "stale"> {
 	try {
-		await sendCommandAwait({ type: "reject", intentEventId }, 5000);
-	} catch { /* ignore */ }
+		await sendCommandAwait({ type: approved ? "approve" : "reject", intentEventId }, 5000);
+		return approved ? "approved" : "rejected";
+	} catch (error) {
+		if (error instanceof Error && error.message === "Approval is no longer pending") return "stale";
+		throw error;
+	}
 }
 
 /** Toggle safe mode (master switch for requiring tool approval). */
@@ -2157,40 +2167,18 @@ function ensureSse() {
 		try {
 			const line = JSON.parse(ev.data);
 			if (line.type === "response") {
-				// Try to match by id first
-				if (line.id && responseWaiters.has(line.id)) {
-					const waiter = responseWaiters.get(line.id)!;
+				// A late reply with its own ID must never settle another request.
+				// Keep the legacy no-ID fallback for non-approval commands only.
+				const id = line.id ?? [...responseWaiters].find(([, waiter]) =>
+					waiter.command !== "approve" && waiter.command !== "reject" &&
+					(line.command === undefined || line.command === waiter.command),
+				)?.[0];
+				const waiter = responseWaiters.get(id);
+				if (waiter) {
 					clearTimeout(waiter.timer);
-					responseWaiters.delete(line.id);
-					if (line.success) {
-						waiter.resolve(line);
-					} else {
-						waiter.reject(new Error(line.error ?? "Command failed"));
-					}
-					return;
-				}
-				// Fallback: if no id match, resolve a waiter whose `command`
-				// matches (pizza rpc may not echo back the id). Matching by
-				// command avoids mis-attributing a response to a different
-				// in-flight command when several are outstanding (e.g. two
-				// overlapping get_state polls); FIFO across commands is wrong.
-				const responseCommand = typeof line.command === "string" ? line.command : undefined;
-				let fallback: [string, (typeof responseWaiters extends Map<string, infer V> ? V : never)] | undefined;
-				for (const entry of responseWaiters.entries()) {
-					if (responseCommand === undefined || entry[1].command === responseCommand) {
-						fallback = entry;
-						break;
-					}
-				}
-				if (fallback) {
-					const [waiterId, waiter] = fallback;
-					responseWaiters.delete(waiterId);
-					clearTimeout(waiter.timer);
-					if (line.success) {
-						waiter.resolve(line);
-					} else {
-						waiter.reject(new Error(line.error ?? "Command failed"));
-					}
+					responseWaiters.delete(id);
+					if (line.success) waiter.resolve(line);
+					else waiter.reject(new Error(line.error ?? "Command failed"));
 					return;
 				}
 			}

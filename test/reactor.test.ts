@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { mobileApprovals } from "../packages/rpc/mobile.js";
 import { EventSourcedRuntime } from "../src/core/runtime/runtime.js";
 import { answerInteraction, createInteraction } from "../src/core/interaction/store.js";
 import { SqliteEventStore } from "../src/core/event-store/sqlite-store.js";
@@ -872,10 +873,14 @@ describe("Reactor (event-driven core)", () => {
 		expect(intent).toHaveLength(1);
 		expect((intent[0].payload as { requires_approval: boolean }).requires_approval).toBe(true);
 
+		const thread = intent[0].session_id!;
+		expect(mobileApprovals(runtime, thread)).toMatchObject([{ id: intent[0].event_id, detail: "echo hi > out.txt", desktopOnly: false }]);
+		expect(mobileApprovals(runtime, "other")).toEqual([]);
 		// Approve via the runtime (emits USER_APPROVAL → reactor resolves).
 		runtime.approve(intent[0].event_id);
 
 		await promptPromise;
+		expect(mobileApprovals(runtime, thread)).toEqual([]);
 
 		const ends = runtime.store.query({ types: ["TOOL_EXECUTION_END"] });
 		expect(ends).toHaveLength(1);

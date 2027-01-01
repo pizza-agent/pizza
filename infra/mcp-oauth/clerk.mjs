@@ -1,11 +1,37 @@
 // This instance is dedicated to Pizza accounts. It is unrelated to the
 // Workspace connector and never requests its permissions or refresh tokens.
-export function clerkConfig(env) {
+export const iosRedirect = "https://pizza.hertzbeat.com/api/account/ios/callback";
+export const iosHandoffState = /^i1-[\w-]{43}$/;
+
+export function clerkConfig(env, ios = false) {
 	const issuer = env?.CLERK_FRONTEND_API_URL;
-	const clientId = env?.CLERK_OAUTH_CLIENT_ID;
+	const clientId = ios ? env?.CLERK_IOS_OAUTH_CLIENT_ID : env?.CLERK_OAUTH_CLIENT_ID;
 	if (!env?.CLERK_SECRET_KEY || typeof issuer !== "string" || !/^https:\/\/[a-z0-9.-]+$/.test(issuer)
 		|| typeof clientId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(clientId)) return null;
-	return { issuer, clientId };
+	return ios ? { issuer, clientId, redirectUri: iosRedirect } : { issuer, clientId };
+}
+
+// The system authentication session intercepts this one fixed scheme. Do not
+// send cookies, tokens, error descriptions or caller-selected destinations.
+export function iosCallback(url, issuer) {
+	const params = url.searchParams;
+	const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex" };
+	const state = params.get("state");
+	const code = params.get("code");
+	const error = params.get("error");
+	if (!state || !(iosHandoffState.test(state) || /^[\w-]{43}$/.test(state))
+		|| ["state", "iss", "code", "error"].some(name => params.getAll(name).length > 1)
+		|| (params.has("iss") && params.get("iss") !== issuer)
+		|| params.has("code") === params.has("error")
+		|| (params.has("code") ? !code || code.length > 4096 : !error)) {
+		return new Response("This sign-in link is invalid. Close this window and sign in again in Pizza.\n登录链接无效，请关闭窗口后在 Pizza 重新登录。",
+			{ status: 400, headers });
+	}
+	const target = new URL("ai.pizza.ios://oauth/callback");
+	target.searchParams.set("state", state);
+	if (code) target.searchParams.set("code", code);
+	else target.searchParams.set("error", error === "access_denied" ? error : "authorization");
+	return new Response(null, { status: 302, headers: { ...headers, Location: target.href } });
 }
 
 function clerkFetch(url, init) {
@@ -35,11 +61,13 @@ function profilePhoto(user, social, picture) {
 // The Worker redeems the one-time code itself against its own client, always
 // with PKCE. Never accept a caller-supplied user id, email or provider name.
 export async function identify(env, { code, verifier, redirectUri }) {
-	const { issuer, clientId } = clerkConfig(env);
+	const ios = redirectUri === iosRedirect;
+	const config = clerkConfig(env, ios);
 	if (typeof code !== "string" || !code || code.length > 4096
 		|| typeof verifier !== "string" || !/^[\w-]{43}$/.test(verifier)
-		|| typeof redirectUri !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/callback$/.test(redirectUri)
+		|| !config || typeof redirectUri !== "string" || (!ios && !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/callback$/.test(redirectUri))
 		|| !URL.canParse(redirectUri)) return null;
+	const { issuer, clientId } = config;
 	const token = await clerkFetch(`${issuer}/oauth/token`, {
 		method: "POST",
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -63,7 +91,7 @@ export async function identify(env, { code, verifier, redirectUri }) {
 	if (!result.ok) throw new Error("Clerk user lookup failed");
 	const user = await result.json();
 	if (user.id !== sub || user.banned || user.locked || user.password_enabled) return null;
-	const providers = new Set(["oauth_google", "oauth_github"]);
+	const providers = new Set(["oauth_apple", "oauth_google", "oauth_github"]);
 	const accounts = user.external_accounts ?? [];
 	if (!accounts.length || !accounts.every(a => providers.has(a.provider))) return null;
 	const social = accounts.find(a => a.verification?.status === "verified");

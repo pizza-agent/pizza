@@ -1,5 +1,6 @@
 import { createInteraction } from "../src/core/interaction/store.js";
-import { initializeMainAgent } from "../src/core/agent/main-agent.js";
+import { CloudAccount } from "../src/core/account/cloud-account.js";
+import { handleMobile } from "../src/core/account/mobile-session.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -144,6 +145,109 @@ describe("runRpcModeWithFacade", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("exposes a text-only view of the foreground Main session to the desktop mobile host", async () => {
+		const attach = vi.spyOn(CloudAccount.prototype, "attachMobile");
+		const facade = createFacade();
+		const mainDir = makeTempDir();
+		initializeMainAgent(mainDir);
+		Object.defineProperty(facade, "mainAgent", { value: { mainDir, memoryDir: join(mainDir, "memory") } });
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+		const [main] = attach.mock.calls[0];
+		const { session_id } = facade.getProjection().getDescriptor();
+		expect(main.session()).toEqual({ sessionId: session_id, running: false });
+		await main.prompt(session_id, "hello from iPhone");
+		await vi.waitFor(() => expect(main.session().running).toBe(false));
+		expect(main.messages()).toEqual([
+			{ role: "user", text: "hello from iPhone" },
+			{ role: "assistant", text: "rpc facade done" },
+		]);
+	});
+
+	it.each(["allow", "deny"] as const)("resolves a live Main approval exactly once on mobile (%s)", async decision => {
+		const attach = vi.spyOn(CloudAccount.prototype, "attachMobile");
+		const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "done" }], is_error: false }));
+		vi.spyOn(emptyRegistry, "get").mockImplementation(name => name === "cli" ? {
+			execute, getMetadata: () => ({ name, category: "shell_moderate", defaultRisk: "moderate" }),
+		} : undefined);
+		let started = false;
+		const facade = createFacade({
+			async complete() {
+				if (started) return makeTextResponse("finished");
+				started = true;
+				return {
+					...makeTextResponse(""),
+					stopReason: "tool_use",
+					content: [{ type: "tool_call", id: "write", name: "cli", arguments: { command: "echo hi > out.txt" } }],
+				};
+			},
+		});
+		facade.runtime.setSafeMode(true);
+		facade.runtime.setApprovalHandler({ requestApproval() {}, cancelApproval() {} });
+		const mainDir = makeTempDir();
+		initializeMainAgent(mainDir);
+		Object.defineProperty(facade, "mainAgent", { value: { mainDir, memoryDir: join(mainDir, "memory") } });
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+		const [main] = attach.mock.calls[0];
+		const alert = vi.spyOn(attach.mock.results[0].value, "pending");
+		const { sessionId } = main.session();
+		const turn = main.prompt(sessionId, "write a file");
+		await vi.waitFor(() => expect(alert).toHaveBeenCalledWith("main", [{ sessionId, intentId: expect.any(String) }]));
+		const { snapshot } = handleMobile(main, { type: "snapshot" }, vi.fn());
+		expect(snapshot?.approvals).toMatchObject([{ detail: "echo hi > out.txt", desktopOnly: false }]);
+		const intentId = snapshot!.approvals![0].id;
+		const request = { type: "decision", sessionId, intentId, turnId: snapshot!.turnId!, decision } as const;
+		expect(handleMobile(main, request, vi.fn())).toEqual({});
+		expect(handleMobile(main, request, vi.fn())).toEqual({ error: "stale" });
+		rpcIo.lineHandler!(JSON.stringify({ id: "desktop", type: decision === "allow" ? "reject" : "approve", intentEventId: intentId }));
+		await vi.waitFor(() => expect(parseOutputLines().find(row => row.id === "desktop")).toMatchObject({
+			success: false, error: "Approval is no longer pending",
+		}));
+		await turn;
+		await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith("main", []));
+		expect(execute).toHaveBeenCalledTimes(decision === "allow" ? 1 : 0);
+		const events = facade.runtime.store.query({ types: ["USER_APPROVAL", "USER_REJECTION"] });
+		expect(events).toMatchObject([decision === "allow"
+			? { type: "USER_APPROVAL", payload: { intent_event_id: intentId, scope: "once" } }
+			: { type: "USER_REJECTION", payload: { intent_event_id: intentId } }]);
+	});
+
+	it("releases the mobile connection and RPC listeners when Main is disposed in process", async () => {
+		const before = [process.listenerCount("SIGTERM"), process.stdin.listenerCount("end")];
+		const attach = vi.spyOn(CloudAccount.prototype, "attachMobile");
+		const facade = createFacade();
+		const mainDir = makeTempDir();
+		initializeMainAgent(mainDir);
+		Object.defineProperty(facade, "mainAgent", { value: { mainDir, memoryDir: join(mainDir, "memory") } });
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const close = vi.spyOn(attach.mock.results[0].value, "close");
+		facade.dispose();
+		expect(close).toHaveBeenCalledOnce();
+		expect([process.listenerCount("SIGTERM"), process.stdin.listenerCount("end")]).toEqual(before);
+	});
+
+	it("reads and toggles the Git co-author default and rejects non-boolean values", async () => {
+		const facade = createFacade();
+		void runRpcModeWithFacade(facade);
+		await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+		const request = async (id: string, enabled?: unknown) => {
+			const type = enabled === undefined ? "get_git_commit_co_author" : "set_git_commit_co_author";
+			rpcIo.lineHandler!(JSON.stringify({ id, type, enabled }));
+			return vi.waitFor(() => {
+				const response = parseOutputLines().find(row => row.id === id);
+				expect(response).toBeDefined();
+				return response;
+			});
+		};
+		expect(await request("default")).toMatchObject({ success: true, data: { enabled: true } });
+		expect(await request("disable", false)).toMatchObject({ success: true, data: { enabled: false } });
+		expect(await request("invalid", "true")).toMatchObject({ success: false });
+		expect(await request("after")).toMatchObject({ data: { enabled: false } });
+		expect(await request("enable", true)).toMatchObject({ data: { enabled: true } });
+	});
+
 	it("scopes Radar to the attached workspace", async () => {
 		const facade = createFacade();
 		void runRpcModeWithFacade(facade);
@@ -197,7 +301,7 @@ describe("runRpcModeWithFacade", () => {
 		expect(existsSync(radarMarker())).toBe(false);
 
 		const preview = (await send("preview", { ...list, request: { op: "testWatch", spec: snapshot.watchDraft } })).data as WatchPreview;
-		expect(preview.probe.snippet).toContain("healthy");
+		expect(preview.probe?.snippet).toContain("healthy");
 		const enabled = (await send("enable", { ...list, request: { op: "createWatch", ticket: preview.ticket } })).data as RadarSnapshot;
 		expect(enabled.watches).toMatchObject([{ name: "Main watch", enabled: true }]);
 		expect(existsSync(radarMarker())).toBe(true);

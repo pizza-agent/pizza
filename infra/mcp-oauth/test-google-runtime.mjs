@@ -1,3 +1,4 @@
+import { mockPush, pushBindings } from "./test-relay-runtime.mjs";
 import { testAccounts, clerkBindings, mockClerk } from "./test-account-runtime.mjs";
 // Exercise the compiled Worker with actual workerd + SQLite Durable Objects. Google responses are local fixtures.
 import assert from "node:assert/strict";
@@ -25,8 +26,9 @@ try {
 		durableObjects: { PIZZA_ACCOUNTS: { className: "PizzaAccount", useSQLite: true }, GOOGLE_SESSIONS: { className: "GoogleOAuthSession", useSQLite: true } },
 		r2Buckets: ["PUBLIC_MEDIA"],
 		ratelimits: { ACCOUNT_RATE_LIMITER: { namespace_id: "497012346", simple: { limit: 60, period: 60 } }, GOOGLE_RATE_LIMITER: { namespace_id: "497012345", simple: { limit: 60, period: 60 } } },
-		bindings: { ...clerkBindings, GOOGLE_CLIENT_ID: "runtime-fixture.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "runtime-fixture-secret", GOOGLE_TOKEN_KEY: "ab".repeat(32) },
+		bindings: { ...clerkBindings, ...pushBindings, GOOGLE_CLIENT_ID: "runtime-fixture.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "runtime-fixture-secret", GOOGLE_TOKEN_KEY: "ab".repeat(32) },
 		outboundService: async request => {
+			if (new URL(request.url).hostname.endsWith(".push.apple.com")) return mockPush(request);
 			if (request.url.startsWith(clerkBindings.CLERK_FRONTEND_API_URL + "/") || request.url.startsWith("https://api.clerk.com/")) return mockClerk(request);
 			assert.equal(request.url, "https://oauth2.googleapis.com/token");
 			const p = new URLSearchParams(await request.text());

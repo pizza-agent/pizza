@@ -1,10 +1,12 @@
+import { testRelay } from "./test-relay-runtime.mjs";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Webhook } from "standardwebhooks";
 
 export const clerkBindings = {
 	CLERK_FRONTEND_API_URL: "https://pizza.clerk.accounts.dev",
 	CLERK_OAUTH_CLIENT_ID: "pizza-desktop",
+	CLERK_IOS_OAUTH_CLIENT_ID: "pizza-ios",
 	CLERK_SECRET_KEY: "test-key",
 	CLERK_WEBHOOK_SIGNING_SECRET: "whsec_" + randomBytes(32).toString("base64"),
 };
@@ -16,13 +18,15 @@ const googlePhoto = "https://img.clerk.com/google-photo";
 const githubPhoto = "https://avatars.githubusercontent.com/u/123?v=4";
 const updatedPhoto = "https://img.clerk.com/new-google-photo";
 let currentPhoto = googlePhoto;
-const proof = code => ({ code, verifier: "v".repeat(43), redirectUri: "http://127.0.0.1:43210/callback" });
+const iosRedirect = "https://pizza.hertzbeat.com/api/account/ios/callback";
+const proof = code => ({ code, verifier: "v".repeat(43),
+	redirectUri: code.endsWith("-phone") ? iosRedirect : "http://127.0.0.1:43210/callback" });
 
 export async function mockClerk(request) {
 	if (request.url === issuer + "/oauth/token") {
 		const params = new URLSearchParams(await request.text());
 		const code = params.get("code");
-		assert.equal(params.get("client_id"), "pizza-desktop");
+		assert.equal(params.get("client_id"), code.endsWith("-phone") ? "pizza-ios" : "pizza-desktop");
 		assert.equal(params.get("grant_type"), "authorization_code");
 		assert.equal(params.get("redirect_uri"), proof(code).redirectUri);
 		if (used.has(code) || params.get("code_verifier") !== proof(code).verifier) {
@@ -52,11 +56,14 @@ export async function mockClerk(request) {
 		deleted.add(id);
 		return Response.json({ deleted: true, id });
 	}
-	const provider = id === "user_github" ? "oauth_github" : id === "user_apple" ? "oauth_apple" : "oauth_google";
-	const accounts = id === "user_email" ? [] : [{ provider, verification: { status: id === "user_pending" ? "unverified" : "verified" } }];
+	const provider = id === "user_github" ? "oauth_github" : id.startsWith("user_apple") ? "oauth_apple"
+		: id === "user_unknown" ? "oauth_unknown" : "oauth_google";
+	const accounts = id === "user_email" ? [] : [{ provider, verification: { status: id.endsWith("pending") ? "unverified" : "verified" } }];
+	if (id === "user_apple") accounts[0].email_address = "anonymous@privaterelay.appleid.com";
+	if (id === "user_mixed") accounts.push({ provider: "oauth_unknown", verification: { status: "verified" } });
 	if (id === "user_github") accounts[0].image_url = githubPhoto;
 	if (linked.has(id)) accounts.push({ provider: "oauth_google", verification: { status: "verified" } });
-	return Response.json({ id, first_name: "Test", last_name: "User", banned: id === "user_banned", password_enabled: id === "user_password",
+	return Response.json({ id, ...(id !== "user_apple" && { first_name: "Test", last_name: "User" }), banned: id === "user_banned", password_enabled: id === "user_password",
 		image_url: id === "user_google" ? currentPhoto : id === "user_untrusted" ? "https://img.clerk.com.example.com/other" : undefined,
 		external_accounts: accounts,
 	});
@@ -76,11 +83,59 @@ export async function testAccounts(runtime) {
 	const health = await runtime.dispatchFetch("https://pizza.hertzbeat.com/api/account/health");
 	assert.deepEqual(await health.json(), { configured: true });
 	assert.deepEqual(await api("config", {}), { issuer, clientId: "pizza-desktop" });
+	assert.deepEqual(await api("config", { platform: "ios" }), { issuer, clientId: "pizza-ios", redirectUri: iosRedirect });
+	const state = "a_-" + "x".repeat(40);
+	const redirect = (query, method = "GET") => runtime.dispatchFetch(iosRedirect + "?" + query, { redirect: "manual", method });
+	const valid = "state=" + state + "&code=sample%2Bcode&iss=" + encodeURIComponent(issuer);
+	const callback = await redirect(valid + "&redirect_uri=https://example.org&access_token=ignore");
+	assert.equal(callback.status, 302);
+	assert.equal(callback.headers.get("location"), "ai.pizza.ios://oauth/callback?state=" + state + "&code=sample%2Bcode");
+	assert.equal(callback.headers.get("cache-control"), "no-store");
+	assert.equal(callback.headers.get("referrer-policy"), "no-referrer");
+	assert.equal((await redirect("state=" + state + "&error=access_denied&error_description=ignore")).headers.get("location"),
+		"ai.pizza.ios://oauth/callback?state=" + state + "&error=access_denied");
+	assert.equal((await redirect(valid, "POST")).status, 405);
+	for (const query of ["code=no-state", "state=" + state, "state=short&code=x", valid + "&code=x", valid + "&error=access_denied",
+		valid + "&state=" + state, valid + "&iss=" + issuer, "state=" + state + "&code=x&iss=https://example.org"]) {
+		const bad = await redirect(query);
+		assert.equal(bad.status, 400);
+		assert.equal(bad.headers.has("location"), false);
+	}
+	assert.deepEqual(await api("config", { platform: "ios", handoff: true }),
+		{ issuer, clientId: "pizza-ios", redirectUri: iosRedirect, handoff: true });
+	const attempt = () => {
+		const key = randomBytes(32).toString("base64url");
+		const state = "i1-" + createHash("sha256").update(key).digest("base64url");
+		return { key, state, receive: () => api("ios/result", { key }) };
+	};
+	const first = attempt(), second = attempt();
+	await api("ios/result", { key: first.state }, null, 400);
+	await api("ios/result", { state: first.state }, null, 400);
+	const waiting = first.receive();
+	const denied = await redirect("state=" + second.state + "&error=access_denied&error_description=secret");
+	assert.equal(denied.status, 200);
+	assert.doesNotMatch(await denied.text(), /secret/);
+	const returning = await redirect(valid.replace(state, first.state) + "&redirect_uri=ignore&access_token=secret");
+	assert.equal(returning.status, 200);
+	assert.equal(returning.headers.get("cache-control"), "no-store");
+	assert.equal(returning.headers.get("referrer-policy"), "no-referrer");
+	assert.match(returning.headers.get("content-security-policy"), /default-src 'none'/);
+	const page = await returning.text();
+	assert.match(page, /Return to Pizza/);
+	assert.doesNotMatch(page, /ignore|secret/);
+	assert.deepEqual(await waiting, { callback: "ai.pizza.ios://oauth/callback?state=" + first.state + "&code=sample%2Bcode" });
+	assert.deepEqual(await second.receive(), { callback: "ai.pizza.ios://oauth/callback?state=" + second.state + "&error=access_denied" });
+	assert.deepEqual(await first.receive(), {});
+	assert.equal((await redirect(valid.replace(state, second.state) + "&state=" + first.state)).status, 400);
+	for (const redirectUri of [iosRedirect + "?next=https://example.org", iosRedirect + "/", "ai.pizza.ios://oauth/callback",
+		iosRedirect.replace("https:", "http:"), iosRedirect.replace(".com/", ".com.example.org/")]) {
+		await api("exchange", { ...proof("github-phone"), redirectUri }, null, 401);
+	}
 	for (const op of ["register", "login", "password"]) await api(op, {}, null, 404);
 	await api("exchange", { subject: "user_google" }, null, 401);
 	await api("exchange", { ...proof("google"), redirectUri: "https://example.org/callback" }, null, 401);
 	await api("exchange", { ...proof("google"), verifier: "x".repeat(43) }, null, 401);
-	for (const provider of ["apple", "email", "password", "banned", "pending"]) {
+	for (const provider of ["unknown", "mixed", "applepending", "email", "password", "banned", "pending"]) {
 		await api("exchange", proof(provider), null, 401);
 	}
 	const a = await api("exchange", proof("google"));
@@ -93,7 +148,20 @@ export async function testAccounts(runtime) {
 	const b = await api("exchange", proof("google-second"));
 	assert.notEqual(b.token, a.token);
 	assert.deepEqual(b.user, a.user);
+	const apple = await api("exchange", proof("apple-desktop"));
+	const applePhone = await api("exchange", proof("apple-phone"));
+	assert.equal(apple.user.displayName, "Pizza");
+	assert.doesNotMatch(JSON.stringify(apple), /privaterelay|user_apple/);
+	assert.deepEqual(apple.user, applePhone.user);
+	assert.notEqual(apple.token, applePhone.token);
+	assert.notEqual(apple.user.id, a.user.id);
+	await api("delete", proof("google-incorrect"), applePhone.token, 403);
 	const other = await api("exchange", proof("github"));
+	const githubPhone = await api("exchange", proof("github-phone"));
+	assert.deepEqual(githubPhone.user, other.user);
+	assert.notEqual(githubPhone.token, other.token);
+	await api("exchange", proof("github-phone"), null, 401);
+	await api("logout", {}, githubPhone.token);
 	assert.equal(other.user.avatarUrl, githubPhoto);
 	assert.notEqual(other.user.id, a.user.id);
 	const summary = { events: [], summary: true };
@@ -168,5 +236,10 @@ export async function testAccounts(runtime) {
 	assert.equal((await api("sync", summary, other.token, 401)).deleted, true);
 	await api("exchange", proof("github-racing"), null, 401);
 	assert.deepEqual([...deleted], ["user_google"]);
+	await api("delete", proof("apple-delete-phone"), applePhone.token);
+	await api("sync", summary, apple.token, 401);
+	await api("sync", summary, applePhone.token, 401);
+	assert.ok(deleted.has("user_apple"));
+	await testRelay(runtime, api, proof);
 	console.log("Pizza accounts passed with simulated Clerk: provider restrictions, PKCE, replay, independent sessions, deduplication, isolation, profile, logout and deletion.");
 }

@@ -4435,6 +4435,7 @@ export class InteractiveMode {
           availableThemes: getAvailableThemes(),
           hideThinkingBlock: this.hideThinkingBlock,
           collapseChangelog: this.settingsManager.getCollapseChangelog(),
+          gitCommitCoAuthor: this.settingsManager.getGlobalGitCommitCoAuthor(),
           enableInstallTelemetry:
             this.settingsManager.getEnableInstallTelemetry(),
           doubleEscapeAction: this.settingsManager.getDoubleEscapeAction(),
@@ -4524,6 +4525,11 @@ export class InteractiveMode {
           },
           onCollapseChangelogChange: (collapsed) => {
             this.settingsManager.setCollapseChangelog(collapsed);
+          },
+          onGitCommitCoAuthorChange: (enabled) => {
+            void this.settingsManager.setGitCommitCoAuthor(enabled).then(saved => {
+              if (!saved) this.showError("Could not save Git attribution. Check settings.json.");
+            });
           },
           onEnableInstallTelemetryChange: (enabled) => {
             this.settingsManager.setEnableInstallTelemetry(enabled);

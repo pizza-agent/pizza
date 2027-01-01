@@ -9,6 +9,7 @@
  */
 
 export type { AccountRequest, AccountSnapshot, AccountUser, AccountUsage, UsageCounts } from "./account.js";
+import type { MobilePending, MobileRequest, MobileReply } from "./mobile.js";
 import type { AccountRequest, AccountSnapshot } from "./account.js";
 export type { InteractionCard, InteractionField, InteractionAction, InteractionOption, InteractionAnswer, InteractionRecord, InteractionCapability } from "./interaction.js";
 import type { InteractionAnswer, InteractionRecord } from "./interaction.js";
@@ -317,6 +318,8 @@ export interface DelegationOrigin {
 
 export type RpcCommand =
 	| { id?: string; type: "account"; request: AccountRequest }
+	| { id?: string; type: "mobile_session"; workspaceId: string; access: string; request: MobileRequest }
+	| { id?: string; type: "mobile_alerts"; workspaceId: string; items: MobilePending[] }
 	// Prompting
 	| { id?: string; type: "delegation_reply"; message: string; origin: DelegationOrigin; inReplyTo: string }
 	| { id?: string; type: "prompt_audio"; audioB64: string; provider: string; modelId: string; sessionId: string }
@@ -415,6 +418,8 @@ export type RpcCommand =
 	// Approval (safe mode)
 	| { id?: string; type: "approve"; intentEventId: string }
 	| { id?: string; type: "reject"; intentEventId: string }
+	| { id?: string; type: "get_git_commit_co_author" }
+	| { id?: string; type: "set_git_commit_co_author"; enabled: boolean }
 	| { id?: string; type: "set_safe_mode"; enabled: boolean }
 	| { id?: string; type: "set_approval_policy"; policy: ApprovalPolicy }
 	| { id?: string; type: "get_approval_policy" }
@@ -825,6 +830,8 @@ export interface RpcTokenUsage {
 
 export type RpcResponse =
 	| { id?: string; type: "response"; command: "account"; success: true; data: AccountSnapshot }
+	| { id?: string; type: "response"; command: "mobile_session"; success: true; data: MobileReply }
+	| { id?: string; type: "response"; command: "mobile_alerts"; success: true }
 	// Prompting (async - events follow)
 	| { id?: string; type: "response"; command: "delegation_reply"; success: true }
 	| { id?: string; type: "response"; command: "prompt_audio"; success: true }
@@ -909,6 +916,8 @@ export type RpcResponse =
 	// Approval (safe mode)
 	| { id?: string; type: "response"; command: "approve"; success: true }
 	| { id?: string; type: "response"; command: "reject"; success: true }
+	| { id?: string; type: "response"; command: "get_git_commit_co_author"; success: true; data: { enabled: boolean } }
+	| { id?: string; type: "response"; command: "set_git_commit_co_author"; success: true; data: { enabled: boolean } }
 	| { id?: string; type: "response"; command: "set_safe_mode"; success: true; data: { safeMode: boolean } }
 	| { id?: string; type: "response"; command: "set_approval_policy"; success: true; data: { approvalPolicy: ApprovalPolicy } }
 	| { id?: string; type: "response"; command: "get_approval_policy"; success: true; data: { approvalPolicy: ApprovalPolicy } }

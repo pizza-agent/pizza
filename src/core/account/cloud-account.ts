@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -9,6 +9,8 @@ import type { AgentMessageEndEvent } from "../event-store/events.js";
 import type { EventStore } from "../event-store/store.js";
 
 import { AccountError, startAuthorization, type ClerkProof } from "./clerk.js";
+import type { MobileDirectory } from "./mobile-session.js";
+import { MobileHost, type MobileMain } from "./mobile-host.js";
 import { LocalUsage, localizeUsage, SLOT_MS, usageCounters, type CloudUsage } from "./local-usage.js";
 export { AccountError };
 
@@ -40,6 +42,7 @@ function usageReport(event: AgentMessageEndEvent) {
  * Each short SQLite operation opens its own connection. Never wait for HTTP
  * with a transaction open or let a late response replace a newer login. */
 export class CloudAccount {
+	private host?: MobileHost;
 	private finishing = false;
 	private login?: Awaited<ReturnType<typeof startAuthorization>>;
 	private readonly path: string;
@@ -59,7 +62,7 @@ export class CloudAccount {
 		const db = new (loadDatabaseSync())(this.path);
 		try {
 			db.exec("PRAGMA busy_timeout = 1000; PRAGMA secure_delete = ON");
-			if (db.prepare("PRAGMA user_version").get()?.user_version !== 2) {
+			if (db.prepare("PRAGMA user_version").get()?.user_version !== 4) {
 				db.exec("BEGIN IMMEDIATE");
 				// Another sidecar may have migrated the file while we waited.
 				const version = db.prepare("PRAGMA user_version").get()?.user_version;
@@ -76,13 +79,44 @@ export class CloudAccount {
 					ALTER TABLE device ADD COLUMN profile_revision INTEGER NOT NULL DEFAULT 0;
 					ALTER TABLE device ADD COLUMN usage_revision INTEGER NOT NULL DEFAULT 0;
 					CREATE TABLE retired_owners (digest TEXT PRIMARY KEY);
-					PRAGMA user_version = 2;
 				`);
-				else if (version !== 2) throw new AccountError("unavailable");
+				if (version === 0 || version === 1 || version === 2) db.exec(`
+					ALTER TABLE device ADD COLUMN mobile_enabled INTEGER NOT NULL DEFAULT 0;
+					PRAGMA user_version = 3;
+				`);
+				if (version === 0 || version === 1 || version === 2 || version === 3) db.exec(`
+					ALTER TABLE device ADD COLUMN mobile_grant TEXT;
+					UPDATE device SET mobile_grant = lower(hex(randomblob(32))) WHERE mobile_enabled IN (1, 2);
+					PRAGMA user_version = 4;
+				`);
+				else if (version !== 4) throw new AccountError("unavailable");
 				db.exec("COMMIT");
 			}
 			return run(db);
 		} finally { db.close(); }
+	}
+
+	// Both values came from enabled switches in earlier builds. New writes
+	// are boolean. The same grant covers Main and all local workspace agents.
+	private mobileAccess() {
+		if (!existsSync(this.path) || process.env.PIZZA_OFFLINE === "1") return;
+		const row = this.db(db => db.prepare("SELECT token, mobile_grant FROM device WHERE origin = ? AND expires_at > ? AND mobile_enabled IN (1, 2)")
+			.get(this.origin, Date.now()));
+		if (typeof row?.token === "string" && row.token && typeof row.mobile_grant === "string" && row.mobile_grant) {
+			return { token: row.token, grant: row.mobile_grant };
+		}
+	}
+
+	// Queued gateway operations must stay revoked even after the same login opts in again.
+	mobileGrant(): string | undefined {
+		return this.mobileAccess()?.grant;
+	}
+
+	attachMobile(main: MobileMain, directory?: MobileDirectory): MobileHost {
+		this.host?.close();
+		this.host = new MobileHost(this.origin, () => this.mobileAccess(), main, undefined, directory);
+		this.host.connect();
+		return this.host;
 	}
 
 	private session(): DeviceSession | undefined {
@@ -98,7 +132,7 @@ export class CloudAccount {
 	private snapshot(offline = false): AccountSnapshot {
 		if (!existsSync(this.path)) return { user: null };
 		return this.db(db => {
-			const row = db.prepare(`SELECT user_json, usage_json, synced_at,
+			const row = db.prepare(`SELECT user_json, usage_json, synced_at, mobile_enabled,
 				(SELECT count(*) FROM pending WHERE owner = device.user_id) AS pending
 				FROM device WHERE origin = ? AND expires_at > ?`).get(this.origin, Date.now());
 			if (!row) return { user: null };
@@ -106,6 +140,7 @@ export class CloudAccount {
 			delete user.avatarUrl;
 			return {
 				user,
+				...(this.host && { mobile: { enabled: row.mobile_enabled === 1 || row.mobile_enabled === 2, connected: this.host.connected } }),
 				usage: row.usage_json ? localizeUsage(JSON.parse(String(row.usage_json))) : undefined,
 				syncedAt: Number(row.synced_at) || undefined, pending: Number(row.pending), offline,
 			};
@@ -113,19 +148,22 @@ export class CloudAccount {
 	}
 
 	private forget(token: string): void {
-		this.db(db => db.prepare("DELETE FROM device WHERE origin = ? AND token = ?").run(this.origin, token));
+		const result = this.db(db => db.prepare("DELETE FROM device WHERE origin = ? AND token = ?").run(this.origin, token));
+		if (result.changes) this.host?.close();
 	}
 
 	// Retire an ID only after confirmed deletion. A normal logout still allows calls
 	// that started under that account to finish and sync on its next sign-in.
 	private retire(owner: string) {
-		this.db(db => {
+		const removed = this.db(db => {
 			db.exec("BEGIN IMMEDIATE");
 			db.prepare("INSERT OR IGNORE INTO retired_owners VALUES (?)").run(ownerDigest(owner));
 			db.prepare("DELETE FROM pending WHERE owner = ?").run(owner);
-			db.prepare("DELETE FROM device WHERE origin = ? AND user_id = ?").run(this.origin, owner);
+			const result = db.prepare("DELETE FROM device WHERE origin = ? AND user_id = ?").run(this.origin, owner);
 			db.exec("COMMIT");
+			return result.changes;
 		});
+		if (removed) this.host?.close();
 	}
 
 	private async post(op: string, body: object, session?: DeviceSession): Promise<CloudResult> {
@@ -194,7 +232,8 @@ export class CloudAccount {
 			INSERT INTO device (origin, user_id, user_json, token, expires_at, profile_revision)
 			SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM retired_owners WHERE digest = ?)
 			ON CONFLICT(origin) DO UPDATE SET user_id = excluded.user_id, user_json = excluded.user_json,
-			token = excluded.token, expires_at = excluded.expires_at, usage_json = NULL, synced_at = NULL,
+				token = excluded.token, expires_at = excluded.expires_at, usage_json = NULL, synced_at = NULL,
+				mobile_enabled = 0, mobile_grant = NULL,
 				profile_revision = excluded.profile_revision, usage_revision = 0
 			WHERE device.expires_at <= ?
 		`).run(this.origin, user.id, JSON.stringify(profile), token, expiresAt, revision, ownerDigest(user.id), Date.now()));
@@ -207,6 +246,16 @@ export class CloudAccount {
 		if (this.finishing) throw new AccountError("finishing");
 		const session = this.session();
 		switch (request.op) {
+			case "mobile": {
+				if (!this.host || typeof request.enabled !== "boolean") throw new AccountError("unavailable");
+				if (!session || request.userId !== session.user.id) throw new AccountError("changed");
+				const grant = request.enabled ? randomBytes(32).toString("hex") : null;
+				const result = this.db(db => db.prepare("UPDATE device SET mobile_enabled = ?, mobile_grant = ? WHERE origin = ? AND token = ?")
+					.run(request.enabled ? 1 : 0, grant, this.origin, session.token));
+				if (!result.changes) throw new AccountError("changed");
+				this.host.connect();
+				return this.snapshot();
+			}
 			case "login":
 			case "delete": {
 				if (request.op === "login" ? session : !session || request.userId !== session.user.id) throw new AccountError("changed");

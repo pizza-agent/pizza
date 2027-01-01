@@ -1,6 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Webhook } from "standardwebhooks";
-import { clerkConfig, clerkUser, identify } from "./clerk.mjs";
+import { clerkConfig, clerkUser, identify, iosCallback, iosHandoffState } from "./clerk.mjs";
+import { AccountRelay } from "./relay.mjs";
+import { registerPhone } from "./push.mjs";
+import { deliverIOSCallback, waitForIOSCallback } from "./ios-handoff.mjs";
 
 const DAY = 86_400_000;
 const AUTH = /^Bearer ([a-f0-9]{64})\.([a-f0-9]{64})$/;
@@ -58,22 +61,48 @@ export async function accountResponse(request, env) {
 		const op = url.pathname.slice("/api/account/".length);
 		const config = clerkConfig(env);
 		const configured = !!config && !!env.PIZZA_ACCOUNTS && !!env.ACCOUNT_RATE_LIMITER;
+		if (op === "ios/callback") {
+			if (request.method !== "GET") return fail("invalid", 405);
+			const ios = clerkConfig(env, true);
+			if (!ios) return fail("unconfigured", 503);
+			const redirect = iosCallback(url, ios.issuer);
+			const state = url.searchParams.get("state");
+			if (redirect.status !== 302 || !iosHandoffState.test(state) || !configured) return redirect;
+			return await deliverIOSCallback(env, request, state, redirect);
+		}
 		if (request.method === "GET" && op === "health" && !url.search) {
 			return json({ configured }, configured ? 200 : 503);
 		}
-		if (url.search || !["config", "exchange", "rename", "logout", "sync", "delete", "webhook"].includes(op)) return fail("invalid", 404);
+		if (!url.search && (op === "relay/desktop" || op === "relay/phone")) {
+			if (!configured) return fail("unconfigured", 503);
+			if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return fail("invalid", 400);
+			const ip = request.headers.get("CF-Connecting-IP") ?? "local";
+			if (!(await env.ACCOUNT_RATE_LIMITER.limit({ key: "relay:" + ip })).success) return fail("limited", 429);
+			const match = AUTH.exec(request.headers.get("Authorization") ?? "");
+			if (!match) return expired();
+			return await accountObject(env, match[1]).fetch("https://account.internal/relay", {
+				headers: { Upgrade: "websocket", role: op.slice(6), session: digest(match[2]) },
+			});
+		}
+		if (url.search || !["config", "exchange", "rename", "logout", "sync", "delete", "webhook", "push", "ios/result"].includes(op)) return fail("invalid", 404);
 		if (request.method !== "POST") return fail("invalid", 405);
 		if (!configured) return fail("unconfigured", 503);
 		if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") return fail("invalid", 415);
 		if (op === "webhook") return await clerkWebhook(request, env, config);
 		const auth = op === "exchange" || op === "delete";
 		const ip = request.headers.get("CF-Connecting-IP") ?? "local";
-		const limit = await env.ACCOUNT_RATE_LIMITER.limit({ key: `${auth ? "auth" : "account"}:${ip}` });
+		const bucket = op === "ios/result" ? "ios-result" : auth ? "auth" : "account";
+		const limit = await env.ACCOUNT_RATE_LIMITER.limit({ key: `${bucket}:${ip}` });
 		if (!limit.success) return fail("limited", 429);
-		if (op === "config") return json(config);
 		let input;
 		try { input = JSON.parse(await readBody(request)); } catch { return fail("invalid"); }
 		if (!input || typeof input !== "object" || Array.isArray(input)) return fail("invalid");
+		if (op === "ios/result") return await waitForIOSCallback(env, input.key);
+		if (op === "config") {
+			const client = input.platform === "ios" ? clerkConfig(env, true) : config;
+			if (client && input.platform === "ios" && input.handoff === true) client.handoff = true;
+			return client ? json(client) : fail("unconfigured", 503);
+		}
 		const match = AUTH.exec(request.headers.get("Authorization") ?? "");
 		if (op !== "exchange" && !match) return expired();
 		const identity = auth ? await identify(env, input) : null;
@@ -106,6 +135,7 @@ export class AccountStore {
 		this.env = env;
 		this.storage = ctx.storage;
 		this.sql = ctx.storage.sql;
+		this.relay = new AccountRelay(this);
 	}
 
 	migrate() {
@@ -114,6 +144,16 @@ export class AccountStore {
 				id TEXT PRIMARY KEY, display_name TEXT NOT NULL, created_at INTEGER NOT NULL
 			);
 			CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+			CREATE TABLE IF NOT EXISTS push_devices (
+				session TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,
+				environment TEXT NOT NULL, token TEXT NOT NULL, registered INTEGER NOT NULL, UNIQUE(environment, token)
+			);
+			CREATE TABLE IF NOT EXISTS push_languages (
+				session TEXT PRIMARY KEY REFERENCES push_devices(session) ON DELETE CASCADE,
+				language TEXT NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS push_seen (id TEXT PRIMARY KEY, created INTEGER NOT NULL);
+			CREATE INDEX IF NOT EXISTS push_age ON push_seen(created);
 			CREATE TABLE IF NOT EXISTS usage (
 				id TEXT PRIMARY KEY, day TEXT, provider TEXT, model TEXT,
 				input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, cost REAL
@@ -129,6 +169,7 @@ export class AccountStore {
 	}
 
 	async fetch(request) {
+		if (request.headers.get("Upgrade") === "websocket") return this.relay.accept(request);
 		const data = await request.json();
 		if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired'").toArray().length) {
 			return data.op === "clerkDeleted" ? json({ ok: true }) : json({ error: "expired", deleted: true }, 401);
@@ -136,7 +177,7 @@ export class AccountStore {
 		if (data.op === "delete" || data.op === "clerkDeleted") {
 			return this.ctx.blockConcurrencyWhile(async () => {
 				if (data.op === "delete") {
-					// Desktop deletion requires both a live session and a fresh grant.
+					// Both clients must present a live session and a fresh grant for its owner.
 					if (!this.authorized(data.session)) return expired();
 					const result = await clerkUser(this.env, data.input.subject, "DELETE");
 					if (!result.ok && result.status !== 404) return fail("unavailable", 503);
@@ -145,10 +186,13 @@ export class AccountStore {
 				// An exchange verified just before deletion must not recreate the account.
 				// Keep only an empty marker, with no profile, usage or device data.
 				this.sql.exec("CREATE TABLE IF NOT EXISTS retired (unused INTEGER)");
+				this.relay.revoke();
 				return json({ ok: true });
 			});
 		}
-		return this.storage.transactionSync(() => this.handle(data));
+		const result = this.storage.transactionSync(() => this.handle(data));
+		if (data.op === "logout" && result.ok) this.relay.revoke(data.session);
+		return result;
 	}
 
 	authorized(session) {
@@ -162,6 +206,10 @@ export class AccountStore {
 		if (op !== "exchange" && !this.authorized(session)) return expired();
 		// Also migrate on sync for devices already signed in before an upgrade.
 		this.migrate();
+		if (op === "push") {
+			const result = registerPhone(this, session, input);
+			return result ? json(result) : fail("invalid");
+		}
 		if (op === "exchange") {
 			if (!sql.exec("SELECT 1 FROM profile").toArray().length) {
 				sql.exec("INSERT INTO profile (id, display_name, created_at) VALUES (?, ?, ?)", crypto.randomUUID(), input.displayName, now);

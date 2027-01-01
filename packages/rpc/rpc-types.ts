@@ -70,6 +70,8 @@ export interface RpcSlashCommand {
 }
 
 export type RpcResponse =
+	| { id?: string; type: "response"; command: "mobile_session"; success: true; data: import("../protocol/mobile.js").MobileReply }
+	| { id?: string; type: "response"; command: "mobile_alerts"; success: true }
 	| { id?: string; type: "response"; command: "account"; success: true; data: AccountSnapshot }
 	| { id?: string; type: "response"; command: "mcp_command"; success: true; data: { text: string } }
 	// Prompting (async - events follow)
@@ -157,6 +159,8 @@ export type RpcResponse =
 	// Approval (safe mode)
 	| { id?: string; type: "response"; command: "approve"; success: true }
 	| { id?: string; type: "response"; command: "reject"; success: true }
+	| { id?: string; type: "response"; command: "get_git_commit_co_author"; success: true; data: { enabled: boolean } }
+	| { id?: string; type: "response"; command: "set_git_commit_co_author"; success: true; data: { enabled: boolean } }
 	| { id?: string; type: "response"; command: "set_safe_mode"; success: true; data: { safeMode: boolean } }
 	| { id?: string; type: "response"; command: "set_approval_policy"; success: true; data: { approvalPolicy: import("../protocol/index.js").ApprovalPolicy } }
 	| { id?: string; type: "response"; command: "get_approval_policy"; success: true; data: { approvalPolicy: import("../protocol/index.js").ApprovalPolicy } }

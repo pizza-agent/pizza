@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Camera, ChartColumn, Check, Cloud, CloudOff, Laptop, LogOut, Pencil, RefreshCw } from "lucide-react";
+import { Camera, ChartColumn, Check, Cloud, CloudOff, Laptop, LogOut, Pencil, RefreshCw, Smartphone } from "lucide-react";
 import type { AccountRequest, AccountSnapshot, AccountUsage, AccountUser } from "@tomsun28/pizza-protocol";
-import { AccountSignIn, WaitingActions } from "@/components/AccountSignIn";
+import { AccountSignIn, PrivacyLink, WaitingActions } from "@/components/AccountSignIn";
 import { AccountAvatar } from "@/components/AccountAvatar";
 import { avatarFromFile, readAvatar, writeAvatar } from "@/lib/account-avatar";
-import { Button, Card } from "@/components/ui";
+import { Button, Card, MiniSwitch } from "@/components/ui";
 import { requestAccount } from "@/lib/transport";
 import { summarizeUsage, tokens, type UsageRange } from "@/lib/account-usage";
 import { cn } from "@/lib/utils";
@@ -17,7 +17,7 @@ const headingStyle = "text-[15px] font-semibold tracking-tight text-fg";
 type Action = (request: AccountRequest) => Promise<boolean>;
 type FormProps = { submit: Action; busy: boolean; error: string };
 
-function Profile({ user, submit, busy, error }: FormProps & { user: AccountUser }) {
+function Profile({ user, mobile, submit, busy, error }: FormProps & { user: AccountUser; mobile?: AccountSnapshot["mobile"] }) {
 	const { t, i18n } = useTranslation();
 	const [edit, setEdit] = useState<"profile" | "delete" | null>(null);
 	const [nameDraft, setNameDraft] = useState<string | null>(null);
@@ -108,7 +108,7 @@ function Profile({ user, submit, busy, error }: FormProps & { user: AccountUser 
 							<p className="mt-1.5 text-xs leading-5 text-fg/65">{t("account.photoHint")}</p>
 						</> : <>
 							<h2 className="truncate text-lg font-semibold tracking-tight" title={user.displayName} dir="auto">{user.displayName}</h2>
-							<p className="mt-1 text-xs text-fg/65">{t("account.joined", { date: new Date(user.createdAt).toLocaleDateString(i18n.language, { dateStyle: "medium" }) })}</p>
+							<p className="mt-1 text-xs text-fg/65">{t("account.joined", { date: new Date(user.createdAt).toLocaleDateString(i18n.language, { dateStyle: "medium" }) })} · <PrivacyLink /></p>
 						</>}
 					</div>
 				</div>
@@ -137,6 +137,25 @@ function Profile({ user, submit, busy, error }: FormProps & { user: AccountUser 
 			</form>}
 			{error ? <p role="alert" className="mt-3 text-xs text-danger">{error}</p>
 				: saved && <p role="status" className="mt-3 flex items-center gap-1.5 text-xs text-accent"><Check size={14} />{t("account.saved")}</p>}
+			{mobile && <div className="mt-5 flex items-center gap-4 border-t border-border pt-4">
+				<div className="hidden w-16 shrink-0 place-items-center @min-[420px]:grid">
+					<span className="grid size-10 place-items-center rounded-xl bg-surface-2 text-fg/75">
+						<Smartphone size={21} strokeWidth={1.75} />
+					</span>
+				</div>
+				<div className="min-w-0 flex-1">
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+						<h3 className={headingStyle}>{t("account.mobile")}</h3>
+						{mobile.enabled && <span role="status" className="inline-flex items-center gap-1.5 text-xs text-fg/65">
+							<span className={cn("size-1.5 rounded-full", mobile.connected ? "bg-success" : "bg-amber-500")} />
+							{t(mobile.connected ? "account.mobileReady" : "account.mobileWaiting")}
+						</span>}
+					</div>
+					<p className="mt-1 text-xs leading-5 text-fg/65">{t("account.mobileHint")}</p>
+				</div>
+				<MiniSwitch aria-label={t("account.mobile")} checked={mobile.enabled} disabled={disabled}
+					onChange={enabled => void submit({ op: "mobile", enabled, userId: user.id })} />
+			</div>}
 		</Card>
 	);
 }
@@ -332,6 +351,19 @@ export function AccountPage() {
 	}, [submit, invalidate]);
 
 	useEffect(() => {
+		if (!state?.mobile?.enabled || busy || state.authorization) return;
+		const version = revision.current;
+		const timer = window.setInterval(() => {
+			if (document.hidden) return;
+			void requestAccount({ op: "status" }).then(next => {
+				if (version === revision.current && (next.user?.id !== state.user?.id ||
+					next.mobile?.connected !== state.mobile?.connected || !next.mobile?.enabled)) setState(next);
+			}).catch(() => {});
+		}, 5000);
+		return () => clearInterval(timer);
+	}, [busy, state]);
+
+	useEffect(() => {
 		if (busy) return;
 		if (state?.authorization) {
 			const attempt = state.authorization.id;
@@ -391,7 +423,7 @@ export function AccountPage() {
 	const disabled = busy || !!state.authorization;
 	return (
 		<div key={state.user?.id ?? "device"} className="@container">
-			{state.user ? <Profile user={state.user} submit={submit} busy={busy} error={error} />
+			{state.user ? <Profile user={state.user} mobile={state.mobile} submit={submit} busy={busy} error={error} />
 				: <AccountSignIn authorization={state.authorization} login={() => void submit({ op: "login" })} cancel={cancel} busy={busy} error={error} />}
 			<div className="mb-3 mt-6 flex flex-wrap items-center justify-between gap-2">
 				{state.user ? (

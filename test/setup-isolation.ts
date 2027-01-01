@@ -22,11 +22,20 @@ process.env.PIZZA_HOME = root;
 // config.ts: ENV_AGENT_DIR = `${APP_NAME.toUpperCase()}_CODING_AGENT_DIR`
 process.env.PIZZA_CODING_AGENT_DIR = join(root, "agent");
 
-// Best-effort cleanup when the worker exits.
-process.on("exit", () => {
-	try {
-		rmSync(root, { recursive: true, force: true });
-	} catch {
-		/* temp dir cleanup is best-effort */
-	}
-});
+// Vitest re-evaluates this setup for every file in the same worker. Keep
+// separate homes, but register just one exit listener for the whole worker.
+const homesKey = Symbol.for("pizza.test.homes");
+const worker = process as NodeJS.Process & { [homesKey]?: Set<string> };
+const homes = worker[homesKey] ??= new Set<string>();
+if (!homes.size) {
+	process.once("exit", () => {
+		for (const home of homes) {
+			try {
+				rmSync(home, { recursive: true, force: true });
+			} catch {
+				/* temp dir cleanup is best-effort */
+			}
+		}
+	});
+}
+homes.add(root);

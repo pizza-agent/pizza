@@ -93,6 +93,64 @@ describe("Pizza cloud account", () => {
 		}
 	}
 
+	it("scopes mobile opt-in to the current desktop login and keeps offline tests disconnected", async () => {
+		http.mockResolvedValueOnce(login());
+		const host = account.attachMobile({
+			session: () => ({ sessionId: "main", running: false }), messages: () => [],
+			prompt: async () => {}, stop: () => {},
+		});
+		expect((await authorize()).mobile).toEqual({ enabled: false, connected: false });
+		vi.stubEnv("PIZZA_OFFLINE", "1");
+		const enable = { op: "mobile", userId: alice.id, enabled: true } as const;
+		await expect(account.request({ ...enable, userId: bob.id })).rejects.toThrow("changed");
+		await expect(new CloudAccount(dir).request(enable)).rejects.toThrow("unavailable");
+		expect((await account.request(enable)).mobile).toEqual({ enabled: true, connected: false });
+		expect(host.connected).toBe(false);
+		expect(account.mobileGrant()).toBeUndefined();
+		vi.stubEnv("PIZZA_OFFLINE", "0");
+		const firstGrant = account.mobileGrant();
+		expect(firstGrant).toBeTruthy();
+		const db = new (loadDatabaseSync())(join(dir, "account-clerk.sqlite"));
+		try {
+			expect(db.prepare("SELECT mobile_enabled FROM device").get()?.mobile_enabled).toBe(1);
+			db.exec("UPDATE device SET mobile_enabled = 2");
+			expect((await account.request({ op: "status" })).mobile).toEqual({ enabled: true, connected: false });
+			expect(account.mobileGrant()).toBe(firstGrant);
+		} finally { db.close(); }
+		expect((await account.request({ ...enable, enabled: false })).mobile?.enabled).toBe(false);
+		expect(account.mobileGrant()).toBeUndefined();
+		vi.stubEnv("PIZZA_OFFLINE", "1");
+		await account.request(enable);
+		vi.stubEnv("PIZZA_OFFLINE", "0");
+		const nextGrant = new CloudAccount(dir).mobileGrant();
+		expect(nextGrant).toBeTruthy();
+		expect(nextGrant).not.toBe(firstGrant);
+		expect(account.mobileGrant()).toBe(nextGrant);
+		expect(JSON.stringify(await account.request({ op: "status" }))).not.toContain(nextGrant);
+		vi.stubEnv("PIZZA_OFFLINE", "1");
+		await account.request({ op: "logout", userId: alice.id });
+		vi.stubEnv("PIZZA_OFFLINE", "0");
+		http.mockResolvedValueOnce(login(bob));
+		expect((await authorize()).mobile?.enabled).toBe(false);
+		host.close();
+	});
+
+	it.each([0, 1, 2])("preserves mobile access level %i when upgrading the v3 login cache", async level => {
+		const db = new (loadDatabaseSync())(join(dir, "account-clerk.sqlite"));
+		try {
+			db.exec(`
+				CREATE TABLE device (origin TEXT PRIMARY KEY, token TEXT, expires_at INTEGER, mobile_enabled INTEGER);
+				PRAGMA user_version = 3;
+			`);
+			db.prepare("INSERT INTO device VALUES (?, ?, ?, ?)").run("https://pizza.hertzbeat.com", "fixture", Date.now() + 60_000, level);
+			const grant = account.mobileGrant();
+			if (level === 0) expect(grant).toBeUndefined();
+			else expect(grant).toBeTruthy();
+			expect(new CloudAccount(dir).mobileGrant()).toBe(grant);
+			expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
+		} finally { db.close(); }
+	});
+
 	it("caches the account photo across restarts, rename and refresh, then replaces it when the provider changes it", async () => {
 		const user = { ...alice, avatarUrl: "https://img.clerk.com/photo" };
 		const image = (body: string) => new Response(body, { headers: { "Content-Type": "image/jpeg" } });

@@ -3,7 +3,7 @@ import { isMainGreetingText } from "@/lib/interaction-presentation";
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from "react";
 import { useOutletContext } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { getEvents, sendCommandAwait, sendCommandRaw, subscribeEvents, subscribeSidecarExit } from "@/lib/transport";
+import { getEvents, resolveToolCall, sendCommandAwait, sendCommandRaw, subscribeEvents, subscribeSidecarExit } from "@/lib/transport";
 import {
 	fileChangeFromMutationEvent,
 	fileChangesForSession,
@@ -14,7 +14,7 @@ import {
 import type { RpcSessionState, TypedEvent } from "@/lib/types";
 import { parseProcessFollowUp, type MainGreetResult } from "@tomsun28/pizza-protocol";
 import { Conversation, type TimelineItem } from "@/components/Conversation";
-import { assistantEndStatus } from "@/lib/conversation-groups";
+import { assistantEndStatus, settleToolApproval } from "@/lib/conversation-groups";
 import { Tooltip } from "@/components/Tooltip";
 import { ChatSearch } from "@/components/ChatSearch";
 import { ArrowLeft, ArrowUp, AtSign, Search, X } from "lucide-react";
@@ -31,7 +31,6 @@ import { Composer, type ComposerImage, type LoadedFileAttachment } from "@/compo
 import { ContextInspector } from "@/components/ContextInspector";
 import { ExtensionUiHost } from "@/components/ExtensionUiHost";
 import { EmptyState, Spinner } from "@/components/ui";
-import { approveToolCall, rejectToolCall } from "@/lib/transport";
 import { cn, isRemoteWorkspaceKey, samePath } from "@/lib/utils";
 import { StreamDeltaBuffer } from "@/lib/stream-deltas";
 import { pullTimeline, type RadarFeed } from "@/lib/radar-pulls";
@@ -85,6 +84,8 @@ const CHAT_RENDER_EVENT_TYPES = new Set<string>([
 	"AGENT_MESSAGE_END",
 	"AGENT_TURN_COMPLETED",
 	"INTENT_TOOL_CALL",
+	"USER_APPROVAL",
+	"USER_REJECTION",
 	"TOOL_EXECUTION_START",
 	"TOOL_EXECUTION_UPDATE",
 	"TOOL_EXECUTION_END",
@@ -1299,11 +1300,9 @@ export default function AgentView({
 				const args = (payload.arguments as Record<string, unknown> | undefined) ?? {};
 				const argsStr = JSON.stringify(args, null, 2);
 				const classification = payload.classification as Record<string, unknown> | undefined;
-				// When safe mode is on, risky tool calls require explicit approval
-				// before they execute. Render the approval inline on the tool card
-				// (only for the active workspace; background ones just block).
-				const requiresApproval = payload.requires_approval === true && isForCurrent;
-				const approval = requiresApproval
+				// A background workspace restores its cached timeline on selection.
+				// Keep the approval there so it can still be answered after switching.
+				const approval = payload.requires_approval === true
 					? {
 							intentEventId: event.event_id,
 							risk: classification?.risk as string | undefined,
@@ -1314,6 +1313,12 @@ export default function AgentView({
 						}
 					: undefined;
 				toolCardUpsert(toolCallId, toolName, argsStr, approval);
+				break;
+			}
+			case "USER_APPROVAL":
+			case "USER_REJECTION": {
+				const intent = (event.payload as { intent_event_id?: string }).intent_event_id;
+				if (intent) updateItems(prev => settleToolApproval(prev, intent, event.type === "USER_APPROVAL" ? "approved" : "rejected"));
 				break;
 			}
 			case "TOOL_EXECUTION_START": {
@@ -1383,6 +1388,7 @@ export default function AgentView({
 									...(durationMs !== undefined ? { toolDurationMs: durationMs } : {}),
 									status: isError ? "ERROR" : "DONE",
 									streaming: false,
+									pendingApproval: it.pendingApproval?.status === "pending" ? undefined : it.pendingApproval,
 									toolResult: resultText || it.toolResult,
 									codeCalls: codeCalls(payload.details),
 									...(resultImages.length > 0 ? { toolImages: resultImages } : {}),
@@ -1726,44 +1732,10 @@ export default function AgentView({
 		}
 	}, []);
 
-	// Resolve an inline tool-call approval (approve/reject). Optimistically
-	// updates the card, then fires the RPC; reverts on failure.
-	const handleResolveApproval = useCallback(
-		(intentEventId: string, toolCallId: string, approved: boolean) => {
-			setItems((prev) =>
-				prev.map((it) =>
-					it.id === toolCallId && it.pendingApproval
-						? {
-								...it,
-								pendingApproval: { ...it.pendingApproval, status: approved ? "approved" : "rejected" },
-								status: approved ? it.status : "REJECTED",
-								streaming: approved ? it.streaming : false,
-							}
-						: it,
-				),
-			);
-			(async () => {
-				try {
-					if (approved) {
-						await approveToolCall(intentEventId);
-					} else {
-						await rejectToolCall(intentEventId);
-					}
-				} catch (e) {
-					// Revert the optimistic update on failure.
-					setItems((prev) =>
-						prev.map((it) =>
-							it.id === toolCallId && it.pendingApproval
-								? { ...it, pendingApproval: { ...it.pendingApproval, status: "pending" }, status: "PENDING", streaming: false }
-								: it,
-						),
-					);
-					setError(e instanceof Error ? e.message : String(e));
-				}
-			})();
-		},
-		[],
-	);
+	const handleResolveApproval = useCallback(async (intentEventId: string, approved: boolean) => {
+		const outcome = await resolveToolCall(intentEventId, approved);
+		setItems((prev) => settleToolApproval(prev, intentEventId, outcome));
+	}, []);
 
 	// --- Chat search (⌘/Ctrl+F) ---
 	const [searchOpen, setSearchOpen] = useState(false);

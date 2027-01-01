@@ -32,7 +32,22 @@ main { display:grid; flex:1; align-items:center; justify-items:center; grid-temp
 #root .provider-name { color:var(--ink); font-weight:650; font-size:.95rem; }
 .aside { justify-content:center; gap:8px; margin:24px 0 0; font-size:13px; line-height:1.65; color:var(--muted); text-wrap:pretty; }
 .aside svg { flex-shrink:0; }
+.help-links { display:flex; gap:20px; justify-content:center; margin-top:12px; font-size:13px; }
+.help-links a { color:var(--muted); text-underline-offset:4px; }
+.help-links a:hover { color:var(--accent); }
 .review { max-width:480px; }
+.switch-account { align-self:flex-end; margin:0 0 12px; color:var(--accent); }
+.review dialog {
+	box-sizing:border-box; width:min(400px,calc(100% - 32px)); padding:24px;
+	background:var(--raised); color:var(--ink); border:1px solid var(--line); border-radius:20px;
+	box-shadow:0 16px 50px -18px var(--shadow);
+}
+.review dialog::backdrop { background:rgba(22,19,16,.42); }
+.review dialog h1 { margin:0; font-size:20px; line-height:1.35; }
+.review dialog p { margin:12px 0 0; font-size:14px; line-height:1.7; color:var(--muted); }
+.switch-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:10px; margin-top:24px; }
+.switch-actions .confirm { background:var(--accent); color:var(--on-accent); border-color:transparent; }
+.switch-actions .confirm:hover { background:var(--accent-hover); }
 .glossary { margin-top:12px; font-size:13px; line-height:1.65; color:var(--muted); }
 .glossary summary { color:var(--accent); text-align:center; cursor:pointer; padding:6px; }
 .glossary dl { display:grid; grid-template-columns:1fr auto; gap:6px 18px; margin:8px 0; }

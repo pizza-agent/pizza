@@ -4,6 +4,7 @@ import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, LoaderCircle } fro
 import type { AccountSnapshot } from "@tomsun28/pizza-protocol";
 import { openExternal } from "@/lib/transport";
 import { PetFigure } from "./PetFigure";
+import apple from "@/assets/apple.svg";
 import google from "@/assets/google.svg";
 import github from "@/assets/github.svg";
 
@@ -89,6 +90,19 @@ export function WaitingActions({ authorization, cancel }: { authorization: Autho
 	);
 }
 
+export function PrivacyLink() {
+	const { t, i18n } = useTranslation();
+	const [failed, setFailed] = useState(false);
+	const url = "https://pizza.hertzbeat.com/privacy/" + (i18n.language.startsWith("zh") ? "" : "#en");
+	return (
+		<a className="underline underline-offset-2" href={url} target="_blank" rel="noreferrer"
+			onClick={event => {
+				event.preventDefault();
+				void openExternal(url).catch(() => setFailed(true));
+			}}>{failed ? url : t("account.privacyPolicy")}</a>
+	);
+}
+
 export function AccountSignIn({ busy, error, authorization, login, cancel }: {
 	busy: boolean;
 	error: string;
@@ -116,13 +130,15 @@ export function AccountSignIn({ busy, error, authorization, login, cancel }: {
 					<div className="min-w-0 flex-1 basis-56">
 						<h2 className="text-[15px] font-semibold tracking-tight">{t("account.welcome")}</h2>
 						<div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-fg/75">
+							<img src={apple} width={15} height={15} alt="" className="dark:invert" />Apple
+							<span aria-hidden="true" className="mx-0.5 text-fg/55">·</span>
 							<img src={google} width={14} height={14} alt="" className="dark:invert" />Google
-							<span className="mx-0.5 text-fg/55">{t("account.or")}</span>
+							<span aria-hidden="true" className="mx-0.5 text-fg/55">·</span>
 							<img src={github} width={15} height={15} alt="" className="dark:invert" />GitHub
 						</div>
 					</div>
 					<button type="button" disabled={busy} className={primary} onClick={login}>
-						{t("account.signIn")}<ExternalLink size={14} />
+						{t("account.register")}<ExternalLink size={14} />
 					</button>
 				</>}
 				{error && <p role="alert" className="flex w-full items-start gap-2 text-xs leading-5 text-danger">
@@ -134,7 +150,7 @@ export function AccountSignIn({ busy, error, authorization, login, cancel }: {
 					<summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-2.5 hover:text-fg [&::-webkit-details-marker]:hidden">
 						{t("account.syncLabel")}<ChevronDown size={14} className="group-open:rotate-180 motion-safe:transition-transform" />
 					</summary>
-					<p className="pb-3 leading-5">{t("account.firstLogin")} {t("account.sync")} {t("account.privacy")}</p>
+					<p className="pb-3 leading-5">{t("account.firstLogin")} {t("account.sync")} {t("account.privacy")} <PrivacyLink /></p>
 				</details>
 			)}
 		</section>
