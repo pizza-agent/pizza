@@ -249,13 +249,14 @@ jobs:
           # whisper.cpp/ggml refuses MSVC for ARM; LLVM's clang-cl is installed
           # on the windows-11-arm runner and satisfies the CMake Clang check.
           # Use Ninja because the VS generator ignores the compiler override
-          # and its -Thost=x64 toolset conflicts with ClangCL.
-          CC: clang-cl
-          CXX: clang-cl
-          CXXFLAGS: /EHsc
+          # and its -Thost=x64 toolset conflicts with ClangCL. Only CMake gets
+          # the clang-cl override: setting CC/CXX globally also breaks other
+          # crates (vswhom-sys passes multiple sources with -Fo to cc).
           CMAKE_C_COMPILER: clang-cl
           CMAKE_CXX_COMPILER: clang-cl
           CMAKE_GENERATOR: Ninja
+          CMAKE_CXX_FLAGS: /EHsc /utf-8
+          CMAKE_C_FLAGS: /utf-8
         run: npm run build:desktop
       - name: Verify native arm64 artifacts
         run: |
