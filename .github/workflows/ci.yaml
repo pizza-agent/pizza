@@ -241,19 +241,20 @@ jobs:
       - name: Install web dependencies
         run: rm -rf node_modules package-lock.json && npm install
         working-directory: apps/web
+      - name: Clear stale Whisper CMake cache
+        run: rm -rf apps/desktop/target/release/build/whisper-rs-sys
       - name: Build native Windows arm64 desktop
         env:
           PIZZA_VENDOR_TOOL_TARGETS: current
           # whisper.cpp/ggml refuses MSVC for ARM; LLVM's clang-cl is installed
           # on the windows-11-arm runner and satisfies the CMake Clang check.
+          # Use Ninja because the VS generator ignores the compiler override
+          # and its -Thost=x64 toolset conflicts with ClangCL.
           CC: clang-cl
           CXX: clang-cl
           CMAKE_C_COMPILER: clang-cl
           CMAKE_CXX_COMPILER: clang-cl
-          # Visual Studio generator ignores only the compiler override; select
-          # its installed ClangCL toolset (the CMake env var becomes a -D cache
-          # entry in whisper-rs-sys).
-          CMAKE_GENERATOR_TOOLSET: ClangCL
+          CMAKE_GENERATOR: Ninja
         run: npm run build:desktop
       - name: Verify native arm64 artifacts
         run: |
