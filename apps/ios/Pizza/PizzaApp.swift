@@ -36,6 +36,9 @@ struct PizzaApp: App {
 					Task { await alerts.refresh(request: true) }
 				}
 			}
+			.onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+				if phase == .active { Task { await cloud.sync() } }
+			}
 			.onChange(of: phase) {
 				if phase == .background { cloud.disconnect() }
 				if phase == .active { cloud.open(); Task { await alerts.refresh() } }

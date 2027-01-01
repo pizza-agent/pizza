@@ -77,7 +77,7 @@ struct CloudView: View {
 
 	private func bar(_ device: CloudComputer) -> some View {
 		HStack(spacing: 14) {
-			Text("Pizza").font(.system(.title2, design: .rounded, weight: .black)).tracking(-0.9)
+			Text("Pizza").font(.system(.title2, design: .rounded, weight: .bold)).tracking(-0.9)
 			if cloud.isDemo { Text("Demo").font(.caption.weight(.medium)).foregroundStyle(.secondary) }
 			Spacer(minLength: 0)
 			Button { cloud.presentingComputers = true } label: {
@@ -89,13 +89,16 @@ struct CloudView: View {
 			}.buttonStyle(.plain).accessibilityIdentifier("cloud.switch")
 			accountButton
 		}.padding(.leading, 22).padding(.trailing, 10).padding(.top, 5)
-		 .background(tab == 0 ? headerColor : Color.canvas)
+		 .background(Color.canvas)
 	}
 
 	private var accountButton: some View {
 		Button { showAccount = true } label: {
-			Image(systemName: "person.crop.circle").font(.title2)
-				.frame(width: 44, height: 44)
+			Text(verbatim: String((cloud.user?.displayName ?? "Pizza").prefix(1)).uppercased())
+				.font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
+				.dynamicTypeSize(...DynamicTypeSize.xxxLarge).lineLimit(1).minimumScaleFactor(0.7)
+				.frame(width: 31, height: 31).background(Color.brand.opacity(0.11), in: Circle())
+				.frame(width: 44, height: 44).contentShape(Rectangle())
 		}
 		.buttonStyle(.plain).accessibilityLabel("Account & Privacy")
 		.accessibilityIdentifier("cloud.account")
@@ -124,6 +127,7 @@ struct CloudView: View {
 					}
 					accountButton
 				}
+				if cloud.selected == nil { UsageLink() }
 				VStack(alignment: .leading, spacing: 7) {
 					Text(cloud.selected == nil ? String(localized: "My Computers") : String(localized: "Switch Computer")).font(.largeTitle.bold())
 					if !cloud.isDemo {

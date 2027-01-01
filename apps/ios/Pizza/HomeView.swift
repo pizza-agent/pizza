@@ -8,17 +8,7 @@ let headerColor = Color(uiColor: UIColor { traits in
 
 struct HomeView: View {
 	@Environment(CloudClient.self) private var cloud
-	@Environment(\.dynamicTypeSize) private var type
 	@State private var expanded = false
-
-	private var greeting: String {
-		switch Calendar.current.component(.hour, from: Date()) {
-		case 5..<11: String(localized: "Good morning")
-		case 11..<14: String(localized: "Hello")
-		case 14..<18: String(localized: "Good afternoon")
-		default: String(localized: "Good evening")
-		}
-	}
 
 	var body: some View {
 		let tasks = cloud.tasks
@@ -26,39 +16,25 @@ struct HomeView: View {
 		let recent = tasks.filter { !$0.running && $0.pending == 0 }
 		ScrollView {
 			VStack(alignment: .leading, spacing: 0) {
-				HStack(spacing: 0) {
-					VStack(alignment: .leading, spacing: 7) {
-						Text("\(greeting), \(cloud.user?.displayName ?? "Pizza")")
-							.font(.system(.title, design: .rounded, weight: .bold)).tracking(-0.6)
-							.lineLimit(2).minimumScaleFactor(0.8)
-						if !cloud.connected {
-							Text("Last synced conversations").foregroundStyle(.secondary)
-						} else if active.isEmpty {
-							Text("What’s on your mind?").foregroundStyle(.secondary)
-						} else {
-							Text("\(active.count) active").foregroundStyle(.secondary)
-						}
-					}
-					.font(.subheadline)
-					.frame(maxWidth: .infinity, alignment: .leading)
-					if !type.isAccessibilitySize {
-						PizzaDesk().scaleEffect(0.77).frame(width: 143, height: 118).offset(x: 9)
-					}
+				if cloud.usage != nil {
+					UsageLink().padding(.bottom, 19)
 				}
-				.padding(.bottom, 10).padding(.top, type.isAccessibilitySize ? 24 : 4)
+				if !cloud.connected {
+					Text("Last synced conversations").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 12)
+				}
 				Button {
 					cloud.visit(nil)
 				} label: {
-					HStack(spacing: 12) {
-						Image(systemName: "square.and.pencil").font(.title3).foregroundStyle(Color.brand)
+					HStack(spacing: 10) {
+						PizzaPet(smiling: true).frame(width: 34, height: 34)
 						Text("Message Pizza…").foregroundStyle(.secondary)
 						Spacer()
-						Image(systemName: "arrow.up.right").font(.body.weight(.medium))
+						Image(systemName: "arrow.up.right").font(.subheadline.weight(.semibold))
+							.foregroundStyle(Color.canvas).frame(width: 30, height: 30)
+							.background(.primary, in: Circle())
 					}
-					.padding(.horizontal, 18).frame(minHeight: 56)
-					.background(Color.canvas, in: RoundedRectangle(cornerRadius: 18))
-					.overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.09)))
-					.shadow(color: .black.opacity(0.045), radius: 6, y: 2)
+					.padding(.horizontal, 14).frame(minHeight: 56)
+					.background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
 				}
 				.buttonStyle(.plain).accessibilityLabel("Message Pizza").accessibilityIdentifier("home.message")
 				.disabled(cloud.waiting || (!cloud.connected && cloud.workspace != nil))
@@ -78,20 +54,15 @@ struct HomeView: View {
 					}
 				}
 			}
-			.padding(.horizontal, 22).padding(.bottom, 30)
-			.background(alignment: .top) {
-				VStack(spacing: 0) {
-					headerColor.frame(height: 138)
-					Tablecloth().background(headerColor).mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
-				}.padding(.horizontal, -22)
-			}
+			.padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 30)
 		}
 		.refreshable { await cloud.refresh() }
+		.task { await cloud.refreshUsageIfNeeded() }
 	}
 
 	private func group(_ label: LocalizedStringKey, tasks: [DeskItem]) -> some View {
 		VStack(alignment: .leading, spacing: 0) {
-			Text(label).font(.title3.bold()).padding(.bottom, 6)
+			Text(label).font(.title3.bold()).padding(.bottom, 8)
 			ForEach(tasks) { task in
 				Button {
 					cloud.visit(task.project, session: task.threadID, reviewPending: task.pending > 0,
@@ -100,7 +71,7 @@ struct HomeView: View {
 				.buttonStyle(.plain)
 				.accessibilityIdentifier("session." + task.title)
 				.disabled(cloud.waiting || (!cloud.connected && cloud.workspace?.id != task.project?.id))
-				if tasks.last?.id != task.id { Divider().padding(.leading, 42) }
+				if tasks.last?.id != task.id { Divider().padding(.leading, 50) }
 			}
 		}.padding(.top, 27)
 	}
@@ -108,34 +79,37 @@ struct HomeView: View {
 
 struct TaskRow: View {
 	let item: DeskItem
+	private var color: Color {
+		item.pending > 0 ? .brand : item.running ? .success : .secondary
+	}
+
 	var body: some View {
 		HStack(spacing: 12) {
+			Image(systemName: item.pending > 0 ? "hand.raised" : item.running ? "waveform" :
+				item.project == nil ? "bubble.left" : "folder")
+				.font(.body.weight(.medium))
+				.foregroundStyle(color)
+				.frame(width: 38, height: 38)
+				.background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+				.accessibilityHidden(true)
+			VStack(alignment: .leading, spacing: 4) {
+				Text(item.title).font(.body.weight(.medium)).lineLimit(2)
+				if item.title != item.workspaceName {
+					Text(item.workspaceName).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+				}
+			}
+			Spacer(minLength: 0)
 			Group {
 				if item.pending > 0 {
-					Image(systemName: "hand.raised").foregroundStyle(Color.brand)
+					Text("Needs approval").fontWeight(.medium).foregroundStyle(Color.brand)
 				} else if item.running {
-					Image(systemName: "waveform").foregroundStyle(Color.success)
-				} else {
-					Image(systemName: item.project == nil ? "bubble.left" : "folder").foregroundStyle(.secondary)
+					Text("In progress").foregroundStyle(Color.success)
+				} else if let event = item.event {
+					Text(event.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
 				}
-			}.font(.title3).frame(width: 30)
-			VStack(alignment: .leading, spacing: 5) {
-				Text(item.title).font(.body.weight(.medium)).lineLimit(2)
-				HStack(spacing: 6) {
-					if item.title != item.workspaceName { Text(item.workspaceName).lineLimit(1) }
-					if item.pending > 0 {
-						Text("Needs approval").foregroundStyle(Color.brand)
-					} else if item.running {
-						Text("In progress").foregroundStyle(Color.success)
-					} else if let event = item.event {
-						Text(event.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))).lineLimit(1)
-					} else if item.title == item.workspaceName { Text("Conversation") }
-				}.font(.subheadline).foregroundStyle(.secondary)
-			}
-			Spacer(minLength: 4)
-			Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+			}.font(.footnote).foregroundStyle(.secondary).lineLimit(2)
 		}
-		.frame(minHeight: 48).padding(.vertical, 12).contentShape(Rectangle())
+		.frame(minHeight: 44).padding(.vertical, 12).contentShape(Rectangle())
 	}
 }
 

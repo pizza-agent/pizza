@@ -41,16 +41,6 @@
         }
       }
     },
-    "%@, %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@，%@"
-          }
-        }
-      }
-    },
     "%@, %@, %@ Tokens" : {
       "localizations" : {
         "zh-Hans" : {
@@ -63,16 +53,6 @@
     },
     "%lld / %lld" : {
       "shouldTranslate" : false
-    },
-    "%lld active" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 项任务进行中"
-          }
-        }
-      }
     },
     "%lld calls" : {
       "localizations" : {
@@ -438,6 +418,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "构建 macOS 安装包"
+          }
+        }
+      }
+    },
+    "By model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按模型"
+          }
+        }
+      }
+    },
+    "Cache reads" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缓存读取"
+          }
+        }
+      }
+    },
+    "Cache writes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缓存写入"
           }
         }
       }
@@ -872,6 +882,16 @@
         }
       }
     },
+    "Est. %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预估费用 %@"
+          }
+        }
+      }
+    },
     "Expand editor" : {
       "localizations" : {
         "zh-Hans" : {
@@ -962,52 +982,12 @@
         }
       }
     },
-    "Good afternoon" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下午好"
-          }
-        }
-      }
-    },
-    "Good evening" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "晚上好"
-          }
-        }
-      }
-    },
-    "Good morning" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "早上好"
-          }
-        }
-      }
-    },
     "Group last week’s alerts by service." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "按服务整理过去一周的告警记录。"
-          }
-        }
-      }
-    },
-    "Hello" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "中午好"
           }
         }
       }
@@ -1092,6 +1072,26 @@
         }
       }
     },
+    "Includes calls synced from all computers while signed in, in your iPhone’s time zone. Earlier local history stays on your computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按 iPhone 时区汇总各台电脑登录后同步的用量。登录前的记录仅保留在电脑上。"
+          }
+        }
+      }
+    },
+    "Input" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入"
+          }
+        }
+      }
+    },
     "Insert code block" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1138,6 +1138,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保持 Pizza 运行"
+          }
+        }
+      }
+    },
+    "Last 30 days" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "近 30 天"
           }
         }
       }
@@ -1362,6 +1372,16 @@
         }
       }
     },
+    "No usage in this period." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这段时间没有用量记录。"
+          }
+        }
+      }
+    },
     "Offline" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1438,6 +1458,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开设置"
+          }
+        }
+      }
+    },
+    "Output" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输出"
+          }
+        }
+      }
+    },
+    "Period" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "时间范围"
           }
         }
       }
@@ -1611,6 +1651,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "执行命令"
+          }
+        }
+      }
+    },
+    "Sample usage for the demo." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "演示模式下显示的是示例用量。"
           }
         }
       }
@@ -2213,6 +2263,16 @@
         }
       }
     },
+    "Token breakdown" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token 构成"
+          }
+        }
+      }
+    },
     "Tokens" : {
       "shouldTranslate" : false
     },
@@ -2342,16 +2402,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待云端转发服务"
-          }
-        }
-      }
-    },
-    "What’s on your mind?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "想让我帮你做什么？"
           }
         }
       }

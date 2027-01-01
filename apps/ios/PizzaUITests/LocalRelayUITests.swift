@@ -93,6 +93,55 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertFalse(app.buttons["cloud.approval.check"].exists)
 	}
 
+	private func capture(_ name: String) {
+		guard ProcessInfo.processInfo.environment["PIZZA_CAPTURE"] == "1" else { return }
+		let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+		shot.name = name
+		shot.lifetime = .keepAlways
+		add(shot)
+	}
+
+	func testUsage() throws {
+		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"],
+			ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] != "1" else {
+			throw XCTSkip("Requires the local relay fixture with usage.")
+		}
+		launch(port: port)
+		tap("login.pizza")
+		respondToLogin()
+		XCTAssertTrue(app.buttons["cloud.MacBook Pro"].waitForExistence(timeout: 15))
+		let link = app.buttons["cloud.usage"]
+		XCTAssertTrue(link.waitForExistence(timeout: 5))
+		capture("directory")
+		tap("cloud.MacBook Pro")
+		XCTAssertTrue(app.buttons["session.工作区文档"].waitForExistence(timeout: 8))
+		capture("home")
+		tap("cloud.usage")
+		let total = app.descendants(matching: .any)["cloud.usage.total"]
+		XCTAssertTrue(total.waitForExistence(timeout: 5))
+		XCTAssertTrue(total.label.contains("14 次调用") && total.label.contains("128,700"), total.label)
+		XCTAssertTrue(app.staticTexts["按模型"].exists)
+		capture("usage")
+		tap("usage.day.6")
+		XCTAssertTrue(total.label.contains("2 次调用") && total.label.contains("24,700"), total.label)
+		capture("day")
+		tap("usage.reset")
+		XCTAssertTrue(total.label.contains("14 次调用"), total.label)
+		tap("近 30 天")
+		XCTAssertTrue(total.label.contains("16 次调用") && total.label.contains("129,740"), total.label)
+		capture("month")
+		let start = app.buttons["usage.day.22"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+		let end = app.buttons["usage.day.29"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+		start.press(forDuration: 0.1, thenDragTo: end)
+		XCTAssertTrue(total.label.contains("24,700"), total.label)
+		tap("usage.done")
+		tap("cloud.switch")
+		tap("cloud.Mac mini")
+		tap("cloud.usage")
+		XCTAssertTrue(total.waitForExistence(timeout: 5))
+		XCTAssertTrue(total.label.contains("128,700"), total.label)
+	}
+
 	func testUnifiedNavigation() throws {
 		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
 			throw XCTSkip("Requires the local relay fixture.")
@@ -104,10 +153,7 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.buttons["session.工作区文档"].waitForExistence(timeout: 8))
 		XCTAssertTrue(app.buttons["session.发布检查"].waitForExistence(timeout: 5))
 		XCTAssertEqual(app.tabBars.buttons.count, 3)
-		let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-		shot.name = "connected"
-		shot.lifetime = .keepAlways
-		add(shot)
+		capture("connected")
 		tap("session.发布检查")
 		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 8))
 		XCTAssertTrue(app.staticTexts["runtime.ts"].exists)
@@ -268,17 +314,17 @@ final class LocalRelayUITests: XCTestCase {
 		}
 		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
 		XCTAssertTrue(app.staticTexts["My Computers"].exists)
-		let usage = app.descendants(matching: .any)["cloud.usage.total"]
-		XCTAssertFalse(usage.exists)
 		tap("cloud.account")
-		app.swipeUp()
 		if ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] == "1" {
-			XCTAssertFalse(usage.exists)
+			XCTAssertFalse(app.buttons["cloud.account.usage"].exists)
 		} else {
+			tap("cloud.account.usage")
+			let usage = app.descendants(matching: .any)["cloud.usage.total"]
 			XCTAssertTrue(usage.waitForExistence(timeout: 5))
 			XCTAssertTrue(usage.label.contains("14 calls"), usage.label)
+			capture("usage-en")
+			tap("usage.done")
 		}
-		app.swipeDown()
 		XCTAssertTrue(app.navigationBars["Account & Privacy"].waitForExistence(timeout: 5))
 		XCTAssertTrue(app.descendants(matching: .any)["settings.language"].label.contains("App Language"))
 		XCTAssertTrue(app.descendants(matching: .any)["Privacy Policy"].exists)
@@ -333,17 +379,25 @@ final class LocalRelayUITests: XCTestCase {
 		respondToLogin()
 		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
 		XCTAssertTrue(app.staticTexts["Tom"].waitForExistence(timeout: 5))
-		let usage = app.descendants(matching: .any)["cloud.usage.total"]
-		XCTAssertFalse(usage.exists)
-		tap("cloud.account")
-		app.swipeUp()
+		let link = app.buttons["cloud.usage"]
 		if ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] == "1" {
-			XCTAssertFalse(usage.waitForExistence(timeout: 3))
-			XCTAssertFalse(app.staticTexts["账号用量"].exists)
+			XCTAssertFalse(link.waitForExistence(timeout: 3))
+			tap("cloud.account")
+			XCTAssertTrue(app.navigationBars["账号与隐私"].waitForExistence(timeout: 5))
+			XCTAssertFalse(app.buttons["cloud.account.usage"].exists)
+			tap("完成")
+			tap("cloud.MacBook Pro")
+			XCTAssertTrue(app.buttons["home.message"].waitForExistence(timeout: 5))
+			XCTAssertFalse(link.exists)
 			return
 		}
+		XCTAssertTrue(link.waitForExistence(timeout: 5))
+		tap("cloud.account")
+		tap("cloud.account.usage")
+		let usage = app.descendants(matching: .any)["cloud.usage.total"]
 		XCTAssertTrue(usage.waitForExistence(timeout: 5))
-		XCTAssertTrue(usage.label.contains("14 次调用"))
+		XCTAssertTrue(usage.label.contains("14 次调用"), usage.label)
+		tap("usage.done")
 		tap("完成")
 		tap("cloud.MacBook Pro")
 		tap("home.message")
