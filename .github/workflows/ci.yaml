@@ -255,9 +255,9 @@ jobs:
           CMAKE_C_COMPILER: clang-cl
           CMAKE_CXX_COMPILER: clang-cl
           CMAKE_GENERATOR: Ninja
-          # Git Bash rewrites MSVC-style /flags as Windows paths; use
-          # clang-cl's -clang: forwarding to enable exceptions in clang itself.
-          CMAKE_CXX_FLAGS: -clang:-fexceptions
+          # Git Bash rewrites MSVC-style /flags as Windows paths, so use
+          # clang-cl's dash spelling of /GX to enable C++ exceptions.
+          CMAKE_CXX_FLAGS: -GX
         run: npm run build:desktop
       - name: Verify native arm64 artifacts
         run: |
