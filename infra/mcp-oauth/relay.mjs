@@ -21,8 +21,34 @@ function action(msg) {
 			}
 			break;
 		case "activate": if (key(msg.targetId)) return { targetId: msg.targetId }; break;
+		case "fork": if (key(msg.eventId)) return { eventId: msg.eventId }; break;
 		case "create": return {};
 	}
+}
+
+// A timeline row can never smuggle tool results, file contents or a path.
+const states = ["approved", "denied", "finished", "failed", "stopped"];
+function timeline(items, projects) {
+	if (!Array.isArray(items)) return;
+	const rows = [];
+	for (const item of items.slice(0, projects ? 32 : 48)) {
+		if (!key(item?.id) || !key(item.sessionId) || !Number.isSafeInteger(item.at) || item.at < 0) continue;
+		const { id, sessionId, kind, at } = item;
+		const row = { id, sessionId, kind, at };
+		if (projects) {
+			if (!projects.has(item.workspaceId) || !states.includes(kind) || !text(item.title, 100)) continue;
+			row.workspaceId = item.workspaceId;
+			row.title = item.title;
+		} else if (kind === "file") {
+			if (text(item.file, 96) && /^[\p{L}\p{N}_ .-]+$/u.test(item.file) && !item.file.startsWith(".")) row.file = item.file;
+			if (count(item.added) && count(item.removed)) {
+				row.added = item.added;
+				row.removed = item.removed;
+			}
+		} else if (!states.includes(kind) && !["started", "tool", "toolFailed", "branch"].includes(kind)) continue;
+		rows.push(row);
+	}
+	return rows;
 }
 
 // Project both directions onto the wire format. Never forward arbitrary RPC
@@ -33,9 +59,16 @@ function desktopFrame(msg) {
 		return { type: "result", id: msg.id, error: msg.error };
 	}
 	if (msg.type === "workspaces" && typeof msg.control === "boolean" && Array.isArray(msg.items)
-		&& count(msg.mainPending) && msg.items.length <= 100 && msg.items.every(w => workspace(w?.id) && text(w.name, 100) && count(w.pending)) && unique(msg.items)) {
-		return { type: "workspaces", control: msg.control, mainPending: msg.mainPending,
-			items: msg.items.map(({ id, name, pending }) => ({ id, name, pending })) };
+		&& count(msg.mainPending) && msg.items.length <= 100 && msg.items.every(w => workspace(w?.id) && text(w.name, 100) && count(w.pending) && count(w.running)) && unique(msg.items)) {
+		const projects = new Set(msg.items.map(w => w.id));
+		const live = Array.isArray(msg.live) ? msg.live.slice(0, 32).flatMap(item => {
+			if (!key(item?.id) || !text(item.title, 100) || !count(item.pending)
+				|| (item.workspaceId !== undefined && !projects.has(item.workspaceId))) return [];
+			return [{ id: item.id, title: item.title, pending: item.pending ?? 0, running: true, workspaceId: item.workspaceId }];
+		}) : undefined;
+		return { type: "workspaces", control: msg.control, mainPending: msg.mainPending, live,
+			overview: timeline(msg.overview, projects),
+			items: msg.items.map(({ id, name, pending, running }) => ({ id, name, pending, running })) };
 	}
 	if (msg.workspaceId !== undefined && !workspace(msg.workspaceId)) return;
 	if (msg.type === "unavailable" && msg.workspaceId) return { type: "unavailable", workspaceId: msg.workspaceId };
@@ -57,7 +90,10 @@ function desktopFrame(msg) {
 		approvals: approvals?.map(({ id, tool, risk, category, detail, desktopOnly }) =>
 			({ id, tool, risk, category, detail: desktopOnly ? "" : detail, desktopOnly })),
 		sessions: sessions?.map(({ id, title, running, pending }) => ({ id, title, running, pending })),
-		messages: msg.messages.map(({ role, text }) => ({ role, text })),
+		activity: timeline(msg.activity),
+		messages: msg.messages.map(({ role, text, id, at }) => ({
+			role, text, id: key(id) ? id : undefined, at: count(at) ? at : undefined,
+		})),
 	};
 }
 

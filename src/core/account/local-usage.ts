@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { AccountSnapshot, AccountUsage } from "../../../packages/protocol/account.js";
 import type { AgentMessageEndEvent } from "../event-store/events.js";
-import { loadDatabaseSync } from "../event-store/sqlite-store.js";
+import { openReadOnlyDatabase } from "../event-store/sqlite-store.js";
 import { getEventDatabasePath } from "../event-store/workspace.js";
 
 export const SLOT_MS = 15 * 60_000;
@@ -112,9 +112,7 @@ export class LocalUsage {
 	}
 
 	private async workspace(path: string, id: string, first: number, end: number, saved?: Workspace): Promise<Workspace | undefined> {
-		// node:sqlite and the bun:sqlite fallback spell this option differently.
-		const options = { readOnly: true, readonly: true };
-		const db = new (loadDatabaseSync())(path, options);
+		const db = openReadOnlyDatabase(path);
 		try {
 			const latest = db.prepare(`SELECT sequence, event_id FROM events
 				WHERE workspace_id = ? AND type = 'AGENT_MESSAGE_END' ORDER BY sequence DESC LIMIT 1`).get(id);

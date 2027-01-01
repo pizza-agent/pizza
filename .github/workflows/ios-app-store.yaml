@@ -1,0 +1,24 @@
+name: iOS App Store Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload a new candidate to App Store Connect. Leave unchecked to verify signing only."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.repository == 'pizza-agent/pizza' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ios-testflight.yaml
+    with:
+      store_candidate: true
+      verify_only: ${{ !inputs.upload }}
+    secrets:
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}

@@ -26,7 +26,7 @@ import { RpcClient } from "../rpc/rpc-client.js";
 import { resolveCliSpawn } from "../rpc/cli-spawn.js";
 import { adapterProxyEnv, ChannelSupervisor } from "./channel-supervisor.js";
 import { atomicWriteJson, deriveWorkspaceId, listKnownWorkspaces, pruneEmptyWorkspaceDirs } from "../../src/core/event-store/workspace.js";
-import type { MobilePending } from "../protocol/mobile.js";
+import type { MobilePending, MobileTask } from "../protocol/mobile.js";
 import { prefetchLoginShellPath } from "../../src/utils/login-shell-path.js";
 import { normalizeCwd, scheduledCwdsOnDisk } from "./scheduler-guard.js";
 import { acquireGatewayLock, readGatewayOwner, type GatewayLockInfo } from "./gateway-lock.js";
@@ -177,6 +177,7 @@ interface PoolEntry {
 	/** Owned commands pin this runtime even with no desktop subscribers. */
 	activeProcesses?: number;
 	pendingApprovals?: number;
+	mobileTasks?: MobileTask[];
 	mobileAlerts?: MobilePending[];
 	/**
 	 * Set while a tell-driven turn is in flight, so concurrent tells queue.
@@ -388,10 +389,12 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 	function ensureForwarder(cwd: string, entry: PoolEntry): void {
 		if (eventForwarders.has(cwd)) return;
 		const unsubscribe = entry.client.onEvent((event) => {
-			const frame = event as { type?: string; payload?: { active?: number; items?: MobilePending[] } };
+			const frame = event as { type?: string; payload?: { active?: number; tasks?: MobileTask[]; items?: MobilePending[] } };
 			if (frame?.type === "mobile_pending") {
 				const count = frame.payload?.active;
 				if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) entry.pendingApprovals = count;
+				const tasks = frame.payload?.tasks;
+				if (Array.isArray(tasks)) entry.mobileTasks = tasks.slice(0, 30);
 				const items = frame.payload?.items;
 				if (Array.isArray(items)) {
 					entry.mobileAlerts = items;
@@ -1688,6 +1691,7 @@ function nextMessageId(): string {
 						busy: e.busy,
 						queueLength: e.queue.length,
 						...(e.pendingApprovals && { pendingApprovals: e.pendingApprovals }),
+						...((parsed as GatewayStatusRequest).mobileTasks && e.mobileTasks && { mobileTasks: e.mobileTasks }),
 						lastActivityMs: now - e.lastActivity,
 					})),
 					tells: (parsed as GatewayStatusRequest).activeOnly

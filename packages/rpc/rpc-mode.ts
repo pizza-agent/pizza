@@ -75,7 +75,7 @@ import type {
 	RpcThemeInfo,
 } from "./rpc-types.js";
 import { handleMobile, type MobileMain } from "../../src/core/account/mobile-session.js";
-import { mobileApprovals, mobileDirectory, mobileSessions } from "./mobile.js";
+import { mobileActivity, mobileApprovals, mobileDirectory, mobileSessions } from "./mobile.js";
 import { AccountError, CloudAccount } from "../../src/core/account/cloud-account.js";
 import { APP_NAME, getAgentDir, getThemesDir } from "../../src/config.js";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
@@ -1278,7 +1278,7 @@ export async function runRpcModeWithFacade(
 			if (payload.interaction_origin === "background") return [];
 			const role = event.type === "USER_MESSAGE" ? "user" as const : "assistant" as const;
 			const text = extractMessageText(payload.content).slice(0, 8192);
-			return text && !text.startsWith("[interaction_response]") ? [{ role, text }] : [];
+			return text && !text.startsWith("[interaction_response]") ? [{ role, text, id: event.event_id, at: event.timestamp }] : [];
 		}).slice(0, 30).reverse(),
 		prompt: (sessionId, text) => {
 			if (foregroundSession) throw new Error("Session busy");
@@ -1290,9 +1290,11 @@ export async function runRpcModeWithFacade(
 		stop: sessionId => facade.abort(sessionId),
 		details: () => {
 			const current = displayedSession().getDescriptor().session_id;
+			const sessions = mobileSessions(facade.runtime, current, extractMessageText);
 			return {
+				activity: mobileActivity(facade.runtime, current, sessions),
 				approvals: mobileApprovals(facade.runtime, current),
-				sessions: mobileSessions(facade.runtime, current, extractMessageText),
+				sessions,
 			};
 		},
 		decide: (sessionId, intentId, allow) => {
@@ -1301,6 +1303,10 @@ export async function runRpcModeWithFacade(
 			if (allow) facade.runtime.approve(intentId, { scope: "once" });
 			else facade.runtime.reject(intentId);
 			return true;
+		},
+		fork: eventId => {
+			if (foregroundSession || !facade.runtime.sessionManager) throw new Error("Session busy");
+			facade.runtime.fork(eventId);
 		},
 		activate: target => {
 			const manager = facade.runtime.sessionManager;
@@ -2565,17 +2571,23 @@ export async function runRpcModeWithFacade(
 		output(event);
 		mobile?.changed();
 		if ((mobile || process.env.PIZZA_GATEWAY_SOCKET) &&
-			["INTENT_TOOL_CALL", "USER_APPROVAL", "USER_REJECTION", "TOOL_EXECUTION_END", "AGENT_TURN_COMPLETED"].includes(event.type)) {
+			["USER_MESSAGE", "AGENT_TURN_START", "INTENT_TOOL_CALL", "USER_APPROVAL", "USER_REJECTION", "TOOL_EXECUTION_END", "AGENT_TURN_COMPLETED"].includes(event.type)) {
 			// Let the reactor finish registering/clearing its live waiter first.
 			setImmediate(() => {
 				if (rpcDisposed) return;
-				const items = facade.runtime.getRunningSessionIds().flatMap(sessionId =>
+				const running = facade.runtime.getRunningSessionIds();
+				const tasks = running.flatMap(id => {
+					const session = facade.runtime.sessionManager?.getSession(id);
+					if (session?.status !== "active") return [];
+					return [{ id, title: session.name?.slice(0, 100) ?? "", pending: facade.runtime.pendingApprovalIds(id).length }];
+				}).slice(0, 30);
+				const items = running.flatMap(sessionId =>
 					facade.runtime.pendingApprovalIds(sessionId).map(intentId => ({ sessionId, intentId })));
-				const key = JSON.stringify(items);
+				const key = JSON.stringify([items, tasks]);
 				if (lastPending === key) return;
 				lastPending = key;
 				mobile?.pending("main", items);
-				if (process.env.PIZZA_GATEWAY_SOCKET) output({ type: "mobile_pending", payload: { active: items.length, items } });
+				if (process.env.PIZZA_GATEWAY_SOCKET) output({ type: "mobile_pending", payload: { active: items.length, tasks, items } });
 			});
 		}
 	});

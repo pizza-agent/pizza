@@ -361,7 +361,12 @@ describe("gateway server", () => {
 		};
 		await start(project);
 		const items = [{ sessionId: "thread", intentId: "action" }];
-		listeners.get(project)!({ type: "mobile_pending", payload: { active: 1, items } });
+		const tasks = [{ id: "thread", title: "Task", pending: 1 }];
+		listeners.get(project)!({ type: "mobile_pending", payload: { active: 1, items, tasks } });
+		const status = async (mobileTasks: boolean) =>
+			JSON.parse(await sendAndWait(socketPath, { type: "status", id: "tasks", mobileTasks })).agents[0];
+		expect((await status(false)).mobileTasks).toBeUndefined();
+		expect((await status(true)).mobileTasks).toEqual(tasks);
 		expect(commands).toHaveLength(0);
 		await start(mainDir);
 		expect(commands).toEqual([{ type: "mobile_alerts", workspaceId: expect.stringMatching(/^ws_[0-9a-f]{12}$/), items }]);

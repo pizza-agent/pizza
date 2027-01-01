@@ -1,17 +1,35 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import type { MobileDirectory } from "../../src/core/account/mobile-session.js";
 import type { IntentToolCallEvent } from "../../src/core/event-store/events.js";
-import { deriveWorkspaceId, listKnownWorkspaces } from "../../src/core/event-store/workspace.js";
+import { deriveWorkspaceId, getEventDatabasePath, listKnownWorkspaces } from "../../src/core/event-store/workspace.js";
 import { deriveTitle } from "../../src/core/projection/history-tree.js";
 import type { EventSourcedRuntime } from "../../src/core/runtime/runtime.js";
 import { GatewayClient } from "../gateway/gateway-client.js";
 import { GatewayTransport } from "../gateway/channel-client.js";
-import type { MobileApproval, MobileReply, MobileSnapshot } from "../protocol/mobile.js";
+import type { MobileApproval, MobileReply, MobileSnapshot, MobileTask } from "../protocol/mobile.js";
+import { mobileOverview } from "./mobile-activity.js";
+export { mobileActivity } from "./mobile-activity.js";
 
 export function mobileDirectory(agentDir: string, mainId: string, grant: () => string | undefined): MobileDirectory {
 	const socketPath = process.env.PIZZA_GATEWAY_SOCKET;
+	// Most logs are idle. Reopen only changed databases, including changes
+	// waiting in a SQLite write-ahead log. Cache metadata, never event payloads.
+	const recent = new Map<string, { stamp: string; rows: ReturnType<typeof mobileOverview> }>();
+	function outcomes(id: string) {
+		const path = getEventDatabasePath(id, agentDir);
+		try {
+			const db = statSync(path);
+			const wal = statSync(path + "-wal", { throwIfNoEntry: false });
+			const stamp = [db.ino, db.mtimeMs, db.size, wal?.mtimeMs, wal?.size].join("/");
+			const cached = recent.get(id);
+			if (cached?.stamp === stamp) return cached.rows;
+			const rows = mobileOverview(path, id);
+			recent.set(id, { stamp, rows });
+			return rows;
+		} catch { return []; }
+	}
 	// Resolve only registered local IDs. Never feed a phone-supplied path or
 	// display name to the gateway (which can otherwise spawn arbitrary cwds).
 	const local = () => {
@@ -41,17 +59,28 @@ export function mobileDirectory(agentDir: string, mainId: string, grant: () => s
 			// come from live agents in the gateway pool, without reading chats.
 			const gateway = new GatewayClient({ socketPath, connectTimeout: 2000 });
 			const counts = new Map<string, number>();
+			const running = new Map<string, MobileTask[]>();
 			try {
 				await gateway.connect();
-				for (const agent of (await gateway.status({ activeOnly: true })).agents) {
+				for (const agent of (await gateway.status({ activeOnly: true, mobileTasks: true })).agents) {
+					if (agent.mobileTasks) running.set(deriveWorkspaceId(agent.cwd), agent.mobileTasks);
 					if (agent.pendingApprovals) counts.set(deriveWorkspaceId(agent.cwd), agent.pendingApprovals);
 				}
 			} catch { /* keep the workspace list available during a gateway restart */ }
 			finally { await gateway.disconnect(); }
-			return { mainPending: counts.get(mainId), items: local().map(w => ({
+			const items = local().map(w => ({
 				id: w.workspace_id, name: (w.display_name || basename(w.cwd) || w.workspace_id).slice(0, 100),
-				pending: counts.get(w.workspace_id),
-			})) };
+				pending: counts.get(w.workspace_id), running: running.get(w.workspace_id)?.length,
+			}));
+			// Most-recent registered projects only. Never start an agent or load
+			// a transcript to populate the phone's activity list.
+			const projects = items.slice(0, 8).map(w => w.id);
+			for (const id of recent.keys()) if (!projects.includes(id)) recent.delete(id);
+			const overview = projects.flatMap(outcomes)
+				.sort((a, b) => b.at - a.at).slice(0, 32);
+			const live = [mainId, ...items.map(w => w.id)].flatMap(id =>
+				(running.get(id) ?? []).map(task => ({ ...task, workspaceId: id === mainId ? undefined : id })));
+			return { mainPending: counts.get(mainId), items, overview, live: live.slice(0, 32) };
 		},
 		async request(workspaceId, request) {
 			const workspace = local().find(w => w.workspace_id === workspaceId);
