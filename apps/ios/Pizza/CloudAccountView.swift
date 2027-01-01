@@ -56,7 +56,7 @@ struct CloudAccountView: View {
 				Section {
 					Label(cloud.user?.displayName ?? "Pizza", systemImage: "person.crop.circle")
 						.font(.headline)
-					UsageLink(compact: true)
+					UsageLink(placement: .account)
 					if cloud.usageSyncFailed {
 						Text("Couldn’t sync usage. Pull down to refresh.").font(.footnote).foregroundStyle(.secondary)
 					}

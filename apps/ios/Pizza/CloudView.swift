@@ -41,7 +41,7 @@ struct CloudView: View {
 		if let device = cloud.selected {
 			NavigationStack(path: $cloud.path) {
 				VStack(spacing: 0) {
-					bar(device)
+					bar
 					if !cloud.connected {
 						Button("Disconnected. Switch computers") { cloud.presentingComputers = true }
 							.font(.subheadline).padding(10)
@@ -50,12 +50,14 @@ struct CloudView: View {
 						Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
 					}
 					TabView(selection: $tab) {
-						HomeView().tabItem { Label("Home", systemImage: "house") }.tag(0)
+						HomeView().tabItem { Label("Conversations", systemImage: "bubble.left.and.bubble.right") }.tag(0)
 						CloudWorkspaceView(showSessions: false, embedded: true)
 							.tabItem { Label("Workspaces", systemImage: "folder") }.tag(1)
 						ActivityView().tabItem { Label("Activity", systemImage: "clock") }.tag(2)
 					}
+					.id(device.id)
 				}
+				.background(Color.desk)
 				.toolbar(.hidden, for: .navigationBar)
 				.navigationDestination(for: PhonePage.self) { page in
 					switch page {
@@ -75,21 +77,17 @@ struct CloudView: View {
 		} else { directory }
 	}
 
-	private func bar(_ device: CloudComputer) -> some View {
-		HStack(spacing: 14) {
-			Text("Pizza").font(.system(.title2, design: .rounded, weight: .bold)).tracking(-0.9)
+	private var bar: some View {
+		HStack(spacing: 7) {
+			PizzaPet().frame(width: 32, height: 32).accessibilityHidden(true)
+			Text("Pizza").font(.system(.title2, design: .rounded, weight: .bold)).tracking(-0.8)
 			if cloud.isDemo { Text("Demo").font(.caption.weight(.medium)).foregroundStyle(.secondary) }
 			Spacer(minLength: 0)
-			Button { cloud.presentingComputers = true } label: {
-				HStack(spacing: 6) {
-					Circle().fill(cloud.connected ? Color.success : .secondary).frame(width: 7, height: 7)
-					Text(device.name).font(.subheadline.weight(.medium)).lineLimit(1)
-					Image(systemName: "chevron.down").font(.caption2.bold())
-				}.frame(minHeight: 44).contentShape(Rectangle())
-			}.buttonStyle(.plain).accessibilityIdentifier("cloud.switch")
+			UsageLink(placement: .bar)
 			accountButton
-		}.padding(.leading, 22).padding(.trailing, 10).padding(.top, 5)
-		 .background(Color.canvas)
+		}
+		.padding(.leading, 14).padding(.trailing, 12).padding(.top, 4)
+		.background(Color.desk)
 	}
 
 	private var accountButton: some View {
@@ -148,7 +146,7 @@ struct CloudView: View {
 					}
 					.frame(maxWidth: .infinity)
 				} else {
-					VStack(spacing: 12) {
+					VStack(spacing: 0) {
 						ForEach(cloud.computers) { device in
 							let current = device.id == cloud.selected?.id
 							Button {
@@ -161,11 +159,11 @@ struct CloudView: View {
 							} label: {
 								HStack(spacing: 14) {
 									Image(systemName: device.system == "macOS" ? "laptopcomputer" : "desktopcomputer")
-										.font(.title2).frame(width: 52, height: 52)
-										.background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
+										.font(.title2).frame(width: 40, height: 40)
 										.overlay(alignment: .bottomTrailing) {
-											Circle().fill(cloud.offline(device) ? Color.gray : .green).frame(width: 12, height: 12)
-												.overlay(Circle().stroke(Color.canvas, lineWidth: 2))
+											Circle().fill(cloud.offline(device) ? Color.gray : Color.success).frame(width: 9, height: 9)
+												.overlay(Circle().stroke(Color.paper, lineWidth: 2))
+												.padding(4)
 										}
 									VStack(alignment: .leading, spacing: 5) {
 										Text(device.name).font(.headline).lineLimit(2)
@@ -174,14 +172,15 @@ struct CloudView: View {
 									}
 									Spacer()
 									Image(systemName: current ? "checkmark.circle.fill" : "chevron.right")
-										.foregroundStyle(current ? Color.brand : .secondary)
-								}
-								.padding(16).background(.background, in: RoundedRectangle(cornerRadius: 22))
+										.font(current ? .body : .caption.bold())
+										.foregroundStyle(current ? Color.brand : Color.secondary.opacity(0.55))
+								}.frame(minHeight: 46)
 							}
-							.buttonStyle(.plain)
+							.buttonStyle(BrowseRowStyle())
 							.accessibilityIdentifier("cloud.\(device.name)")
+							if cloud.computers.last?.id != device.id { Divider().padding(.leading, 70) }
 						}
-					}
+					}.background(Color.paper, in: RoundedRectangle(cornerRadius: 20))
 				}
 				if cloud.isDemo {
 					if cloud.computers.isEmpty {
@@ -213,9 +212,7 @@ struct CloudView: View {
 			.padding(.horizontal, 20).padding(.vertical, 26)
 		}
 		.refreshable { await cloud.refresh() }
-		.background {
-			LinearGradient(colors: [headerColor, .surface, .surface], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-		}
+		.background(Color.desk)
 	}
 }
 

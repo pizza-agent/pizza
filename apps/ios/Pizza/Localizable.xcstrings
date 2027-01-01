@@ -122,6 +122,16 @@
         }
       }
     },
+    "Across this computer’s workspaces" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跨工作区处理任务"
+          }
+        }
+      }
+    },
     "Action approved" : {
       "localizations" : {
         "zh-Hans" : {
@@ -178,6 +188,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AI 任务数据共享"
+          }
+        }
+      }
+    },
+    "All computers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部电脑用量"
+          }
+        }
+      }
+    },
+    "All computers on this account" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前账号下的所有电脑"
+          }
+        }
+      }
+    },
+    "All computers · 30d" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部电脑 · 近 30 天"
+          }
+        }
+      }
+    },
+    "All computers · 7d" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部电脑 · 近 7 天"
           }
         }
       }
@@ -622,6 +672,16 @@
         }
       }
     },
+    "Clear search" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除搜索"
+          }
+        }
+      }
+    },
     "Cloudflare relays messages and decisions to the computer you select. The connection is encrypted, but the relay can read the data." : {
       "localizations" : {
         "zh-Hans" : {
@@ -748,6 +808,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前会话"
+          }
+        }
+      }
+    },
+    "Current on desktop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑当前会话"
           }
         }
       }
@@ -922,6 +992,16 @@
         }
       }
     },
+    "File changes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件改动"
+          }
+        }
+      }
+    },
     "Finishing sign-in…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1008,16 +1088,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "高风险"
-          }
-        }
-      }
-    },
-    "Home" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "首页"
           }
         }
       }
@@ -1212,12 +1282,12 @@
         }
       }
     },
-    "Local workspaces · %lld" : {
+    "Local workspaces" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本地工作区 · %lld"
+            "value" : "本地工作区"
           }
         }
       }
@@ -1268,16 +1338,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "给 Pizza 发消息"
-          }
-        }
-      }
-    },
-    "Message Pizza…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "给 Pizza 发消息…"
           }
         }
       }
@@ -1342,12 +1402,12 @@
         }
       }
     },
-    "No matching workspaces" : {
+    "No conversations yet" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有匹配的工作区"
+            "value" : "还没有会话"
           }
         }
       }
@@ -1462,6 +1522,16 @@
         }
       }
     },
+    "Opening or creating a conversation also switches it on your computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开或新建会话时，电脑端会同步切换。"
+          }
+        }
+      }
+    },
     "Output" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1535,16 +1605,6 @@
         }
       }
     },
-    "Processing" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "处理中"
-          }
-        }
-      }
-    },
     "Projects, conversations and settings on your computers will stay intact. If you used Sign in with Apple, you can also stop using Pizza in Settings → Apple Account → Sign in with Apple." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1575,22 +1635,22 @@
         }
       }
     },
+    "Recent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近"
+          }
+        }
+      }
+    },
     "Recent changes in this task" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "本次任务的文件变更"
-          }
-        }
-      }
-    },
-    "Recent conversations" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "最近会话"
           }
         }
       }
@@ -1661,6 +1721,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "演示模式下显示的是示例用量。"
+          }
+        }
+      }
+    },
+    "Search activity" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索会话、工作区或文件"
+          }
+        }
+      }
+    },
+    "Search conversations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索会话"
+          }
+        }
+      }
+    },
+    "Search conversations or workspaces" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索会话或工作区"
           }
         }
       }
@@ -1779,16 +1869,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收起"
-          }
-        }
-      }
-    },
-    "Shows up to 30 recent conversations, with running tasks first. Selecting or creating a conversation also switches it on your computer." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示最近 30 个会话，优先列出运行中的任务。选择或新建会话会同步切换电脑上的当前会话。"
           }
         }
       }
@@ -2019,16 +2099,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切换到待审批会话？"
-          }
-        }
-      }
-    },
-    "Switching workspaces keeps other tasks running." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换工作区不会停止其他任务。"
           }
         }
       }
@@ -2472,6 +2542,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写入文件"
+          }
+        }
+      }
+    },
+    "Yesterday" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "昨天"
           }
         }
       }

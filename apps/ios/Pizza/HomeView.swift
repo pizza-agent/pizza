@@ -9,107 +9,74 @@ let headerColor = Color(uiColor: UIColor { traits in
 struct HomeView: View {
 	@Environment(CloudClient.self) private var cloud
 	@State private var expanded = false
+	@State private var filter = BrowserFilter()
 
 	var body: some View {
-		let tasks = cloud.tasks
-		let active = tasks.filter { $0.running || $0.pending > 0 }
+		let term = filter.term
+		let tasks = cloud.tasks.filter { term.isEmpty || $0.title.localizedCaseInsensitiveContains(term)
+			|| $0.workspaceName.localizedCaseInsensitiveContains(term) }
+		let active = tasks.filter { $0.pending > 0 } + tasks.filter { $0.running && $0.pending == 0 }
 		let recent = tasks.filter { !$0.running && $0.pending == 0 }
-		ScrollView {
-			VStack(alignment: .leading, spacing: 0) {
-				if cloud.usage != nil {
-					UsageLink().padding(.bottom, 19)
-				}
-				if !cloud.connected {
-					Text("Last synced conversations").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 12)
-				}
-				Button {
-					cloud.visit(nil)
-				} label: {
-					HStack(spacing: 10) {
-						PizzaPet(smiling: true).frame(width: 34, height: 34)
-						Text("Message Pizza…").foregroundStyle(.secondary)
-						Spacer()
-						Image(systemName: "arrow.up.right").font(.subheadline.weight(.semibold))
-							.foregroundStyle(Color.canvas).frame(width: 30, height: 30)
-							.background(.primary, in: Circle())
+		VStack(spacing: 0) {
+			BrowserHeading(title: "Conversations", prompt: "Search conversations or workspaces", filter: $filter)
+			ScrollView {
+				VStack(alignment: .leading, spacing: 24) {
+					if !cloud.connected {
+						Text("Last synced conversations").font(.subheadline).foregroundStyle(.secondary)
 					}
-					.padding(.horizontal, 14).frame(minHeight: 56)
-					.background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
-				}
-				.buttonStyle(.plain).accessibilityLabel("Message Pizza").accessibilityIdentifier("home.message")
-				.disabled(cloud.waiting || (!cloud.connected && cloud.workspace != nil))
-				if !active.isEmpty { group("In progress", tasks: active) }
-				if !recent.isEmpty {
-					group("Recent conversations", tasks: expanded ? recent : Array(recent.prefix(6)))
-					if recent.count > 6 {
-						Button(expanded ? "Show Less" : "Show All") { expanded.toggle() }
-							.font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 48)
+					if !active.isEmpty { group("In progress", tasks: active) }
+					if !recent.isEmpty {
+						group("Recent", tasks: recent, expandable: !filter.searching && recent.count > 6)
 					}
-				} else if active.isEmpty {
-					if cloud.chat == nil && cloud.connected && !cloud.unavailable {
-						ProgressView().frame(maxWidth: .infinity).padding(48)
-					} else {
-						Text("Your conversations on this computer will appear here.")
-							.font(.subheadline).foregroundStyle(.secondary).padding(.top, 32)
+					if tasks.isEmpty {
+						if !term.isEmpty {
+							ContentUnavailableView.search(text: term)
+						} else if cloud.chat == nil && cloud.connected && !cloud.unavailable {
+							ProgressView().frame(maxWidth: .infinity).padding(48)
+						} else {
+							ContentUnavailableView("No conversations yet", systemImage: "bubble.left.and.bubble.right",
+								description: Text("Your conversations on this computer will appear here."))
+						}
 					}
 				}
+				.padding(.horizontal, 16).padding(.bottom, 24)
 			}
-			.padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 30)
+			.scrollDismissesKeyboard(.interactively)
+			.refreshable { await cloud.refresh() }
+			if !filter.searching {
+				Button { cloud.visit(nil) } label: {
+					Label("Message Pizza", systemImage: "square.and.pencil")
+						.font(.body.weight(.semibold)).foregroundStyle(Color.canvas)
+						.padding(.horizontal, 22).frame(minHeight: 50)
+						.background(Color.primary, in: Capsule())
+				}
+				.buttonStyle(.plain).accessibilityIdentifier("home.message")
+				.disabled(cloud.waiting || (!cloud.connected && cloud.workspace != nil))
+				.padding(.vertical, 12)
+			}
 		}
-		.refreshable { await cloud.refresh() }
+		.background(Color.desk)
 		.task { await cloud.refreshUsageIfNeeded() }
 	}
 
-	private func group(_ label: LocalizedStringKey, tasks: [DeskItem]) -> some View {
-		VStack(alignment: .leading, spacing: 0) {
-			Text(label).font(.title3.bold()).padding(.bottom, 8)
-			ForEach(tasks) { task in
+	private func group(_ label: LocalizedStringKey, tasks: [DeskItem], expandable: Bool = false) -> some View {
+		let visible = tasks.prefix(expandable && !expanded ? 6 : tasks.count)
+		return BrowserSection(title: label, count: tasks.count) {
+			ForEach(visible) { task in
 				Button {
 					cloud.visit(task.project, session: task.threadID, reviewPending: task.pending > 0,
 								list: task.threadID == nil && task.pending == 0)
-				} label: { TaskRow(item: task) }
-				.buttonStyle(.plain)
+				} label: { TaskRow(item: task, grouped: true) }
+				.buttonStyle(BrowseRowStyle())
 				.accessibilityIdentifier("session." + task.title)
 				.disabled(cloud.waiting || (!cloud.connected && cloud.workspace?.id != task.project?.id))
-				if tasks.last?.id != task.id { Divider().padding(.leading, 50) }
+				if visible.last?.id != task.id || expandable { Divider().padding(.leading, 48) }
 			}
-		}.padding(.top, 27)
-	}
-}
-
-struct TaskRow: View {
-	let item: DeskItem
-	private var color: Color {
-		item.pending > 0 ? .brand : item.running ? .success : .secondary
-	}
-
-	var body: some View {
-		HStack(spacing: 12) {
-			Image(systemName: item.pending > 0 ? "hand.raised" : item.running ? "waveform" :
-				item.project == nil ? "bubble.left" : "folder")
-				.font(.body.weight(.medium))
-				.foregroundStyle(color)
-				.frame(width: 38, height: 38)
-				.background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-				.accessibilityHidden(true)
-			VStack(alignment: .leading, spacing: 4) {
-				Text(item.title).font(.body.weight(.medium)).lineLimit(2)
-				if item.title != item.workspaceName {
-					Text(item.workspaceName).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-				}
+			if expandable {
+				Button(expanded ? "Show Less" : "Show All") { expanded.toggle() }
+					.font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 46)
 			}
-			Spacer(minLength: 0)
-			Group {
-				if item.pending > 0 {
-					Text("Needs approval").fontWeight(.medium).foregroundStyle(Color.brand)
-				} else if item.running {
-					Text("In progress").foregroundStyle(Color.success)
-				} else if let event = item.event {
-					Text(event.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
-				}
-			}.font(.footnote).foregroundStyle(.secondary).lineLimit(2)
 		}
-		.frame(minHeight: 44).padding(.vertical, 12).contentShape(Rectangle())
 	}
 }
 
