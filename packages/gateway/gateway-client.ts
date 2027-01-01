@@ -159,13 +159,13 @@ export class GatewayClient {
 
 	/** Ask the gateway for pool status, including the delegation ledger
 	 *  (inflight tells with their states). */
-	async status(options?: { activeOnly?: boolean }): Promise<import("./protocol.js").GatewayStatusResult> {
+	async status(options?: { activeOnly?: boolean; mobileTasks?: boolean }): Promise<import("./protocol.js").GatewayStatusResult> {
 		if (!this.socket) {
 			throw new Error("GatewayClient is not connected — call connect() first");
 		}
 		const id = `s_${++this.requestId}`;
 		const result = await this.sendTell(
-			{ type: "status", id, activeOnly: options?.activeOnly },
+			{ type: "status", id, activeOnly: options?.activeOnly, mobileTasks: options?.mobileTasks },
 			id,
 			10_000,
 			"gateway status request timed out",

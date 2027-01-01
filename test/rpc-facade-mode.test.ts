@@ -159,9 +159,18 @@ describe("runRpcModeWithFacade", () => {
 		await main.prompt(session_id, "hello from iPhone");
 		await vi.waitFor(() => expect(main.session().running).toBe(false));
 		expect(main.messages()).toEqual([
-			{ role: "user", text: "hello from iPhone" },
-			{ role: "assistant", text: "rpc facade done" },
+			{ id: expect.any(String), at: expect.any(Number), role: "user", text: "hello from iPhone" },
+			{ id: expect.any(String), at: expect.any(Number), role: "assistant", text: "rpc facade done" },
 		]);
+		const eventId = main.messages()[0].id!;
+		const fork = { type: "fork" as const, eventId, sessionId: session_id };
+		expect(handleMobile(main, fork, vi.fn())).toEqual({});
+		const next = main.session().sessionId;
+		expect(next).not.toBe(session_id);
+		expect(main.details?.().activity).toContainEqual(expect.objectContaining({ kind: "branch", sessionId: next }));
+		expect(handleMobile(main, fork, vi.fn())).toEqual({ error: "stale" });
+		expect(main.activate?.(session_id)).toBe(true);
+		expect(main.messages()[0].id).toBe(eventId);
 	});
 
 	it.each(["allow", "deny"] as const)("resolves a live Main approval exactly once on mobile (%s)", async decision => {

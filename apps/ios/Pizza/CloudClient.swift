@@ -12,6 +12,7 @@ struct CloudWorkspace: Decodable, Identifiable, Equatable {
 	let id: String
 	let name: String
 	let pending: Int?
+	var running: Int?
 }
 
 struct CloudThread: Decodable, Identifiable {
@@ -19,6 +20,7 @@ struct CloudThread: Decodable, Identifiable {
 	let title: String
 	let running: Bool
 	let pending: Int
+	var workspaceId: String?
 	var label: String { title.isEmpty ? String(localized: "Conversation · \(String(id.suffix(6)))") : title }
 }
 
@@ -48,11 +50,14 @@ struct CloudChat: Decodable {
 	struct Message: Decodable {
 		let role: String
 		let text: String
+		var id: String?
+		var at: Int64?
 	}
 	let messages: [Message]
 	let sessionId: String
 	let running: Bool
 	let turnId: String?
+	var activity: [CloudActivity]?
 }
 
 private struct RelayFrame: Decodable {
@@ -60,6 +65,8 @@ private struct RelayFrame: Decodable {
 	let devices: [CloudComputer]?
 	let approval: ApprovalRoute?
 	let items: [CloudWorkspace]?
+	let overview: [CloudActivity]?
+	let live: [CloudThread]?
 	let mainPending: Int?
 	let control: Bool?
 	let workspaceId: String?
@@ -119,6 +126,7 @@ final class CloudClient {
 	private(set) var profile: CloudProfile?
 	private(set) var signingIn = false
 	private(set) var deleting = false
+	private(set) var deletedAccount = false
 	private(set) var exchanging = false
 	var notice: String?
 	private var credentials: PizzaSession?
@@ -132,8 +140,119 @@ final class CloudClient {
 	private(set) var workspaces: [CloudWorkspace] = []
 	private(set) var workspace: CloudWorkspace?
 	private(set) var mainPending = 0
-	var otherPending: Int {
-		workspaces.filter { $0.id != workspace?.id }.reduce(workspace == nil ? 0 : mainPending) { $0 + ($1.pending ?? 0) }
+	private(set) var overview: [CloudActivity] = []
+	private(set) var live: [CloudThread]?
+	private(set) var recentChats: [String: CloudChat] = [:]
+	private var demo: DemoRelay?
+	var isDemo: Bool { demo != nil }
+	var path: [PhonePage] = []
+	var presentingComputers = false
+	var pendingVisit: CloudThread?
+	private var visitID: String?
+	private var visitReview = false
+
+	func tryDemo(_ account: DemoAccount) {
+		guard credentials == nil, !signingIn else { return }
+		let relay = DemoRelay(account)
+		demo = relay
+		user = PizzaUser(id: "demo-" + account.rawValue, displayName: account.rawValue)
+		online = true
+		notice = nil
+		computers = relay.computers
+	}
+
+	func addSampleComputer() {
+		guard let demo else { return }
+		demo.addComputer()
+		computers = demo.computers
+	}
+
+	func offline(_ device: CloudComputer) -> Bool { demo?.offline(device) ?? false }
+
+	var simulatingOffline: Bool {
+		get { demo?.current?.offline == true }
+		set {
+			guard let demo, let device = demo.current else { return }
+			device.offline = newValue
+			online = !newValue
+			if newValue { review = nil }
+		}
+	}
+
+	private func sampleSnapshot() {
+		guard let demo, let selected else { return }
+		demo.choose(selected)
+		online = demo.current?.offline == false
+		supportsWorkspaces = true
+		workspaces = demo.projects
+		overview = demo.overview
+		for scope in [nil] + workspaces.map({ Optional($0.id) }) where scope != workspace?.id {
+			cache(demo.snapshot(scope), scope: scope)
+		}
+		apply(demo.snapshot(workspace?.id))
+	}
+
+	private func apply(_ snapshot: CloudChat) {
+		handled.formIntersection(snapshot.approvals?.map(\.id) ?? [])
+		chat = snapshot
+		cache(snapshot, scope: workspace?.id)
+		if let destination, snapshot.sessionId != destination.from,
+		   destination.to == nil || destination.to == snapshot.sessionId {
+			clearPending()
+		}
+		if path.last == .chat, visitID != nil || visitReview { resolveVisit() }
+	}
+
+	private func cache(_ snapshot: CloudChat, scope: String?) {
+		// Keep the directory lightweight. Never cache another workspace's messages or commands.
+		let key = scope ?? "main"
+		recentChats[key] = CloudChat(sessions: snapshot.sessions, approvals: nil, messages: [],
+			sessionId: snapshot.sessionId, running: snapshot.running, turnId: nil, activity: snapshot.activity)
+	}
+
+	// Explicit navigation only. A metadata row cannot activate a stale desktop thread.
+	func visit(_ project: CloudWorkspace?, session id: String? = nil, reviewPending: Bool = false, list: Bool = false) {
+		guard let selected, !waiting else { return }
+		cancelTarget()
+		cancelVisit()
+		if workspace?.id != project?.id || unavailable { select(selected, workspace: project) }
+		path = [list ? .threads : .chat]
+		visitID = id
+		visitReview = reviewPending
+		resolveVisit()
+	}
+
+	func cancelVisit() {
+		visitID = nil
+		visitReview = false
+		pendingVisit = nil
+	}
+
+	func confirmVisit() {
+		guard let item = pendingVisit, item.id == visitID else { return }
+		pendingVisit = nil
+		activate(item)
+	}
+
+	private func resolveVisit() {
+		guard connected, let chat, !waiting else { return }
+		if let id = visitID, id != chat.sessionId {
+			guard let session = chat.sessions?.first(where: { $0.id == id }) else {
+				cancelVisit()
+				notice = String(localized: "This conversation is no longer available.")
+				return
+			}
+			pendingVisit = session
+			return
+		}
+		if visitReview, let item = approvals.first {
+			review = item
+		} else if visitReview, visitID == nil, let thread = chat.sessions?.first(where: { $0.pending > 0 }) {
+			visitID = thread.id
+			pendingVisit = thread
+			return
+		}
+		cancelVisit()
 	}
 	private(set) var supportsWorkspaces = false
 	private(set) var unavailable = false
@@ -150,6 +269,10 @@ final class CloudClient {
 	private var subscription = ""
 	private var drafts: [String: String] = [:]
 	private var pending: (id: String, key: String?, text: String?, intent: String?)?
+	// A successful command can arrive before the next workspace snapshot.
+	// Never bind a new conversation's editor to the previous session.
+	private var destination: (from: String, to: String?)?
+	var changingSession: Bool { destination != nil }
 	private var timeout: Task<Void, Never>?
 
 	private(set) var alert: ApprovalRoute?
@@ -193,13 +316,15 @@ final class CloudClient {
 	}
 
 	func openApproval(_ route: ApprovalRoute) {
-		guard user != nil else { return }
+		guard user != nil, !isDemo else { return }
 		guard !waiting else { notice = String(localized: "Wait for the current action to finish before reviewing this request."); return }
 		dismissBanner()
 		review = nil
 		requestedThread = nil
 		switchingThread = false
 		target = route
+		presentingComputers = false
+		path = [.chat]
 		navigation = UUID()
 		if online { locateApproval() }
 		else { open() }
@@ -290,6 +415,7 @@ final class CloudClient {
 
 	func login() {
 		guard credentials == nil else { return }
+		deletedAccount = false
 		authorize()
 	}
 
@@ -331,7 +457,8 @@ final class CloudClient {
 				}
 				exchanging = true
 				let data = try await AccountAPI.post("exchange", proof)
-				let session = try JSONDecoder().decode(PizzaSession.self, from: data)
+				var session = try JSONDecoder().decode(PizzaSession.self, from: data)
+				session.taskSharingVersion = nil
 				guard !Task.isCancelled else {
 					_ = try? await AccountAPI.post("logout", [:], token: session.token)
 					return
@@ -360,6 +487,7 @@ final class CloudClient {
 	}
 
 	private func activate(_ session: PizzaSession) {
+		guard !isDemo else { return }
 		credentials = session
 		user = session.user
 		open()
@@ -367,6 +495,15 @@ final class CloudClient {
 
 	func logout(expired: Bool = false, deleted: Bool = false) {
 		cancelLogin()
+		let sample = isDemo
+		demo = nil
+		live = nil
+		overview = []
+		recentChats = [:]
+		mainPending = 0
+		path = []
+		presentingComputers = false
+		cancelVisit()
 		let token = credentials?.token
 		disconnect()
 		credentials = nil
@@ -384,7 +521,9 @@ final class CloudClient {
 		computers = []
 		drafts.removeAll()
 		chat = nil
+		deletedAccount = deleted
 		notice = deleted ? String(localized: "Your Pizza account was deleted. All devices have been signed out.") : expired ? LoginError.expired.localizedDescription : nil
+		if sample { return }
 		do { try AccountAPI.save(nil) } catch { notice = LoginError.storage.localizedDescription }
 		if !expired, !deleted, let token {
 			Task {
@@ -457,6 +596,7 @@ final class CloudClient {
 	}
 
 	func disconnect() {
+		guard !isDemo else { return }
 		socket?.cancel(with: .goingAway, reason: nil)
 		socket = nil
 		online = false
@@ -476,6 +616,7 @@ final class CloudClient {
 	}
 
 	func refresh() async {
+		if isDemo { sampleSnapshot(); return }
 		if online { write(["type": "list"]) }
 		else { disconnect(); open() }
 		await sync()
@@ -483,9 +624,13 @@ final class CloudClient {
 
 	func select(_ device: CloudComputer?, workspace project: CloudWorkspace? = nil, locating: Bool = false) {
 		if !locating { cancelTarget() }
+		cancelVisit()
 		review = nil
 		clearPending()
 		if selected?.id != device?.id {
+			live = nil
+			overview = []
+			recentChats = [:]
 			workspaces = []
 			mainPending = 0
 			supportsWorkspaces = false
@@ -497,6 +642,11 @@ final class CloudClient {
 		subscription = UUID().uuidString
 		chat = nil
 		notice = nil
+		if let demo {
+			if device == nil { demo.leave(); online = true }
+			else { sampleSnapshot() }
+			return
+		}
 		if let device {
 			var frame = ["type": "select", "deviceId": device.id, "subscription": subscription]
 			frame["workspaceId"] = project?.id
@@ -532,6 +682,10 @@ final class CloudClient {
 			mainPending = frame.mainPending ?? 0
 			supportsWorkspaces = frame.control == true
 			workspaces = frame.items ?? []
+			overview = frame.overview ?? []
+			live = frame.live
+			let known = Set(workspaces.map(\.id) + ["main"])
+			recentChats = recentChats.filter { known.contains($0.key) }
 			if let workspace {
 				if let updated = workspaces.first(where: { $0.id == workspace.id }) {
 					self.workspace = updated
@@ -543,12 +697,12 @@ final class CloudClient {
 		} else if frame.type == "snapshot" || frame.type == "unavailable" {
 			guard workspace?.id == frame.workspaceId else { return }
 			unavailable = frame.type == "unavailable"
-			if unavailable { chat = nil; cancelTarget(); return }
+			if unavailable { chat = nil; clearPending(); cancelVisit(); cancelTarget(); return }
 			let next = try JSONDecoder().decode(CloudChat.self, from: data)
-			handled.formIntersection(next.approvals?.map(\.id) ?? [])
-			chat = next
+			apply(next)
 		} else if frame.type == "result" {
-			if let error = frame.error {
+			if let error = frame.error, frame.id == pending?.id {
+				cancelVisit()
 				if switchingThread { cancelTarget() }
 				notice = switch error {
 				case "busy": String(localized: "This computer is busy with another task.")
@@ -559,17 +713,29 @@ final class CloudClient {
 			}
 			if let pending, frame.id == pending.id {
 				if frame.error == nil {
+					if changingSession { return }
 					if let key = pending.key, drafts[key] == pending.text { drafts[key] = nil }
 					if let intent = pending.intent { handled.insert(intent) }
 				}
 				clearPending()
+				if visitID == chat?.sessionId { resolveVisit() }
 			}
 		}
 		if frame.type == "snapshot" || frame.type == "workspaces" { resolveTarget() }
 	}
 
+	var sharingAllowed: Bool { isDemo || credentials?.taskSharingVersion == 1 }
+
+	func setSharing(_ enabled: Bool) -> Bool {
+		guard var session = credentials, !session.expired else { return false }
+		session.taskSharingVersion = enabled ? 1 : nil
+		do { try AccountAPI.save(session) } catch { return false }
+		credentials = session
+		return true
+	}
+
 	func submitDraft(_ key: String) {
-		guard draftKey == key, chat?.running == false, connected, !waiting else { return }
+		guard sharingAllowed, draftKey == key, approvals.isEmpty, chat?.running == false, connected, !waiting else { return }
 		let draft = MessageDraft(text: draft(for: key))
 		guard draft.valid else { return }
 		send(["type": "prompt", "text": draft.text])
@@ -582,7 +748,7 @@ final class CloudClient {
 
 	func decide(_ approval: CloudApproval, allow: Bool) {
 		guard supportsWorkspaces, let turn = chat?.turnId, chat?.running == true,
-			approvals.contains(approval), !allow || !approval.desktopOnly else { return }
+			approvals.contains(approval), !allow || (sharingAllowed && !approval.desktopOnly) else { return }
 		send(["type": "decision", "intentId": approval.id, "turnId": turn, "decision": allow ? "allow" : "deny"])
 	}
 
@@ -596,8 +762,19 @@ final class CloudClient {
 		}
 	}
 
+	func fork(_ eventID: String) {
+		guard chat?.running == false, chat?.messages.contains(where: { $0.role == "user" && $0.id == eventID }) == true else { return }
+		send(["type": "fork", "eventId": eventID])
+	}
+
 	private func send(_ fields: [String: String]) {
 		guard connected, let selected, let chat, !waiting else { return }
+		if let demo {
+			let key = draftKey
+			if demo.perform(fields, in: chat), fields["type"] == "prompt", let key { drafts[key] = nil }
+			sampleSnapshot()
+			return
+		}
 		let id = UUID().uuidString
 		var frame = fields
 		frame["id"] = id
@@ -605,6 +782,9 @@ final class CloudClient {
 		frame["sessionId"] = chat.sessionId
 		frame["workspaceId"] = workspace?.id
 		frame["subscription"] = subscription
+		if let action = fields["type"], ["create", "fork", "activate"].contains(action) {
+			destination = (chat.sessionId, fields["targetId"])
+		}
 		let prompt = fields["type"] == "prompt"
 		pending = (id, prompt ? draftKey : nil, fields["text"], fields["intentId"])
 		notice = nil
@@ -613,6 +793,7 @@ final class CloudClient {
 			try? await Task.sleep(for: .seconds(15))
 			guard pending?.id == id else { return }
 			clearPending()
+			cancelVisit()
 			if switchingThread { cancelTarget() }
 			notice = String(localized: "No reply from your computer yet. Check the conversation before sending again. Pizza won’t retry automatically.")
 		}
@@ -622,6 +803,7 @@ final class CloudClient {
 	private func clearPending() {
 		timeout?.cancel()
 		pending = nil
+		destination = nil
 		waiting = false
 	}
 

@@ -119,21 +119,39 @@ async function start(name, greeting) {
 	const projectId = "ws_123456abcdef";
 	let thread = "release";
 	let pending = true;
+	const activity = [
+		{ id: "file", sessionId: "release", at: now - 2000, kind: "file", file: "runtime.ts", added: 7, removed: 2 },
+		{ id: "start", sessionId: "release", at: now - 4000, kind: "started" },
+	];
+	const docs = { id: "done", sessionId: "docs", title: "工作区文档", workspaceId: projectId, at: now - 600000, kind: "finished" };
+	const titles = { release: "发布检查", docs: "工作区文档" };
 	const responses = { release: "请确认本次测试命令。", docs: "项目文档已整理。", fresh: "新会话已就绪。" };
 	const project = {
 		session: () => ({ sessionId: thread, running: pending, turnId: pending ? "turn" : undefined }),
-		messages: () => [{ role: "assistant", text: responses[thread] }],
+		messages: () => [
+			...(thread === "release" ? [{ id: "request", role: "user", at: now - 4000, text: "运行项目测试。" }] : []),
+			{ role: "assistant", text: responses[thread] },
+		],
 		details: () => ({
-			sessions: ["release", "docs"].map(id => ({ id, title: id === "docs" ? "工作区文档" : "发布检查",
+			activity,
+			sessions: Object.keys(titles).map(id => ({ id, title: titles[id],
 				running: id === thread && pending, pending: id === thread && pending ? 1 : 0 })),
 			approvals: pending ? [{ id: "check", category: "shell_moderate", risk: "moderate", tool: "cli", detail: "npm test", desktopOnly: false }] : [],
 		}),
 		activate(id) { thread = id ?? "fresh"; pending = false; return true; },
+		fork(id) {
+			assert.equal(id, "request");
+			thread = "fork";
+			titles.fork = "测试分支";
+			responses.fork = "新分支已就绪。";
+			activity.unshift({ id: "branched", sessionId: thread, at: Date.now(), kind: "branch" });
+		},
 		async prompt(_, text) { pending = true; responses[thread] = "请求运行测试：" + text; },
 		stop() { pending = false; },
 		decide(session, id, yes) {
 			if (!pending || id !== "check" || session !== thread) return false;
 			pending = false;
+			activity.unshift({ id: randomUUID(), sessionId: thread, at: Date.now(), kind: yes ? "approved" : "denied" });
 			responses[thread] = yes ? "已允许本次测试。" : "已拒绝本次测试。";
 			if (process.env.PIZZA_TEST_RECONNECT === "1") {
 				// Keep a different login with the same computer name online throughout the outage.
@@ -148,7 +166,13 @@ async function start(name, greeting) {
 	};
 	const directory = {
 		contains: id => id === projectId,
-		async list() { return { items: [{ id: projectId, name: "Pizza Runtime", pending: pending ? 1 : 0 }] }; },
+		async list() {
+			return {
+				items: [{ id: projectId, name: "Pizza Runtime", pending: pending ? 1 : 0, running: pending ? 1 : 0 }],
+				live: pending ? [{ id: thread, title: titles[thread] ?? "", pending: 1, workspaceId: projectId }] : [],
+				overview: [docs],
+			};
+		},
 		async request(id, request) {
 			assert.equal(id, projectId);
 			return handleMobile(project, request, () => assert.fail("Unexpected prompt failure"));

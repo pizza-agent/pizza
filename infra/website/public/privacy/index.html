@@ -19,7 +19,8 @@
 <p>Pizza 通过 Clerk 验证 Apple、Google 或 GitHub 身份。登录服务会处理提供商返回的账号标识、姓名、邮箱和头像。Apple 用户可以隐藏邮箱。Pizza 以 Clerk 用户标识区分账号，在 Cloudflare 保存账号资料、登录会话摘要和用量。设备会话有效期为 30 天，iPhone 把登录凭证存入本机钥匙串。</p>
 <p>登录后，电脑向云端报告新增模型调用的提供商、模型、15 分钟时间段、Token 数和预估费用。同步时清理超过 31 个 UTC 日期的统计。用量报告不包含聊天正文、文件或模型密钥。</p>
 <h2>访问电脑和 AI 服务</h2>
-<p>在电脑上开启「允许手机访问」后，同一账号下的设备可查看工作区和近期对话，发起或停止任务，处理单次审批。Cloudflare 通过 TLS 转发电脑名称、系统、工作区与会话信息、消息、命令和审批决定。中转服务可以读取转发内容，不提供端到端加密。聊天正文不写入 Pizza 云端账号数据库。连接附件在连接期间保存路由信息。</p>
+<p>在电脑上开启「允许手机访问」后，同一账号下的设备可查看工作区和近期对话，发起或停止任务，处理单次审批。Cloudflare 通过 TLS 转发电脑名称、系统、工作区与会话信息、任务状态、变更文件名及增删行数、消息、命令和审批决定。中转服务可以读取转发内容，不提供端到端加密。聊天正文不写入 Pizza 云端账号数据库。连接附件在连接期间保存路由信息。</p>
+<p>在 iPhone 上发送任务或批准操作前，Pizza 会先征求数据共享授权。授权仅随本次登录保存在这台 iPhone 上。你可以在「我的电脑 → 账号与隐私 → AI 任务数据共享」撤回授权。撤回不会停止运行中的任务，也不会收回此前共享的数据。</p>
 <p>任务由电脑执行。电脑会按你选择的模型、工具和权限向相应服务发送任务所需的内容，可能包括代码、文件片段和工具结果。请只提交有权分享的内容。电脑上的原始记录按本地设置保存，同一系统用户下可能共享工作区。</p>
 <h2>通知和数据控制</h2>
 <p>启用审批通知后，Pizza 保存设备推送令牌和当前 App 语言，以该语言发送审批提醒。提醒和定位标识由 Apple 推送通知服务分发。通知不含命令、路径或聊天正文。在系统设置中关闭通知并重新打开 App，可撤销登记。退出登录会撤销该会话的推送登记。离线退出时，云端会话可能保留到过期。</p>
@@ -36,7 +37,8 @@
 <p>Clerk authenticates Apple, Google and GitHub accounts. It processes the identifier, name, email and photo the provider supplies. Apple users may hide their email. Pizza uses the Clerk user ID to separate accounts. Cloudflare stores profile information, session digests and usage. Device sessions last 30 days. iPhone credentials stay in the device Keychain.</p>
 <p>For new signed-in calls, the desktop reports provider and model names, quarter-hour buckets, token counts and estimated costs. Sync removes usage older than the last 31 UTC dates. Reports exclude chats, files and API keys.</p>
 <h2>Remote access and AI providers</h2>
-<p>Allowing phone access lets devices on the same account view projects and recent conversations, start or stop tasks and review individual actions. Cloudflare relays computer names, operating systems, workspace and session information, messages, commands and decisions over TLS. The relay can read this traffic. It is not end-to-end encrypted. Pizza does not store conversation bodies in its cloud account database. Routing information is held for the connection.</p>
+<p>Allowing phone access lets devices on the same account view projects and recent conversations, start or stop tasks and review individual actions. Cloudflare relays computer names, operating systems, workspace and session information, task status, changed file names and line counts, messages, commands and decisions over TLS. The relay can read this traffic. It is not end-to-end encrypted. Pizza does not store conversation bodies in its cloud account database. Routing information is held for the connection.</p>
+<p>Before you send a task or approve an action on iPhone, Pizza asks for permission to share data. Your choice is saved on this iPhone for the current sign-in. Withdraw permission under My Computers → Account &amp; Privacy → AI Task Sharing. This does not cancel tasks in progress or recall data already shared.</p>
 <p>Your computer runs tasks. Depending on the models, tools and permissions you choose, their providers may receive prompts, code, file excerpts or tool output. Only share content you are authorized to send. Local history follows desktop settings. People sharing an operating system profile may share local workspaces.</p>
 <h2>Notifications and control</h2>
 <p>With alerts enabled, Pizza stores a device token and the current app language to send reminders in that language. Apple Push Notification service delivers these reminders and routing IDs. Alerts omit commands, paths and chat text. Turn off notifications and reopen the app to unregister. Signing out revokes that session’s registration. Offline sessions may remain valid until expiry. Disable phone access on the desktop to disconnect. Drafts stay in memory. Pizza does not sell this data or use it for cross-app ad tracking.</p>

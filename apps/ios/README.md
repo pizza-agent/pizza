@@ -2,13 +2,17 @@
 
 Open `Pizza.xcodeproj` in Xcode 16 or later. Run the **Pizza** scheme on an iPhone or simulator running iOS 17 or later. The app icon links to the desktop icon in this repository.
 
-Choose **Try the Demo** for in-memory sample computers and approvals. The demo runs no commands and needs no account.
+**Try the Demo** supplies in-memory computers to the same views as a live connection. It runs no commands and needs no account. Choose Tom and MacBook Pro to try the following flows.
+
+- **Home** opens Main or a recent conversation. A task that needs a decision is marked in place. Select it to inspect the command, then allow once, deny or defer.
+- **Workspaces** lists local projects. Select one to resume a conversation or create one. Use the branch button in an idle chat to start from a previous user message.
+- **Activity** combines task outcomes, file changes and past decisions. Tap a row to return to its conversation. Switching the active desktop conversation from a history link requires confirmation.
 
 ## Connect a computer
 
 1. Sign in to Pizza Desktop and enable **Account & usage → Allow phone access**. Keep the computer online. Repeat for each computer and after each new desktop login.
 2. Sign in on the iPhone with the same Pizza account. After **Allow**, the app should open the computer list. If the browser stays open, tap **Return to Pizza**.
-3. Select a computer and a workspace. Switching conversations also changes the active conversation on that desktop. Drafts stay in memory per computer, workspace and conversation. The phone never replays an unconfirmed action after a disconnect.
+3. Select a computer. Tap **Message Pizza** for Main or open **Workspaces** to pick a project. Switching conversations also changes the active conversation on that desktop. Drafts stay in memory per computer, workspace and conversation. The phone never replays an unconfirmed action after a disconnect.
 
 Phone access lets all devices on the account run tasks with the computer's existing permissions and respond to pending approvals. Turn off the desktop switch to disconnect that computer. See [relay behavior and data scope](../../infra/mcp-oauth/accounts.md#optional-iphone-access).
 
@@ -71,3 +75,11 @@ bash apps/ios/testflight.sh "${BUILD_NUMBER:?Set BUILD_NUMBER first}"
 The script exports an IPA under `apps/ios/build/` and checks the signature, application ID, production push entitlement and beta and debugging flags. Append `--upload` to upload after verification. Use `existing_build` in Actions or add the build to **Pizza Internal** in App Store Connect. [APNs credentials](../../infra/mcp-oauth/accounts.md#approval-notifications) stay on the Worker.
 
 Public distribution requires a separate archive. Before submission, verify sign-in, deletion with a disposable account, device isolation and lock-screen notifications on a real iPhone. Check the [privacy policy](https://pizza.hertzbeat.com/privacy/), [support page](https://pizza.hertzbeat.com/support/) and App Store disclosures against the shipping build.
+
+## App Store candidates
+
+Run **Actions → iOS App Store Candidate → Run workflow** on `main`. The default run exports and verifies a disposable signed IPA. Enable `upload` only when preparing a new candidate. The job shares the TestFlight signing environment, build history and concurrency group. It waits for Apple to report a valid, unexpired `APP_STORE_ELIGIBLE` build for the current iOS version. It never assigns a testing group, submits a review or publishes a release. Check App Store Connect before retrying an interrupted upload.
+
+To export a candidate locally, use `PIZZA_IOS_DISTRIBUTION=app-store bash apps/ios/testflight.sh "$BUILD_NUMBER"`. The script checks Xcode's exported distribution options. Omitting this environment variable keeps the internal-only default.
+
+For review, provide a dedicated account on an isolated computer with sample projects. Keep that computer online throughout review. The local **Try the Demo → Tom → MacBook Pro** walkthrough demonstrates workspaces, pending actions, conversation history and switching computers without using a live provider. It cannot deliver APNs or execute real tasks. Verify the selected App Store version matches the archived marketing version and choose manual release.

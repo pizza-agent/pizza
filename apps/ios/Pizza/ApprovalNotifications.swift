@@ -37,7 +37,7 @@ final class ApprovalNotifications: NSObject, UIApplicationDelegate, UNUserNotifi
 	}
 
 	func refresh(request: Bool = false) async {
-		guard let client, let account = client.user?.id else {
+		guard let client, !client.isDemo, let account = client.user?.id else {
 			registration?.cancel()
 			enabled = false
 			issue = nil
@@ -80,7 +80,7 @@ final class ApprovalNotifications: NSObject, UIApplicationDelegate, UNUserNotifi
 	}
 
 	func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-		guard let client, let account = client.user?.id, permission != .denied else { return }
+		guard let client, !client.isDemo, let account = client.user?.id, permission != .denied else { return }
 		let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
 		registration?.cancel()
 		registration = Task {

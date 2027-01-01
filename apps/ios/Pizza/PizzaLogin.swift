@@ -11,6 +11,8 @@ struct PizzaSession: Codable {
 	let token: String
 	let user: PizzaUser
 	let expiresAt: Double
+	// Local to this Keychain session. Ignore any value sent by the identity service.
+	var taskSharingVersion: Int?
 
 	var expired: Bool { expiresAt <= Date.now.timeIntervalSince1970 * 1000 }
 }
@@ -84,11 +86,18 @@ enum AccountAPI {
 	}
 
 	static func save(_ session: PizzaSession?) throws {
-		let status = SecItemDelete(item as CFDictionary)
-		guard status == errSecSuccess || status == errSecItemNotFound else { throw LoginError.storage }
-		guard let session else { return }
+		guard let session else {
+			let status = SecItemDelete(item as CFDictionary)
+			guard status == errSecSuccess || status == errSecItemNotFound else { throw LoginError.storage }
+			return
+		}
+		let data = try JSONEncoder().encode(session)
+		let update = [kSecValueData as String: data]
+		let status = SecItemUpdate(item as CFDictionary, update as CFDictionary)
+		if status == errSecSuccess { return }
+		guard status == errSecItemNotFound else { throw LoginError.storage }
 		var attributes = item
-		attributes[kSecValueData as String] = try JSONEncoder().encode(session)
+		attributes[kSecValueData as String] = data
 		attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
 		guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else { throw LoginError.storage }
 	}

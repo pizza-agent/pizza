@@ -45,10 +45,12 @@ async function apple(path, params = {}, body) {
 	}
 }
 
-export async function destination(api) {
+export async function destination(api, mode = "internal") {
+	if (!["internal", "app-store"].includes(mode)) throw new Error("Invalid iOS distribution mode");
 	const apps = await api("apps", { "filter[bundleId]": bundle });
 	if (apps.length !== 1 || apps[0].attributes.bundleId !== bundle) throw new Error("Expected Pizza for iPhone");
 	const app = apps[0].id;
+	if (mode === "app-store") return { app, mode };
 	const groups = await api(`apps/${app}/betaGroups`, { limit: 100 });
 	const matched = groups.filter(({ attributes }) => attributes.isInternalGroup && attributes.name === groupName);
 	if (matched.length !== 1) throw new Error("Expected exactly one Pizza Internal testing group");
@@ -71,7 +73,10 @@ export async function plan(api, app, resume) {
 	return { number: String(next), upload: true };
 }
 
-export async function distribute(api, { app, group }, version, number, wait = sleep) {
+export async function distribute(api, { app, group, mode = "internal" }, version, number, wait = sleep) {
+	const store = mode === "app-store";
+	if (!store && (mode !== "internal" || !group)) throw new Error("Missing internal testing group");
+	const audience = store ? "APP_STORE_ELIGIBLE" : "INTERNAL_ONLY";
 	const groupPath = `betaGroups/${group}`;
 	let added = false;
 	for (let attempt = 0; attempt < 45; attempt++) {
@@ -83,13 +88,15 @@ export async function distribute(api, { app, group }, version, number, wait = sl
 		if (builds.length !== 1 || info.version !== number) throw new Error("Ambiguous iOS build");
 		console.log(`Pizza ${version} (${number}) — ${info.processingState}`);
 		if (info.processingState === "PROCESSING") continue;
-		if (info.processingState !== "VALID" || info.expired || info.buildAudienceType !== "INTERNAL_ONLY") {
-			throw new Error("Expected a valid, unexpired, internal-only build");
+		if (info.processingState !== "VALID" || info.expired || info.buildAudienceType !== audience) {
+			throw new Error(`Expected a valid, unexpired ${audience} build`);
 		}
 		const release = await api(`builds/${build.id}/preReleaseVersion`);
 		if (release.attributes.version !== version || release.attributes.platform !== "IOS") {
 			throw new Error("Unexpected TestFlight version or platform");
 		}
+		// Store candidates stop at validation. No reviewer submission or public release.
+		if (store) return;
 		const linked = await api(groupPath + "/builds", { limit: 200 });
 		if (!linked.some(({ id }) => id === build.id)) {
 			if (!added) {
@@ -102,11 +109,12 @@ export async function distribute(api, { app, group }, version, number, wait = sl
 		console.log(groupName, detail.attributes.internalBuildState);
 		if (detail.attributes.internalBuildState === "IN_BETA_TESTING") return;
 	}
+	if (store) throw new Error(`Check App Store Connect for build ${number} before uploading again.`);
 	throw new Error(`Timed out waiting for Pizza Internal. Resume with existing build ${number}.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-	const target = await destination(apple);
+	const target = await destination(apple, process.env.PIZZA_IOS_DISTRIBUTION);
 	const version = process.env.PIZZA_IOS_VERSION;
 	if (!version) throw new Error("Missing iOS marketing version");
 	if (process.argv[2] === "plan") {
@@ -118,7 +126,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		if (!/^[1-9]\d*$/.test(number)) throw new Error("Invalid build number");
 		await distribute(apple, target, version, number);
 		const url = `https://appstoreconnect.apple.com/apps/${target.app}/testflight/ios`;
-		appendFileSync(process.env.GITHUB_STEP_SUMMARY, `[Pizza ${version} (${number})](${url}) is testing in **${groupName}**.\n`);
+		const status = target.mode === "app-store" ? "is eligible for App Review. No submission was made" : `is testing in **${groupName}**`;
+		appendFileSync(process.env.GITHUB_STEP_SUMMARY, `[Pizza ${version} (${number})](${url}) ${status}.\n`);
 	} else {
 		throw new Error("Expected plan or distribute");
 	}
