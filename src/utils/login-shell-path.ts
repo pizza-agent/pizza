@@ -93,6 +93,54 @@ function readWindowsRegistryPath(key: string, env: NodeJS.ProcessEnv): string | 
 	}
 }
 
+function readWindowsRegistryPathAsync(key: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		let stdout = "";
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const finish = (value: string | undefined): void => {
+			if (settled) return;
+			settled = true;
+			if (timer) clearTimeout(timer);
+			resolve(value);
+		};
+		try {
+			const child = spawn("reg", ["query", key, "/v", "Path"], {
+				windowsHide: true,
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			timer = setTimeout(() => {
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					// Ignore a process that already exited.
+				}
+				finish(undefined);
+			}, CAPTURE_TIMEOUT_MS);
+			child.stdout?.setEncoding("utf-8").on("data", (chunk: string) => (stdout += chunk));
+			child.on("error", () => finish(undefined));
+			child.on("close", (code, signal) => {
+				if (signal || code !== 0) {
+					finish(undefined);
+					return;
+				}
+				const value = parseWindowsPathRegistryOutput(stdout);
+				finish(value ? expandWindowsEnvironmentVariables(value, env) : undefined);
+			});
+		} catch {
+			finish(undefined);
+		}
+	});
+}
+
+async function captureWindowsRegistryPathAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+	const [user, machine] = await Promise.all([
+		readWindowsRegistryPathAsync(WINDOWS_PATH_KEYS.user, env),
+		readWindowsRegistryPathAsync(WINDOWS_PATH_KEYS.machine, env),
+	]);
+	return mergePathValues(user, machine) || undefined;
+}
+
 /** GUI-launched Windows processes can inherit a reduced PATH; recover user/machine PATH. */
 function captureWindowsRegistryPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
 	const user = readWindowsRegistryPath(WINDOWS_PATH_KEYS.user, env);
@@ -185,7 +233,7 @@ function loadCache(): boolean {
 
 function captureAsync(): Promise<string | undefined> {
 	pending ??= (async () => {
-		if (platform() === "win32") return store(captureWindowsRegistryPath());
+		if (platform() === "win32") return store(await captureWindowsRegistryPathAsync());
 		let path: string | undefined;
 		for (const shell of shellCandidates()) {
 			path = await runShellCapturePathAsync(shell);
