@@ -1,12 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@  /  %@" : {
-      "shouldTranslate" : false
-    },
-    "%@ · %@" : {
-      "shouldTranslate" : false
-    },
     "%@ · Branch" : {
       "localizations" : {
         "zh-Hans" : {
@@ -67,28 +61,15 @@
         }
       }
     },
-    "%lld" : {
-      "shouldTranslate" : false
-    },
     "%lld / %lld" : {
       "shouldTranslate" : false
     },
-    "%lld awaiting approval" : {
+    "%lld active" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld 项待确认"
-          }
-        }
-      }
-    },
-    "%lld awaiting review" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 项操作待确认"
+            "value" : "%lld 项任务进行中"
           }
         }
       }
@@ -121,64 +102,6 @@
         }
       }
     },
-    "%lld files" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld file"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld files"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 个文件"
-          }
-        }
-      }
-    },
-    "%lld in progress" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 个任务进行中"
-          }
-        }
-      }
-    },
-    "%lld min ago" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 分钟前"
-          }
-        }
-      }
-    },
-    "%lld of %lld online" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台在线，共 %lld 台电脑"
-          }
-        }
-      }
-    },
     "%lld online · Connected to Pizza Cloud" : {
       "localizations" : {
         "zh-Hans" : {
@@ -194,33 +117,10 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld 待审批"
+            "value" : "%lld 项待确认"
           }
         }
       }
-    },
-    "%lld running" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 项进行中"
-          }
-        }
-      }
-    },
-    "%lld running · %lld pending" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 个任务进行中 · %lld 项待确认"
-          }
-        }
-      }
-    },
-    "+%lld" : {
-      "shouldTranslate" : false
     },
     "Account & Privacy" : {
       "localizations" : {
@@ -228,16 +128,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "账号与隐私"
-          }
-        }
-      }
-    },
-    "Account & Settings" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "账号与设置"
           }
         }
       }
@@ -252,22 +142,32 @@
         }
       }
     },
+    "Action approved" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已允许操作"
+          }
+        }
+      }
+    },
+    "Action denied" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拒绝操作"
+          }
+        }
+      }
+    },
     "Activity" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "动态"
-          }
-        }
-      }
-    },
-    "Add Computer" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加电脑"
           }
         }
       }
@@ -298,36 +198,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AI 任务数据共享"
-          }
-        }
-      }
-    },
-    "All 8 tests passed" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "8 项测试全部通过"
-          }
-        }
-      }
-    },
-    "All activity" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "全部动态"
-          }
-        }
-      }
-    },
-    "All caught up" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "所有任务都已处理"
           }
         }
       }
@@ -422,32 +292,12 @@
         }
       }
     },
-    "Analyzing retry logs" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在分析重试日志"
-          }
-        }
-      }
-    },
     "App Language" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "App 语言"
-          }
-        }
-      }
-    },
-    "Appearance" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "外观"
           }
         }
       }
@@ -482,26 +332,6 @@
         }
       }
     },
-    "Approvals" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审批记录"
-          }
-        }
-      }
-    },
-    "Approve Once" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允许一次"
-          }
-        }
-      }
-    },
     "Ask First" : {
       "localizations" : {
         "zh-Hans" : {
@@ -518,6 +348,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待审批"
+          }
+        }
+      }
+    },
+    "Back" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返回"
           }
         }
       }
@@ -562,16 +402,6 @@
         }
       }
     },
-    "Branch Conversation" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建会话分支"
-          }
-        }
-      }
-    },
     "Branched from an earlier message" : {
       "localizations" : {
         "zh-Hans" : {
@@ -598,16 +428,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "为桌面端生成一份测试安装包。"
-          }
-        }
-      }
-    },
-    "Build succeeded" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "构建成功"
           }
         }
       }
@@ -688,34 +508,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更改 App 语言"
-          }
-        }
-      }
-    },
-    "Changed %lld files" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Changed %lld file"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Changed %lld files"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "修改了 %lld 个文件"
           }
         }
       }
@@ -810,22 +602,12 @@
         }
       }
     },
-    "Choose the last message to keep" : {
+    "Choose a message to start a separate conversation on your computer. The original stays intact." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择要保留到哪条消息"
-          }
-        }
-      }
-    },
-    "Close" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭"
+            "value" : "选择一条消息，在电脑上从这里开始新会话，原会话会保留。"
           }
         }
       }
@@ -840,26 +622,6 @@
         }
       }
     },
-    "Comparing build output" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在对比构建产物"
-          }
-        }
-      }
-    },
-    "Completed" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已完成"
-          }
-        }
-      }
-    },
     "Computer" : {
       "localizations" : {
         "zh-Hans" : {
@@ -870,32 +632,12 @@
         }
       }
     },
-    "Computer offline. Switch computers" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑已离线，切换电脑"
-          }
-        }
-      }
-    },
     "Confirm" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "确认允许"
-          }
-        }
-      }
-    },
-    "Confirm Action" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "确认操作"
           }
         }
       }
@@ -1040,12 +782,12 @@
         }
       }
     },
-    "Demo reply · Your message stayed on this iPhone. Here’s what’s happening on the sample computer." : {
+    "Demo" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "演示回复 · 消息仅保留在这台 iPhone 上。以下是示例电脑上的任务进度。"
+            "value" : "演示"
           }
         }
       }
@@ -1130,16 +872,6 @@
         }
       }
     },
-    "Event type" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "事件类型"
-          }
-        }
-      }
-    },
     "Expand editor" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1160,12 +892,12 @@
         }
       }
     },
-    "File changes" : {
+    "File changed" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "文件改动"
+            "value" : "文件已变更"
           }
         }
       }
@@ -1216,26 +948,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "找到了。恢复时总是打开列表第一项，忽略了上次选中的会话。我会先按 ID 找回它，找不到时再打开第一项。"
-          }
-        }
-      }
-    },
-    "Found the retry logic" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已定位重试入口"
-          }
-        }
-      }
-    },
-    "Frontend build complete" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "前端构建完成"
           }
         }
       }
@@ -1340,16 +1052,6 @@
         }
       }
     },
-    "Idle" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "空闲"
-          }
-        }
-      }
-    },
     "If you used Apple, check Sign in with Apple in Settings and remove Pizza if it’s still listed." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1426,16 +1128,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回到最新消息"
-          }
-        }
-      }
-    },
-    "Just now" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "刚刚"
           }
         }
       }
@@ -1530,16 +1222,6 @@
         }
       }
     },
-    "Mac Studio signed in" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac Studio 已登录"
-          }
-        }
-      }
-    },
     "Main Assistant" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1610,16 +1292,6 @@
         }
       }
     },
-    "Needs your approval" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "待你确认"
-          }
-        }
-      }
-    },
     "Network access" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1640,32 +1312,22 @@
         }
       }
     },
+    "No activity yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无动态"
+          }
+        }
+      }
+    },
     "No computers online" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无在线电脑"
-          }
-        }
-      }
-    },
-    "No computers signed in" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "还没有电脑登录"
-          }
-        }
-      }
-    },
-    "No matching conversations" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有匹配的会话"
           }
         }
       }
@@ -1730,26 +1392,6 @@
         }
       }
     },
-    "Online" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在线"
-          }
-        }
-      }
-    },
-    "Open" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "进入"
-          }
-        }
-      }
-    },
     "Open a local project in Pizza on your computer to see it here." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1790,42 +1432,12 @@
         }
       }
     },
-    "Open Pizza on your computer and sign in as %@." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在电脑上打开 Pizza，用 %@ 登录。"
-          }
-        }
-      }
-    },
     "Open Settings" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开设置"
-          }
-        }
-      }
-    },
-    "Open “Account & usage” in Pizza on your computer. Sign in with the account below and turn on “Allow phone access”. Your computer will appear automatically." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在电脑上打开 Pizza，进入「账号与用量」，用下方账号登录并允许手机访问。电脑会自动出现在列表里。"
-          }
-        }
-      }
-    },
-    "Packaging the desktop app" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在打包桌面应用"
           }
         }
       }
@@ -1863,16 +1475,6 @@
         }
       }
     },
-    "Pizza Cloud relays your messages. Tasks run on the selected computer." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "消息通过云端转发，任务在选中的电脑上运行。"
-          }
-        }
-      }
-    },
     "Prepare a weekly alert report" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1903,52 +1505,12 @@
         }
       }
     },
-    "Projects" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "项目"
-          }
-        }
-      }
-    },
     "Projects, conversations and settings on your computers will stay intact. If you used Sign in with Apple, you can also stop using Pizza in Settings → Apple Account → Sign in with Apple." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除不会清除电脑上的本地项目、历史对话和设置。使用 Apple 登录的用户还可在系统设置 → Apple 账户 → 通过 Apple 登录中停止授权 Pizza。"
-          }
-        }
-      }
-    },
-    "Push approved" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已批准本次推送"
-          }
-        }
-      }
-    },
-    "Push branch to GitHub" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "推送分支到 GitHub"
-          }
-        }
-      }
-    },
-    "Push denied. The commit is still on your computer." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已拒绝推送，保留本地提交"
           }
         }
       }
@@ -1973,22 +1535,12 @@
         }
       }
     },
-    "Read the last 10 commits" : {
+    "Recent changes in this task" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已读取最近 10 条提交"
-          }
-        }
-      }
-    },
-    "Read the restore logic" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已读取恢复逻辑"
+            "value" : "本次任务的文件变更"
           }
         }
       }
@@ -2053,26 +1605,6 @@
         }
       }
     },
-    "Review Request" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "查看并确认"
-          }
-        }
-      }
-    },
-    "Review · %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待审批 · %@"
-          }
-        }
-      }
-    },
     "Run command" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2083,32 +1615,12 @@
         }
       }
     },
-    "Search projects or conversations" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜索项目或会话"
-          }
-        }
-      }
-    },
     "Search workspaces" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索工作区"
-          }
-        }
-      }
-    },
-    "Selected" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已选择"
           }
         }
       }
@@ -2201,22 +1713,32 @@
         }
       }
     },
+    "Show All" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看全部"
+          }
+        }
+      }
+    },
+    "Show Less" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起"
+          }
+        }
+      }
+    },
     "Shows up to 30 recent conversations, with running tasks first. Selecting or creating a conversation also switches it on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示最近 30 个会话，优先列出运行中的任务。选择或新建会话会同步切换电脑上的当前会话。"
-          }
-        }
-      }
-    },
-    "Sign in on your computer" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在电脑端登录 Pizza"
           }
         }
       }
@@ -2301,16 +1823,6 @@
         }
       }
     },
-    "Signing out clears drafts on this iPhone. Tasks on your computers will keep running." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "退出后会清除这部手机上的草稿。电脑上的任务将继续运行。"
-          }
-        }
-      }
-    },
     "Simulate Mac Studio Sign-In" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2381,22 +1893,22 @@
         }
       }
     },
-    "Summarize my tasks" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "帮我汇总一下任务进度"
-          }
-        }
-      }
-    },
     "Summarize tasks" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "汇总任务进度"
+          }
+        }
+      }
+    },
+    "Summarize the tasks running or waiting for me on this computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "帮我汇总这台电脑上正在进行和等我确认的任务。"
           }
         }
       }
@@ -2421,22 +1933,32 @@
         }
       }
     },
-    "Switch computer, currently %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换电脑，当前为%@"
-          }
-        }
-      }
-    },
     "Switch computers, browse workspaces and review requests" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "切换电脑、查看工作区和审批任务"
+          }
+        }
+      }
+    },
+    "Switch Conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换会话"
+          }
+        }
+      }
+    },
+    "Switch conversations?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换会话？"
           }
         }
       }
@@ -2457,6 +1979,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切换工作区不会停止其他任务。"
+          }
+        }
+      }
+    },
+    "Task completed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任务已完成"
+          }
+        }
+      }
+    },
+    "Task failed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任务失败"
+          }
+        }
+      }
+    },
+    "Task results and file changes on this computer will appear here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑的任务结果和文件变更会显示在这里。"
+          }
+        }
+      }
+    },
+    "Task started" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任务已开始"
           }
         }
       }
@@ -2561,12 +2123,12 @@
         }
       }
     },
-    "This demo adds a sample computer." : {
+    "This conversation is no longer available." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "演示只会添加一台示例电脑。"
+            "value" : "这条会话已不可用。"
           }
         }
       }
@@ -2621,16 +2183,6 @@
         }
       }
     },
-    "This will push one local commit to the fix/restore branch of pizza-agent/pizza. Collaborators will be able to see the changes." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将本地的 1 个提交推送到 pizza-agent/pizza 的 fix/restore 分支。协作者将能看到这些改动。"
-          }
-        }
-      }
-    },
     "This workspace is no longer available." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2670,6 +2222,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "工具"
+          }
+        }
+      }
+    },
+    "Tool completed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具执行完成"
+          }
+        }
+      }
+    },
+    "Tool failed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具执行失败"
           }
         }
       }
@@ -2754,16 +2326,6 @@
         }
       }
     },
-    "View last synced conversations" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "查看上次同步的会话"
-          }
-        }
-      }
-    },
     "Wait for the current action to finish before reviewing this request." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2774,22 +2336,22 @@
         }
       }
     },
-    "Waiting for approval" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待确认"
-          }
-        }
-      }
-    },
     "Waiting for Pizza Cloud" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待云端转发服务"
+          }
+        }
+      }
+    },
+    "What’s on your mind?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "想让我帮你做什么？"
           }
         }
       }
@@ -2854,32 +2416,12 @@
         }
       }
     },
-    "Workspaces · %lld" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "工作区 · %lld"
-          }
-        }
-      }
-    },
     "Write file" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "写入文件"
-          }
-        }
-      }
-    },
-    "You" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你"
           }
         }
       }
@@ -2952,6 +2494,26 @@
         }
       }
     },
+    "Your conversations on this computer will appear here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑上的会话会显示在这里。"
+          }
+        }
+      }
+    },
+    "Your message stayed on this iPhone. Connect a computer to run this task." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条消息只保存在本机。连接电脑后，就能让 Pizza 执行任务。"
+          }
+        }
+      }
+    },
     "Your Pizza account was deleted. All devices have been signed out." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2971,12 +2533,6 @@
           }
         }
       }
-    },
-    "·" : {
-      "shouldTranslate" : false
-    },
-    "−%lld" : {
-      "shouldTranslate" : false
     },
     "Pizza received your authorization but couldn’t finish signing in. Check your connection and try again." : {
       "localizations" : {

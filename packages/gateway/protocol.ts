@@ -143,6 +143,8 @@ export interface GatewayStatusRequest extends GatewayMessageBase {
 	type: "status";
 	/** Include all active delegations even when older than the recent history window. */
 	activeOnly?: boolean;
+	/** Include compact task metadata for a connected phone. */
+	mobileTasks?: boolean;
 	/** Correlation id echoed back in the matching {@link GatewayStatusResult}. */
 	id?: string;
 }
@@ -260,6 +262,7 @@ export interface GatewayStatusResult extends GatewayMessageBase {
 		busy: boolean;
 		queueLength: number;
 		pendingApprovals?: number;
+		mobileTasks?: import("../protocol/mobile.js").MobileTask[];
 		lastActivityMs: number;
 	}>;
 	/** Recent delegations (newest first, bounded) — the inflight ledger. */

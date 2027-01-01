@@ -2,13 +2,17 @@
 
 Open `Pizza.xcodeproj` in Xcode 16 or later. Run the **Pizza** scheme on an iPhone or simulator running iOS 17 or later. The app icon links to the desktop icon in this repository.
 
-Choose **Try the Demo** for in-memory sample computers and approvals. The demo runs no commands and needs no account.
+**Try the Demo** supplies in-memory computers to the same views as a live connection. It runs no commands and needs no account. Choose Tom and MacBook Pro to try the following flows.
+
+- **Home** opens Main or a recent conversation. A task that needs a decision is marked in place. Select it to inspect the command, then allow once, deny or defer.
+- **Workspaces** lists local projects. Select one to resume a conversation or create one. Use the branch button in an idle chat to start from a previous user message.
+- **Activity** combines task outcomes, file changes and past decisions. Tap a row to return to its conversation. Switching the active desktop conversation from a history link requires confirmation.
 
 ## Connect a computer
 
 1. Sign in to Pizza Desktop and enable **Account & usage → Allow phone access**. Keep the computer online. Repeat for each computer and after each new desktop login.
 2. Sign in on the iPhone with the same Pizza account. After **Allow**, the app should open the computer list. If the browser stays open, tap **Return to Pizza**.
-3. Select a computer and a workspace. Switching conversations also changes the active conversation on that desktop. Drafts stay in memory per computer, workspace and conversation. The phone never replays an unconfirmed action after a disconnect.
+3. Select a computer. Tap **Message Pizza** for Main or open **Workspaces** to pick a project. Switching conversations also changes the active conversation on that desktop. Drafts stay in memory per computer, workspace and conversation. The phone never replays an unconfirmed action after a disconnect.
 
 Phone access lets all devices on the account run tasks with the computer's existing permissions and respond to pending approvals. Turn off the desktop switch to disconnect that computer. See [relay behavior and data scope](../../infra/mcp-oauth/accounts.md#optional-iphone-access).
 

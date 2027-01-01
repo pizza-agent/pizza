@@ -93,12 +93,7 @@ struct PizzaDesk: View {
 			Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(.orange).offset(x: -59, y: 42)
 			Image(systemName: "wind").font(.system(size: 14)).rotationEffect(.degrees(-90))
 				.foregroundStyle(.orange.opacity(0.55)).offset(x: -60, y: 14)
-			ForEach(0..<3) { i in
-				Image(systemName: "sparkle")
-					.font(.system(size: [19, 11, 16][i], weight: .bold))
-					.foregroundStyle(.orange)
-					.offset(x: [-76, 78, 68][i], y: [-30, -43, -23][i])
-			}
+
 		}
 		.frame(width: 200, height: 145)
 		.contentShape(Rectangle())

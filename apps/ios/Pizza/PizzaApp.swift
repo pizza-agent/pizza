@@ -5,7 +5,6 @@ struct PizzaApp: App {
 	@UIApplicationDelegateAdaptor(ApprovalNotifications.self) private var alerts
 	@State private var cloud = CloudClient()
 	@Environment(\.scenePhase) private var phase
-	@State private var relay = DemoRelay()
 	@AppStorage("darkMode") private var darkMode = false
 	@AppStorage("followSystem") private var followSystem = true
 
@@ -14,33 +13,18 @@ struct PizzaApp: App {
 			Group {
 				if cloud.user != nil {
 					CloudView().id(cloud.navigation)
-				} else if let connection = relay.connection {
-					TabView {
-						RootStack { HomeView() }
-							.tabItem { Label("Home", systemImage: "house.fill") }
-						RootStack { WorkspacesView() }
-							.tabItem { Label("Workspaces", systemImage: "square.grid.2x2.fill") }
-						RootStack { ActivityView() }
-							.tabItem { Label("Activity", systemImage: "waveform.path.ecg") }
-					}
-					.environment(connection)
-					.environment(connection.device)
-					.id(connection.id)
-				} else if let account = relay.account {
-					ComputersView(account: account)
 				} else {
 					SignInView()
 				}
 			}
 			.tint(.brand)
-			.environment(relay)
 			.environment(cloud)
 			.environmentObject(alerts)
 			.task {
 				#if DEBUG
 				if ProcessInfo.processInfo.arguments.contains("-PizzaUITest") { alerts.bind(cloud); return }
 				#endif
-				if relay.account == nil { cloud.restore() }
+				cloud.restore()
 				alerts.bind(cloud)
 			}
 			.task(id: cloud.user?.id) { await alerts.refresh() }
@@ -48,7 +32,7 @@ struct PizzaApp: App {
 				#if DEBUG
 				if ProcessInfo.processInfo.arguments.contains("-PizzaUITest") { return }
 				#endif
-				if cloud.selected != nil && alerts.permission == .notDetermined {
+				if !cloud.isDemo && cloud.selected != nil && alerts.permission == .notDetermined {
 					Task { await alerts.refresh(request: true) }
 				}
 			}
@@ -57,22 +41,6 @@ struct PizzaApp: App {
 				if phase == .active { cloud.open(); Task { await alerts.refresh() } }
 			}
 			.preferredColorScheme(followSystem ? nil : (darkMode ? .dark : .light))
-		}
-	}
-}
-
-private struct RootStack<Content: View>: View {
-	@ViewBuilder let content: () -> Content
-
-	var body: some View {
-		NavigationStack {
-			content()
-				.navigationDestination(for: Route.self) { route in
-					switch route {
-					case .chat(let id): ChatView(id: id)
-					case .workspace(let workspace): WorkspaceView(workspace: workspace)
-					}
-				}
 		}
 	}
 }

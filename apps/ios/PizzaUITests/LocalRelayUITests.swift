@@ -70,6 +70,7 @@ final class LocalRelayUITests: XCTestCase {
 		tap("login.pizza")
 		respondToLogin()
 		tap("cloud.MacBook Pro")
+		tap("home.message")
 		tap("cloud.workspaces")
 		tap("project.ws_123456abcdef")
 		tap("cloud.approval.check")
@@ -92,6 +93,43 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertFalse(app.buttons["cloud.approval.check"].exists)
 	}
 
+	func testUnifiedNavigation() throws {
+		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
+			throw XCTSkip("Requires the local relay fixture.")
+		}
+		launch(port: port)
+		tap("login.pizza")
+		respondToLogin()
+		tap("cloud.MacBook Pro", timeout: 15)
+		XCTAssertTrue(app.buttons["session.工作区文档"].waitForExistence(timeout: 8))
+		XCTAssertTrue(app.buttons["session.发布检查"].waitForExistence(timeout: 5))
+		XCTAssertEqual(app.tabBars.buttons.count, 3)
+		let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+		shot.name = "connected"
+		shot.lifetime = .keepAlways
+		add(shot)
+		tap("session.发布检查")
+		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 8))
+		XCTAssertTrue(app.staticTexts["runtime.ts"].exists)
+		tap("拒绝")
+		XCTAssertTrue(app.staticTexts["已拒绝本次测试。"].waitForExistence(timeout: 8))
+		tap("chat.branch")
+		tap("branch.message")
+		XCTAssertTrue(app.staticTexts["新分支已就绪。"].waitForExistence(timeout: 8))
+		tap("chat.back")
+		app.tabBars.buttons["动态"].tap()
+		let denied = app.buttons.containing(NSPredicate(format: "label CONTAINS '已拒绝操作'")).firstMatch
+		XCTAssertTrue(denied.waitForExistence(timeout: 5))
+		denied.tap()
+		tap("切换会话")
+		XCTAssertTrue(app.staticTexts["已拒绝本次测试。"].waitForExistence(timeout: 8))
+		tap("chat.back")
+		app.tabBars.buttons["工作区"].tap()
+		tap("project.ws_123456abcdef")
+		tap("thread.docs")
+		XCTAssertTrue(app.staticTexts["项目文档已整理。"].waitForExistence(timeout: 8))
+	}
+
 	func testComposer() throws {
 		guard let port = ProcessInfo.processInfo.environment["PIZZA_TEST_WORKER_PORT"] else {
 			throw XCTSkip("Requires the local relay fixture.")
@@ -100,6 +138,7 @@ final class LocalRelayUITests: XCTestCase {
 		tap("login.pizza")
 		respondToLogin()
 		tap("cloud.MacBook Pro")
+		tap("home.message")
 		let field = app.textViews["cloud.composer"]
 		XCTAssertTrue(field.waitForExistence(timeout: 10))
 		XCTAssertEqual(field.label, "给 Pizza 发消息")
@@ -184,14 +223,17 @@ final class LocalRelayUITests: XCTestCase {
 			tap(english ? "Send message" : "发送消息")
 		}
 		tap("cloud.Mac mini")
+		tap("home.message")
 		send("notify")
 		tap("sharing.confirm")
 		tap("cloud.alert")
 		XCTAssertTrue(app.staticTexts["approval.command"].waitForExistence(timeout: 8))
 		XCTAssertEqual(app.staticTexts["approval.command"].label, "npm test")
 		tap(english ? "Later" : "稍后")
+		tap("cloud.switch")
 		tap(english ? "Back to My Computers" : "返回我的电脑")
 		tap("cloud.MacBook Pro")
+		tap("home.message")
 		send("push")
 		XCUIDevice.shared.press(.home)
 		let title = english ? "Approval requested" : "有操作等待审批"
@@ -227,18 +269,22 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
 		XCTAssertTrue(app.staticTexts["My Computers"].exists)
 		let usage = app.descendants(matching: .any)["cloud.usage.total"]
+		XCTAssertFalse(usage.exists)
+		tap("cloud.account")
+		app.swipeUp()
 		if ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] == "1" {
 			XCTAssertFalse(usage.exists)
 		} else {
 			XCTAssertTrue(usage.waitForExistence(timeout: 5))
 			XCTAssertTrue(usage.label.contains("14 calls"), usage.label)
 		}
-		tap("cloud.account")
+		app.swipeDown()
 		XCTAssertTrue(app.navigationBars["Account & Privacy"].waitForExistence(timeout: 5))
 		XCTAssertTrue(app.descendants(matching: .any)["settings.language"].label.contains("App Language"))
 		XCTAssertTrue(app.descendants(matching: .any)["Privacy Policy"].exists)
 		tap("Done")
 		tap("cloud.MacBook Pro")
+		tap("home.message")
 		// Computer-provided content is always verbatim, even when Pizza is in English.
 		XCTAssertTrue(app.staticTexts["这里是 MacBook Pro。需要我帮你检查最近的代码改动吗？"].waitForExistence(timeout: 5))
 		XCTAssertEqual(app.textViews["cloud.composer"].label, "Message Pizza")
@@ -260,13 +306,13 @@ final class LocalRelayUITests: XCTestCase {
 		// Consent alone never confirms a command.
 		XCTAssertTrue(app.buttons["approval.once"].waitForExistence(timeout: 5))
 		tap("Later")
-		tap("Back to My Computers")
+		tap("chat.back")
 		tap("cloud.account")
 		tap("account.sharing")
 		XCTAssertEqual(app.buttons["sharing.confirm"].label, "Withdraw Permission")
 		tap("sharing.confirm")
 		tap("Done")
-		tap("cloud.MacBook Pro")
+		tap("home.message")
 		tap("cloud.workspaces")
 		tap("project.ws_123456abcdef")
 		tap("cloud.approval.check")
@@ -288,6 +334,9 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 15))
 		XCTAssertTrue(app.staticTexts["Tom"].waitForExistence(timeout: 5))
 		let usage = app.descendants(matching: .any)["cloud.usage.total"]
+		XCTAssertFalse(usage.exists)
+		tap("cloud.account")
+		app.swipeUp()
 		if ProcessInfo.processInfo.environment["PIZZA_TEST_EMPTY"] == "1" {
 			XCTAssertFalse(usage.waitForExistence(timeout: 3))
 			XCTAssertFalse(app.staticTexts["账号用量"].exists)
@@ -295,7 +344,9 @@ final class LocalRelayUITests: XCTestCase {
 		}
 		XCTAssertTrue(usage.waitForExistence(timeout: 5))
 		XCTAssertTrue(usage.label.contains("14 次调用"))
+		tap("完成")
 		tap("cloud.MacBook Pro")
+		tap("home.message")
 		let field = app.descendants(matching: .any)["cloud.composer"]
 		XCTAssertTrue(app.staticTexts["这里是 MacBook Pro。需要我帮你检查最近的代码改动吗？"].waitForExistence(timeout: 5))
 		field.tap()
@@ -305,6 +356,7 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.staticTexts["MacBook Pro 已收到任务。"].waitForExistence(timeout: 5))
 		tap("cloud.switch")
 		tap("cloud.Mac mini")
+		tap("home.message")
 		XCTAssertTrue(app.staticTexts["这里是 Mac mini。构建环境已就绪。"].waitForExistence(timeout: 5))
 		XCTAssertFalse(app.staticTexts["MacBook Pro 已收到任务。"].exists)
 		XCTAssertFalse(app.buttons["停止任务"].exists)
@@ -312,6 +364,7 @@ final class LocalRelayUITests: XCTestCase {
 		app.typeText("on mini")
 		tap("cloud.switch")
 		tap("cloud.MacBook Pro")
+		tap("home.message")
 		XCTAssertTrue(app.buttons["停止任务"].waitForExistence(timeout: 5))
 		XCTAssertFalse(String(describing: field.value).contains("on mini"))
 		tap("停止任务")
@@ -347,6 +400,7 @@ final class LocalRelayUITests: XCTestCase {
 		XCTAssertTrue(app.staticTexts["MacBook Pro 已停止任务。"].waitForExistence(timeout: 5))
 		tap("cloud.switch")
 		tap("cloud.Mac mini")
+		tap("home.message")
 		XCTAssertTrue(app.staticTexts["这里是 Mac mini。构建环境已就绪。"].waitForExistence(timeout: 5))
 		XCTAssertEqual(field.value as? String, "on mini")
 		app.launchArguments.removeFirst()

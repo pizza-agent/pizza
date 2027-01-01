@@ -145,6 +145,32 @@ export async function testRelay(runtime, api, proof) {
 	assert.deepEqual(new Set((await hostB.next("watch")).workspaces), new Set(["main", workspaceId]));
 	hostB.send({ type: "workspaces", control: true, items: [{ id: workspaceId, name: "Project", pending: 1, cwd: "/private" }] });
 	for (const p of [phone, secondPhone]) assert.deepEqual((await p.next("workspaces")).items, [{ id: workspaceId, name: "Project", pending: 1 }]);
+	const status = { id: "status", sessionId: "projectSession", kind: "finished", at: 101, workspaceId, title: "Tests" };
+	hostB.send({ type: "workspaces", control: true, items: [{ id: workspaceId, name: "Project", running: 1 }],
+		live: [{ id: "projectSession", title: "Tests", workspaceId, details: "private" },
+			{ id: "other", title: "Other", workspaceId: "ws_000000000000" }],
+		overview: [{ ...status, cwd: "/private" }, { ...status, workspaceId: "ws_000000000000" }] });
+	for (const peer of [phone, secondPhone]) {
+		const summary = await peer.next("workspaces");
+		assert.deepEqual(summary.overview, [status]);
+		assert.deepEqual(summary.live, [{ id: "projectSession", title: "Tests", workspaceId, pending: 0, running: true }]);
+		assert.equal(summary.items[0].running, 1);
+	}
+	const step = { id: "changed", sessionId: "projectSession", kind: "file", at: 100, file: "file.ts", added: 2, removed: 1 };
+	hostB.send({ type: "snapshot", workspaceId, sessionId: "projectSession", running: false,
+		messages: [{ role: "user", text: "Question", id: "u", at: 90 }], activity: [
+			{ ...step, diff: "private", arguments: "private" }, { ...step, kind: "unknown" },
+			{ ...step, id: "path", file: "/private/secret" },
+		] });
+	const recent = await secondPhone.next("snapshot");
+	assert.deepEqual(recent.activity[0], step);
+	assert.equal(recent.activity.length, 2);
+	assert.equal(recent.activity[1].file, undefined);
+	assert.equal(recent.messages[0].id, "u");
+	secondPhone.send({ type: "fork", id: "branch", ...project, sessionId: "projectSession", eventId: "u", details: "private" });
+	const branch = await hostB.next("fork");
+	assert.equal(branch.eventId, "u");
+	assert.equal(branch.details, undefined);
 	const intent = { id: "intent", tool: "cli", detail: "npm test", risk: "moderate", category: "shell_moderate", desktopOnly: false };
 	hostB.send({ type: "snapshot", workspaceId, sessionId: "projectSession", running: true, turnId: "turn",
 		messages: [], approvals: [{ ...intent, arguments: "private" }], sessions: [{ id: "projectSession", title: "Work", pending: 1, running: true }] });

@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 enum DemoAccount: String, CaseIterable, Identifiable {
 	case tom = "Tom"
@@ -17,85 +16,135 @@ enum Computer: String, CaseIterable, Identifiable {
 
 	var id: Self { self }
 	var system: String { self == .office ? "Windows" : "macOS" }
-	var icon: String {
-		switch self {
-		case .laptop: "laptopcomputer"
-		case .mini: "macmini"
-		case .office: "desktopcomputer"
-		case .studio: "macstudio"
+}
+
+// The simulator supplies the same directory, snapshot and actions as a desktop.
+// No login, model credentials, notification permissions or real commands.
+@MainActor
+final class DemoRelay {
+	private var stores: [DemoStore]
+	private(set) var current: DemoStore?
+	private var selections: [String: UUID] = [:]
+
+	init(_ owner: DemoAccount) {
+		stores = owner == .tom ? [
+			DemoStore(computer: .laptop),
+			DemoStore(computer: .mini),
+			DemoStore(computer: .office, offline: true)
+		] : []
+	}
+
+	var computers: [CloudComputer] {
+		stores.map { .init(id: $0.id.uuidString, name: $0.computer.rawValue,
+						   system: $0.computer.system, source: $0.id.uuidString) }
+	}
+
+	func addComputer() {
+		if stores.isEmpty { stores.append(DemoStore(computer: .studio)) }
+	}
+
+	func offline(_ device: CloudComputer) -> Bool { stores.first { $0.id.uuidString == device.id }?.offline == true }
+
+	func choose(_ device: CloudComputer) { current = stores.first { $0.id.uuidString == device.id } }
+	func leave() { current = nil }
+
+	var projects: [CloudWorkspace] {
+		guard let store = current else { return [] }
+		return store.projects.map { project in
+			CloudWorkspace(id: project.rawValue, name: project.rawValue,
+				pending: store.pending.filter { store.session($0.session)?.workspace == project }.count,
+				running: store.running.filter { $0.workspace == project }.count)
 		}
 	}
-}
 
-// In-memory stand-in for the account directory. The phone never selects by display name.
-@MainActor @Observable
-final class DemoRelay {
-	private(set) var account: DemoAccount?
-	private(set) var connection: DeviceConnection?
-	private var registered: [DemoStore] = [
-		DemoStore(owner: .tom, computer: .laptop),
-		DemoStore(owner: .tom, computer: .mini),
-		DemoStore(owner: .tom, computer: .office, offline: true),
-	]
-
-	var devices: [DemoStore] { registered.filter { $0.owner == account } }
-
-	func signIn(_ user: DemoAccount) {
-		signOut()
-		account = user
+	private func rows(_ session: Session) -> [CloudActivity] {
+		guard let store = current else { return [] }
+		return store.localEvents(session).flatMap { event -> [CloudActivity] in
+			func row(_ kind: String) -> CloudActivity {
+				CloudActivity(id: event.id.uuidString, sessionId: session.id.uuidString,
+					at: Int64(event.time.timeIntervalSince1970 * 1000), kind: kind,
+					workspaceId: session.workspace == .main ? nil : session.workspace.rawValue, title: session.title)
+			}
+			switch event.body {
+			case .user: return [row("started")]
+			case .decision(let allowed): return [row(allowed ? "approved" : "denied")]
+			case .command: return [row("tool")]
+			case .stopped: return [row("stopped")]
+			case .fork: return [row("branch")]
+			case .changes(let files):
+				return files.enumerated().map { offset, file in
+					var value = row("file")
+					value.id += "-\(offset)"
+					value.file = file.name
+					value.added = file.added
+					value.removed = file.removed
+					return value
+				}
+			case .assistant where event.id == store.localEvents(session).last?.id: return [row("finished")]
+			default: return []
+			}
+		}
 	}
 
-	func signOut() {
-		connection?.close()
-		connection = nil
-		for device in devices { device.drafts.removeAll() }
-		account = nil
+	var overview: [CloudActivity] { current?.sessions.flatMap(rows) ?? [] }
+
+	func snapshot(_ project: String?) -> CloudChat {
+		guard let store = current else { preconditionFailure("Select a demo computer first") }
+		let workspace = project.flatMap(Workspace.init(rawValue:)) ?? .main
+		let sessions = store.sessions.filter { $0.workspace == workspace }
+		let key = store.id.uuidString + workspace.rawValue
+		let selected = sessions.first { $0.id == selections[key] } ?? sessions.first ?? store.main
+		selections[key] = selected.id
+		let threads = sessions.map { session in
+			let waiting = store.pending.contains { $0.session == session.id }
+			return CloudThread(id: session.id.uuidString, title: session.title,
+				running: waiting || store.running.contains { $0.id == session.id }, pending: waiting ? 1 : 0)
+		}
+		let running = threads.contains { $0.id == selected.id.uuidString && $0.running }
+		let approvals = store.pending.compactMap { event -> CloudApproval? in
+			guard event.session == selected.id, case .approval(let command) = event.body else { return nil }
+			return CloudApproval(id: event.id.uuidString, tool: "cli", risk: "moderate",
+				category: "shell_moderate", detail: command, desktopOnly: false)
+		}
+		let messages = store.localEvents(selected).compactMap { event -> CloudChat.Message? in
+			let role: String
+			let text: String
+			switch event.body {
+			case .user(let value): (role, text) = ("user", value)
+			case .assistant(let value): (role, text) = ("assistant", value)
+			default: return nil
+			}
+			return .init(role: role, text: text, id: event.id.uuidString,
+				at: Int64(event.time.timeIntervalSince1970 * 1000))
+		}
+		return CloudChat(sessions: threads, approvals: approvals, messages: messages, sessionId: selected.id.uuidString,
+			running: running, turnId: running ? store.localEvents(selected).last?.id.uuidString : nil,
+			activity: sessions.flatMap(rows).sorted { $0.at > $1.at })
 	}
 
-	// This action belongs to the simulated computer. A real phone only discovers it.
-	func desktopSignIn(as user: DemoAccount, computer: Computer) {
-		guard registered.allSatisfy({ $0.computer != computer || $0.owner != user }) else { return }
-		registered.append(DemoStore(owner: user, computer: computer))
-	}
-
-	func select(_ device: DemoStore) {
-		guard devices.contains(where: { $0 === device }), connection?.device !== device else { return }
-		connection?.close()
-		connection = DeviceConnection(device)
-	}
-}
-
-// Every selection has its own lifetime, even when switching A → B → A.
-// A stale view can never retarget its command to the current computer.
-@MainActor @Observable
-final class DeviceConnection {
-	let id = UUID()
-	let device: DemoStore
-	private var active = true
-
-	fileprivate init(_ device: DemoStore) { self.device = device }
-	fileprivate func close() { active = false }
-
-	var canSend: Bool { active && !device.offline }
-
-	func send(_ sessionID: UUID) {
-		guard canSend, let session = device.session(sessionID) else { return }
-		device.send(in: session)
-	}
-
-	func stop(_ sessionID: UUID) {
-		guard canSend, let session = device.session(sessionID) else { return }
-		device.stop(session)
-	}
-
-	func resolve(_ intentID: UUID, allow: Bool) {
-		guard canSend, let event = device.pending.first(where: { $0.id == intentID }) else { return }
-		device.resolve(event, allow: allow)
-	}
-
-	func fork(_ sessionID: UUID, at eventID: UUID) -> UUID? {
-		guard canSend, let session = device.session(sessionID),
-			let event = device.transcript(session).first(where: { $0.id == eventID }) else { return nil }
-		return device.fork(session, at: event)?.id
+	func perform(_ fields: [String: String], in chat: CloudChat) -> Bool {
+		guard let store = current, !store.offline,
+			let session = store.sessions.first(where: { $0.id.uuidString == chat.sessionId }) else { return false }
+		let key = store.id.uuidString + session.workspace.rawValue
+		guard selections[key] == session.id else { return false }
+		switch fields["type"] {
+		case "prompt":
+			guard let text = fields["text"] else { return false }
+			return store.send(text, in: session)
+		case "stop": store.stop(session)
+		case "decision":
+			guard let event = store.pending.first(where: { $0.session == session.id && $0.id.uuidString == fields["intentId"] }) else { return false }
+			store.resolve(event, allow: fields["decision"] == "allow")
+		case "activate":
+			guard let target = store.sessions.first(where: { $0.id.uuidString == fields["targetId"] && $0.workspace == session.workspace }) else { return false }
+			selections[key] = target.id
+		case "create": selections[key] = store.create(in: session.workspace).id
+		case "fork":
+			guard let event = store.localEvents(session).first(where: { $0.id.uuidString == fields["eventId"] }),
+				  let fork = store.fork(session, at: event) else { return false }
+			selections[key] = fork.id
+		default: return false
+		}
+		return true
 	}
 }

@@ -138,10 +138,10 @@ export class MobileHost {
 	private async refreshWorkspaces(watch: Set<string>) {
 		const directory = this.directory;
 		if (!directory || !watch.size || watch !== this.watching || !this.authorized?.()) return;
-		const { items, mainPending } = await directory.list();
+		const { items, mainPending, overview, live } = await directory.list();
 		if (watch !== this.watching || !this.authorized?.()) return;
 		// Existing relays and iOS versions expect this capability on the wire.
-		this.sendChanged("directory", { type: "workspaces", control: true, items, mainPending });
+		this.sendChanged("directory", { type: "workspaces", control: true, items, mainPending, overview, live });
 		await Promise.all([...watch].filter(id => id !== "main").map(async workspaceId => {
 			let reply: MobileReply | undefined;
 			try {
@@ -195,7 +195,7 @@ export class MobileHost {
 		if (this.recent.has(msg.id)) return result("stale");
 		this.recent.add(msg.id);
 		if (this.recent.size > 256) this.recent.delete(this.recent.values().next().value!);
-		if (!["prompt", "stop", "decision", "activate", "create"].includes(String(msg.type))) return result("invalid");
+		if (!["prompt", "stop", "decision", "activate", "create", "fork"].includes(String(msg.type))) return result("invalid");
 		const request = msg as unknown as MobileRequest;
 		try {
 			if (workspaceId === "main") {

@@ -1,193 +1,123 @@
 import SwiftUI
 
-struct ChatView: View {
-	@Environment(DemoStore.self) private var store
-	@Environment(DeviceConnection.self) private var connection
-	let id: UUID
-	@State private var review: SessionEvent?
-	@State private var showBranches = false
-	@State private var forkID: UUID?
-	@State private var composing = false
+var taskSummaryPrompt: String {
+	String(localized: "Summarize the tasks running or waiting for me on this computer.")
+}
+
+struct Transcript: View {
+	@Environment(CloudClient.self) private var cloud
+	let chat: CloudChat
+	@Binding var composing: Bool
+
+	private enum Entry {
+		case message(CloudChat.Message)
+		case activity(CloudActivity)
+
+		var at: Int64 {
+			switch self {
+			case .message(let item): item.at ?? 0
+			case .activity(let item): item.at
+			}
+		}
+	}
+
+	private var entries: [Entry] {
+		let messages = chat.messages.map(Entry.message)
+		let changes = (chat.activity ?? []).reversed().filter {
+			$0.sessionId == chat.sessionId && !["started", "finished"].contains($0.kind)
+				&& $0.at >= (chat.messages.first?.at ?? 0)
+		}.map(Entry.activity)
+		return (messages + changes).sorted { $0.at < $1.at }
+	}
 
 	var body: some View {
-		if let session = store.session(id) {
-			MessageTimeline(revision: store.localEvents(session).last?.id, composing: $composing) {
-				if session.id == store.main.id {
-					PizzaPet(smiling: true).frame(width: 90, height: 90)
-						.frame(maxWidth: .infinity)
-				}
-				ForEach(store.transcript(session)) { event in
-					message(event, in: session)
-				}
-				if session.id == store.main.id && store.localEvents(session).count == 1 && (store.drafts[id] ?? "").isEmpty {
-					Button {
-						store.drafts[id] = String(localized: "Summarize my tasks")
-						connection.send(id)
-					} label: {
-						Label("Summarize tasks", systemImage: "list.bullet")
-							.font(.subheadline.bold())
-							.padding(.horizontal, 17).frame(minHeight: 44)
-							.background(.orange.opacity(0.10), in: Capsule())
-					}
-					.disabled(store.offline)
-				}
+		let lines = entries
+		MessageTimeline(revision: "\(lines.count)/\(chat.messages.last?.id ?? chat.messages.last?.text ?? "")", composing: $composing) {
+			if lines.isEmpty {
+				VStack(spacing: 14) {
+					PizzaPet().frame(width: 68, height: 68)
+					Text("Send a task to Pizza on this computer.").foregroundStyle(.secondary)
+				}.frame(maxWidth: .infinity).padding(.top, 60)
 			}
-			.safeAreaInset(edge: .bottom, spacing: 0) { composer(session) }
-			.navigationBarTitleDisplayMode(.inline)
-			.toolbar(.visible, for: .navigationBar)
-			.toolbar(.hidden, for: .tabBar)
-			.toolbar {
-				ToolbarItem(placement: .principal) {
-					VStack(spacing: 1) {
-						Text(session.title).font(.headline).lineLimit(1)
-						ComputerButton(compact: true)
-					}
-				}
-				if session.id != store.main.id {
-					ToolbarItem(placement: .topBarTrailing) {
-						Button("Branch", systemImage: "arrow.triangle.branch") {
-							showBranches = true
+			ForEach(Array(lines.enumerated()), id: \.offset) { _, entry in
+				switch entry {
+				case .message(let item):
+					if item.role == "user" {
+						HStack {
+							Spacer(minLength: 34)
+							Text(verbatim: item.text).textSelection(.enabled).lineSpacing(4).padding(14)
+								.background(headerColor, in: RoundedRectangle(cornerRadius: 18))
 						}
-						.disabled(!connection.canSend)
-					}
-				}
-			}
-			.sheet(item: $review) { event in ReviewView(event: event) }
-			.sheet(isPresented: $showBranches) {
-				NavigationStack {
-					List {
-						Section("Choose the last message to keep") {
-							ForEach(store.transcript(session)) { event in
-								switch event.body {
-								case .user, .assistant:
-									Button {
-										forkID = connection.fork(id, at: event.id)
-										showBranches = false
-									} label: {
-										VStack(alignment: .leading, spacing: 6) {
-											Text(event.author).font(.caption.bold()).foregroundStyle(Color.brand)
-											Text(event.summary).lineLimit(3)
-										}
-									}
-									.foregroundStyle(.primary)
-								default: EmptyView()
-								}
-							}
+					} else {
+						HStack(alignment: .top, spacing: 7) {
+							PizzaPet().frame(width: 33, height: 33)
+							Text(verbatim: item.text).textSelection(.enabled).lineSpacing(5).padding(.top, 4)
 						}
 					}
-					.navigationTitle("Branch Conversation")
-					.navigationBarTitleDisplayMode(.inline)
-					.toolbar {
-						ToolbarItem(placement: .cancellationAction) {
-							Button("Cancel") { showBranches = false }
-						}
-					}
-				}
-				.presentationDetents([.medium, .large])
-			}
-			.navigationDestination(item: $forkID) { ChatView(id: $0) }
-		}
-	}
-
-	@ViewBuilder private func message(_ event: SessionEvent, in session: Session) -> some View {
-		switch event.body {
-		case .user(let text):
-			Text(text)
-				.lineSpacing(3)
-				.textSelection(.enabled)
-				.padding(.horizontal, 16).padding(.vertical, 12)
-				.background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 20))
-				.padding(.leading, 38)
-				.frame(maxWidth: .infinity, alignment: .trailing)
-		case .assistant, .report:
-			VStack(alignment: .leading, spacing: 7) {
-				HStack(spacing: 5) {
-					PizzaPet().frame(width: 29, height: 29)
-					Text("Pizza").font(.system(.headline, design: .rounded, weight: .bold))
-					RelativeTime(date: event.time)
-				}
-				Text(event.summary).lineSpacing(5).textSelection(.enabled)
-				if case .report(let tasks) = event.body {
-					ForEach(tasks) { task in
-						NavigationLink(value: Route.chat(task.id)) {
-							HStack(spacing: 12) {
-								WorkspaceIcon(workspace: task.session.workspace)
-								VStack(alignment: .leading, spacing: 4) {
-									Text(task.session.title).font(.headline).multilineTextAlignment(.leading)
-									Text(task.needsApproval ? String(localized: "Needs approval") : String(localized: "In progress"))
-										.font(.footnote)
-										.foregroundStyle(task.needsApproval ? Color.brand : .success)
-								}
-								Spacer()
-								Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-							}
-							.padding(10)
-							.background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
-						}
-						.buttonStyle(.plain)
-						.accessibilityIdentifier("report.\(task.session.title)")
-					}
+				case .activity(let event):
+					HStack(spacing: 9) {
+						Image(systemName: event.icon).foregroundStyle(event.tint)
+						Text(event.label).lineLimit(2)
+						ChangeCount(event: event)
+					}.font(.subheadline).foregroundStyle(.secondary).padding(.leading, 40)
 				}
 			}
-		case .command(let command, let result):
-			DisclosureGroup {
-				Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-					.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-			} label: {
-				Label(result, systemImage: "checkmark.circle").foregroundStyle(.secondary)
-			}
-			.font(.subheadline).tint(.secondary)
-		case .changes(let files):
-			DisclosureGroup {
-				ForEach(files) { file in FileDiff(file: file, expanded: false) }
-			} label: {
+			if chat.running && cloud.approvals.isEmpty {
 				HStack {
-					Image(systemName: "doc.on.doc").foregroundStyle(.secondary)
-					ChangeCount(files: files)
+					ProgressView().controlSize(.small)
+					Text("In progress").font(.subheadline).foregroundStyle(.secondary)
+				}.padding(.leading, 40)
+			}
+			if cloud.workspace == nil, !chat.running {
+				if chat.messages.last(where: { $0.role == "user" })?.text == taskSummaryPrompt {
+					ForEach(cloud.tasks.filter { $0.project != nil && ($0.running || $0.pending > 0) }) { item in
+						Button {
+							cloud.visit(item.project, session: item.threadID, reviewPending: item.pending > 0,
+								list: item.threadID == nil && item.pending == 0)
+						} label: { TaskRow(item: item) }
+						.buttonStyle(.plain).disabled(cloud.waiting || !cloud.connected)
+						.accessibilityIdentifier("summary." + item.title)
+					}
 				}
+				Button {
+					if let key = cloud.draftKey, cloud.draft(for: key).isEmpty {
+						cloud.editDraft(taskSummaryPrompt, for: key)
+					}
+					composing = true
+				} label: {
+					Label("Summarize tasks", systemImage: "list.bullet").font(.subheadline.weight(.medium))
+				}
+				.disabled(cloud.draftKey.map { !cloud.draft(for: $0).isEmpty } ?? true)
 			}
-			.tint(.secondary)
-		case .running(let text):
-			if store.localEvents(session).last?.id == event.id {
-				Label(text, systemImage: "waveform").font(.callout).foregroundStyle(Color.success)
-			}
-		case .approval(_, let command, _):
-			if store.pending.contains(where: { $0.id == event.id }) && event.session == session.id {
-				ApprovalCard(event: event) { review = event }
-			} else {
-				Text(command).font(.system(.subheadline, design: .monospaced))
-					.foregroundStyle(.secondary)
-			}
-		case .decision(_, let allowed):
-			Label(event.summary, systemImage: allowed ? "checkmark.circle.fill" : "xmark.circle")
-				.font(.callout).foregroundStyle(allowed ? Color.success : .secondary)
-		case .stopped, .fork:
-			Text(event.summary).font(.footnote).foregroundStyle(.secondary)
-				.frame(maxWidth: .infinity)
 		}
-	}
-
-	private func composer(_ session: Session) -> some View {
-		let draft = Binding(get: { store.drafts[id] ?? "" }, set: { store.drafts[id] = $0 })
-		let isRunning = store.running.contains { $0.id == id }
-		let pending = store.pending.contains { $0.session == id }
-
-		return VStack(spacing: 0) {
-			if store.offline { OfflineBanner() }
-			MessageComposer(
-				text: draft, focused: $composing, identifier: "composer",
-				destination: store.computer.rawValue + " · " + session.title,
-				connected: connection.canSend, running: isRunning, pendingApproval: pending,
-				waiting: false, sending: false,
-				send: { connection.send(id) }, stop: pending ? nil : { connection.stop(id) }
-			)
-		}
+		.id(chat.sessionId)
 	}
 }
 
-private extension SessionEvent {
-	var author: String {
-		if case .user = body { return String(localized: "You") }
-		return "Pizza"
+struct BranchPicker: View {
+	@Environment(CloudClient.self) private var cloud
+	@Environment(\.dismiss) private var dismiss
+	let chat: CloudChat
+	var body: some View {
+		NavigationStack {
+			List {
+				Section {
+					ForEach(chat.messages.filter { $0.role == "user" && $0.id != nil }, id: \.id) { message in
+						Button {
+							guard let id = message.id, cloud.chat?.sessionId == chat.sessionId else { return }
+							cloud.fork(id)
+							dismiss()
+						} label: {
+							Text(verbatim: message.text).foregroundStyle(.primary).lineLimit(4).padding(.vertical, 6)
+						}.accessibilityIdentifier("branch.message")
+					}
+				} footer: {
+					Text("Choose a message to start a separate conversation on your computer. The original stays intact.")
+				}
+			}
+			.disabled(!cloud.connected || cloud.waiting || cloud.chat?.sessionId != chat.sessionId || cloud.chat?.running != false)
+			.navigationTitle("Branch").navigationBarTitleDisplayMode(.inline)
+			.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+		}
 	}
 }
