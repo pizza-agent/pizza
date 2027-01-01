@@ -76,54 +76,14 @@ private struct RelayFrame: Decodable {
 	let id: String?
 }
 
-struct CloudProfile: Decodable {
-	struct Usage: Decodable {
-		struct Row: Decodable {
-			let day: String
-			let slot: Int?
-			let calls, input, output, cacheRead, cacheWrite: Int
-		}
-		let rows: [Row]
-	}
-	let user: PizzaUser
-	let revision: Int
-	let usage: Usage
-
-	struct Day: Identifiable {
-		let id: Date
-		var calls = 0
-		var tokens = 0
-	}
-
-	var week: [Day] {
-		let calendar = Calendar.current
-		let today = calendar.startOfDay(for: Date())
-		let start = calendar.date(byAdding: .day, value: -6, to: today)!
-		let end = calendar.date(byAdding: .day, value: 1, to: today)!
-		let formatter = DateFormatter()
-		formatter.locale = Locale(identifier: "en_US_POSIX")
-		formatter.timeZone = TimeZone(secondsFromGMT: 0)
-		formatter.dateFormat = "yyyy-MM-dd"
-		var days = (0..<7).map { Day(id: calendar.date(byAdding: .day, value: $0, to: start)!) }
-		let legacy = formatter.copy() as! DateFormatter
-		legacy.timeZone = calendar.timeZone
-		for row in usage.rows {
-			guard let day = (row.slot == nil ? legacy : formatter).date(from: row.day) else { continue }
-			let instant = day.addingTimeInterval(Double(row.slot ?? 0) * 900)
-			if instant >= start && instant < end,
-				let index = days.firstIndex(where: { calendar.isDate($0.id, inSameDayAs: instant) }) {
-				days[index].calls += row.calls
-				days[index].tokens += row.input + row.output + row.cacheRead + row.cacheWrite
-			}
-		}
-		return days.contains { $0.calls > 0 || $0.tokens > 0 } ? days : []
-	}
-}
-
 @MainActor @Observable
 final class CloudClient {
 	private(set) var user: PizzaUser?
-	private(set) var profile: CloudProfile?
+	private var profileRevision = 0
+	private var syncingToken: String?
+	private var usageUpdatedAt = Date.distantPast
+	private(set) var usage: UsageReport?
+	private(set) var usageSyncFailed = false
 	private(set) var signingIn = false
 	private(set) var deleting = false
 	private(set) var deletedAccount = false
@@ -155,6 +115,7 @@ final class CloudClient {
 		guard credentials == nil, !signingIn else { return }
 		let relay = DemoRelay(account)
 		demo = relay
+		usage = account == .tom ? DemoRelay.sampleUsage() : nil
 		user = PizzaUser(id: "demo-" + account.rawValue, displayName: account.rawValue)
 		online = true
 		notice = nil
@@ -512,7 +473,11 @@ final class CloudClient {
 		seenAlerts.removeAll()
 		review = nil
 		user = nil
-		profile = nil
+		profileRevision = 0
+		usage = nil
+		usageUpdatedAt = .distantPast
+		usageSyncFailed = false
+		syncingToken = nil
 		selected = nil
 		workspace = nil
 		supportsWorkspaces = false
@@ -535,19 +500,29 @@ final class CloudClient {
 		}
 	}
 
+	func refreshUsageIfNeeded() async {
+		guard Date.now.timeIntervalSince(usageUpdatedAt) >= 30 else { return }
+		await sync()
+	}
+
 	func sync() async {
-		guard !deleting, let token = credentials?.token else { return }
+		guard !deleting, let token = credentials?.token, syncingToken != token else { return }
+		syncingToken = token
+		defer { if syncingToken == token { syncingToken = nil } }
 		do {
 			let data = try await AccountAPI.post("sync", ["events": [], "slots": true, "summary": true], token: token)
 			let updated = try JSONDecoder().decode(CloudProfile.self, from: data)
 			guard credentials?.token == token, updated.user.id == user?.id,
-				updated.revision >= (profile?.revision ?? 0) else { return }
-			profile = updated
+				updated.revision >= profileRevision else { return }
+			profileRevision = updated.revision
+			usage = UsageReport(rows: updated.usage.rows)
+			usageUpdatedAt = .now
+			usageSyncFailed = false
 			user = updated.user
 		} catch LoginError.expired {
 			if credentials?.token == token { logout(expired: true) }
 		} catch {
-			if credentials?.token == token && profile == nil { notice = String(localized: "Couldn’t sync usage. Pull down to refresh.") }
+			if credentials?.token == token && !Task.isCancelled { usageSyncFailed = true }
 		}
 	}
 
@@ -592,7 +567,7 @@ final class CloudClient {
 				write(["type": "ping"])
 			}
 		}
-		if profile == nil { Task { await sync() } }
+		Task { await sync() }
 	}
 
 	func disconnect() {

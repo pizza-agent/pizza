@@ -105,13 +105,16 @@ async function start(name, greeting) {
 	};
 	if (!hosts.length) await account("rename", { displayName: "Tom" });
 	const now = Date.now();
-	const week = [85, 18, 56, 124, 42, 75, 95];
-	if (!process.argv.includes("--empty")) await account("sync", { events: week.map((value, index) => {
-		const time = now - (6 - index) * 86400000;
+	const days = [4, 85, 18, 56, 124, 42, 75, 95];
+	if (!process.argv.includes("--empty")) await account("sync", { events: days.map((value, index) => {
+		const time = now - (days.length - 1 - index) * 86400000;
+		const input = value * (name === "Mac mini" ? 65 : 135);
 		return {
 			id: createHash("sha256").update(name + index).digest("hex"),
 			at: Math.floor(time / 86400000) * 86400000, slot: Math.floor((time % 86400000) / 900000),
-			provider: "test", model: "test", input: value * 100, output: value * 20, cacheRead: value * 10, cacheWrite: 0, cost: 0,
+			provider: name === "Mac mini" ? "Anthropic" : "OpenAI",
+			model: name === "Mac mini" ? "claude-sonnet-4-5" : "gpt-5.2",
+			input, output: value * 20, cacheRead: value * 10, cacheWrite: 0, cost: value * 0.001,
 		};
 	}) });
 	const messages = [{ role: "assistant", text: greeting }];

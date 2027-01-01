@@ -56,6 +56,10 @@ struct CloudAccountView: View {
 				Section {
 					Label(cloud.user?.displayName ?? "Pizza", systemImage: "person.crop.circle")
 						.font(.headline)
+					UsageLink(compact: true)
+					if cloud.usageSyncFailed {
+						Text("Couldn’t sync usage. Pull down to refresh.").font(.footnote).foregroundStyle(.secondary)
+					}
 				} footer: {
 					if cloud.isDemo {
 						Text("This demo uses sample data on this iPhone. It never connects to your computer or runs commands.")
@@ -115,10 +119,8 @@ struct CloudAccountView: View {
 						Text("Projects, conversations and settings on your computers will stay intact. If you used Sign in with Apple, you can also stop using Pizza in Settings → Apple Account → Sign in with Apple.")
 					}
 				}
-				if let days = cloud.profile?.week, !days.isEmpty {
-					Section { CloudUsageView(days: days).listRowInsets(EdgeInsets()) }
-				}
 			}
+			.refreshable { await cloud.sync() }
 			.navigationTitle("Account & Privacy")
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar {

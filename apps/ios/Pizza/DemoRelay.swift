@@ -34,6 +34,22 @@ final class DemoRelay {
 		] : []
 	}
 
+	static func sampleUsage() -> UsageReport? {
+		let date = DateFormatter()
+		date.locale = Locale(identifier: "en_US_POSIX")
+		date.dateFormat = "yyyy-MM-dd"
+		let calls = [12, 21, 8, 0, 14, 32, 19, 28, 13, 35, 22, 47, 31, 39]
+		var rows: [CloudProfile.Usage.Row] = []
+		for (offset, count) in calls.reversed().enumerated() where count > 0 {
+			guard let day = Calendar.current.date(byAdding: .day, value: -offset, to: .now) else { continue }
+			for (provider, model, n) in [("OpenAI", "gpt-5.2", count * 2 / 3), ("Anthropic", "claude-sonnet-4-5", count - count * 2 / 3)] {
+				rows.append(.init(day: date.string(from: day), slot: nil, provider: provider, model: model,
+					calls: n, input: n * 1843, output: n * 478, cacheRead: n * 2615, cacheWrite: 0, cost: Double(n) * 0.013))
+			}
+		}
+		return UsageReport(rows: rows)
+	}
+
 	var computers: [CloudComputer] {
 		stores.map { .init(id: $0.id.uuidString, name: $0.computer.rawValue,
 						   system: $0.computer.system, source: $0.id.uuidString) }
