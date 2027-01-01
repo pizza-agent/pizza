@@ -1,45 +1,127 @@
 import SwiftUI
 
+private struct ActivityEntry: Identifiable {
+	let event: CloudActivity
+	let workspace: String
+	var files: [CloudActivity]
+	var id: String { event.id }
+
+	static func entries(_ events: [CloudActivity], workspaces: [CloudWorkspace], query: String) -> [Self] {
+		let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		var result: [Self] = []
+		for event in events where event.kind != "started" && event.kind != "tool" {
+			let name = workspaces.first { $0.id == event.workspaceId }?.name ?? String(localized: "Main Assistant")
+			guard term.isEmpty || [name, event.title ?? "", event.label].contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { continue }
+			// Keep separate workspaces and turns distinct even when file names coincide.
+			if event.kind == "file", let last = result.last?.event, last.kind == "file",
+				event.workspaceId == last.workspaceId, event.sessionId == last.sessionId,
+				event.at == last.at {
+				result[result.count - 1].files.append(event)
+			} else {
+				result.append(Self(event: event, workspace: name, files: event.kind == "file" ? [event] : []))
+			}
+		}
+		return result
+	}
+}
+
 struct ActivityView: View {
 	@Environment(CloudClient.self) private var cloud
+	@State private var filter = BrowserFilter()
 
 	var body: some View {
-		let events = cloud.activity.filter { !["tool", "started"].contains($0.kind) }
-		ScrollView {
-			VStack(alignment: .leading, spacing: 0) {
-				Text("Activity").font(.largeTitle.bold()).padding(.bottom, 14)
-				if events.isEmpty {
-					ContentUnavailableView("No activity yet", systemImage: "clock",
-						description: Text("Task results and file changes on this computer will appear here."))
-				}
-				ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
-					if index == 0 || !Calendar.current.isDate(events[index - 1].date, inSameDayAs: event.date) {
-						Text(event.date.formatted(date: .abbreviated, time: .omitted))
-							.font(.subheadline.bold()).foregroundStyle(.secondary).padding(.vertical, 10)
+		let term = filter.term
+		let entries = ActivityEntry.entries(cloud.activity, workspaces: cloud.workspaces, query: term)
+		let days = Dictionary(grouping: entries) { Calendar.current.startOfDay(for: $0.event.date) }
+		VStack(spacing: 0) {
+			BrowserHeading(title: "Activity", prompt: "Search activity", filter: $filter)
+			ScrollView {
+				LazyVStack(alignment: .leading, spacing: 22) {
+					if entries.isEmpty {
+						if term.isEmpty {
+							ContentUnavailableView("No activity yet", systemImage: "clock",
+								description: Text("Task results and file changes on this computer will appear here."))
+						} else {
+							ContentUnavailableView.search(text: term)
+						}
 					}
-					let project = cloud.workspaces.first { $0.id == event.workspaceId }
-					Button { cloud.visit(project, session: event.sessionId) } label: {
-						HStack(alignment: .top, spacing: 14) {
-							Image(systemName: event.icon)
-								.foregroundStyle(event.tint).font(.title3).frame(width: 26)
-							VStack(alignment: .leading, spacing: 5) {
-								HStack {
-									Text(event.label).font(.body.weight(.medium)).lineLimit(2)
-									ChangeCount(event: event)
-									Spacer(minLength: 2)
-									Text(event.date, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+					ForEach(days.keys.sorted(by: >), id: \.self) { date in
+						let group = days[date] ?? []
+						VStack(alignment: .leading, spacing: 0) {
+							Text(dayLabel(date)).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+								.padding(.bottom, 16).accessibilityAddTraits(.isHeader)
+							ForEach(group) { entry in
+								let event = entry.event
+								Button {
+									let project = cloud.workspaces.first { $0.id == event.workspaceId }
+									cloud.visit(project, session: event.sessionId)
+								} label: {
+									ActivityRow(entry: entry, last: entry.id == group.last?.id)
 								}
-								let title = event.title.flatMap { $0.isEmpty ? nil : $0 }
-								Text([project?.name ?? String(localized: "Main Assistant"), title].compactMap { $0 }.joined(separator: " · "))
-									.font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+								.buttonStyle(.plain).disabled(!cloud.connected || cloud.waiting)
 							}
-						}.padding(.vertical, 12).contentShape(Rectangle())
-					}.buttonStyle(.plain).disabled(!cloud.connected || cloud.waiting)
-					Divider().padding(.leading, 40)
+						}
+					}
+				}.padding(.horizontal, 21).padding(.bottom, 22)
+			}
+			.scrollDismissesKeyboard(.interactively)
+			.refreshable { await cloud.refresh() }
+		}.background(Color.desk)
+	}
+
+	private func dayLabel(_ date: Date) -> String {
+		if Calendar.current.isDateInToday(date) { return String(localized: "Today") }
+		if Calendar.current.isDateInYesterday(date) { return String(localized: "Yesterday") }
+		return date.formatted(date: .abbreviated, time: .omitted)
+	}
+}
+
+private struct ActivityRow: View {
+	let entry: ActivityEntry
+	let last: Bool
+
+	var body: some View {
+		let event = entry.event
+		HStack(alignment: .top, spacing: 14) {
+			Image(systemName: event.icon).font(.body.weight(.medium))
+				.foregroundStyle(event.tint)
+				.frame(width: 22, height: 22).accessibilityHidden(true)
+			VStack(alignment: .leading, spacing: 6) {
+				HStack(alignment: .firstTextBaseline, spacing: 10) {
+					Text(verbatim: event.title.flatMap { $0.isEmpty ? nil : $0 } ?? entry.workspace)
+						.font(.body.weight(.semibold)).lineLimit(2)
+					Spacer(minLength: 0)
+					Text(event.date, style: .time).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
 				}
-			}.padding(.horizontal, 22).padding(.bottom, 30).frame(maxWidth: .infinity, alignment: .leading)
+				HStack(spacing: 6) {
+					if let title = event.title, !title.isEmpty && title != entry.workspace {
+						Text(verbatim: entry.workspace).lineLimit(1).truncationMode(.middle)
+						Text(verbatim: "·")
+					}
+					if entry.files.isEmpty { Text(verbatim: event.label) }
+					else { Text("File changes") }
+				}.font(.subheadline).foregroundStyle(.secondary)
+				if !entry.files.isEmpty {
+					VStack(spacing: 10) {
+						ForEach(entry.files) { file in
+							HStack {
+								Text(verbatim: file.label).font(.footnote.monospaced()).lineLimit(1).truncationMode(.middle)
+								Spacer()
+								ChangeCount(event: file)
+							}
+						}
+					}.padding(12).background(Color.paper, in: RoundedRectangle(cornerRadius: 12)).padding(.top, 4)
+				}
+			}
 		}
-		.refreshable { await cloud.refresh() }
+		.padding(.bottom, 26)
+		.background(alignment: .leading) {
+			if !last {
+				Rectangle().fill(.secondary.opacity(0.23))
+					.frame(width: 1).padding(.leading, 10.5).padding(.top, 27).padding(.bottom, 5)
+			}
+		}
+		.contentShape(Rectangle())
 	}
 }
 

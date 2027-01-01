@@ -38,6 +38,7 @@ final class PizzaUITests: XCTestCase {
 		capture("home")
 		tap("cloud.usage")
 		XCTAssertTrue(app.staticTexts["演示模式下显示的是示例用量。"].waitForExistence(timeout: 5))
+		XCTAssertTrue(app.descendants(matching: .any)["usage.scope"].exists)
 		capture("demo-usage")
 		tap("usage.done")
 		XCTAssertEqual(app.tabBars.buttons.count, 3)
@@ -52,6 +53,12 @@ final class PizzaUITests: XCTestCase {
 		app.tabBars.buttons["动态"].tap()
 		XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS '已允许操作'")).firstMatch.waitForExistence(timeout: 4))
 		capture("activity")
+		tap("browser.search")
+		XCTAssertTrue(app.textFields["browser.query"].waitForExistence(timeout: 4))
+		app.typeText("restore.ts")
+		XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS 'restore.ts'")).firstMatch.waitForExistence(timeout: 4))
+		XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS 'restore.test.ts'")).firstMatch.exists)
+		tap("browser.cancel")
 	}
 
 	func testLanguageAndSummary() {
@@ -92,6 +99,8 @@ final class PizzaUITests: XCTestCase {
 		XCTAssertTrue(app.buttons["project.pizza"].waitForExistence(timeout: 4))
 		capture("projects")
 		tap("project.pizza")
+		XCTAssertTrue(app.buttons["cloud.create"].waitForExistence(timeout: 4))
+		capture("sessions")
 		tap("cloud.create")
 		XCTAssertTrue(app.descendants(matching: .any)["cloud.composer"].waitForExistence(timeout: 5))
 		tap("chat.back")
@@ -101,6 +110,8 @@ final class PizzaUITests: XCTestCase {
 	func testSwitchComputers() {
 		enterLaptop()
 		tap("cloud.switch")
+		XCTAssertTrue(app.buttons["cloud.Mac mini"].waitForExistence(timeout: 4))
+		capture("computers")
 		tap("cloud.Mac mini")
 		XCTAssertFalse(app.buttons["session.修复会话恢复问题"].exists)
 		tap("session.构建 macOS 安装包")
@@ -109,6 +120,35 @@ final class PizzaUITests: XCTestCase {
 		tap("cloud.switch")
 		tap("cloud.MacBook Pro")
 		XCTAssertTrue(app.buttons["session.修复会话恢复问题"].waitForExistence(timeout: 4))
+	}
+
+	func testSearchLists() {
+		enterLaptop()
+		tap("browser.search")
+		let field = app.textFields["browser.query"]
+		XCTAssertTrue(field.waitForExistence(timeout: 5))
+		app.typeText("HERTZ")
+		XCTAssertTrue(app.buttons["session.排查告警重复推送"].exists)
+		XCTAssertFalse(app.buttons["session.修复会话恢复问题"].exists)
+		tap("browser.cancel")
+		XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+		XCTAssertTrue(app.buttons["session.修复会话恢复问题"].waitForExistence(timeout: 4))
+		app.tabBars.buttons["工作区"].tap()
+		XCTAssertTrue(app.buttons["project.pizza"].waitForExistence(timeout: 4))
+		tap("browser.search")
+		XCTAssertTrue(field.waitForExistence(timeout: 4))
+		app.typeText("web")
+		XCTAssertTrue(app.buttons["project.pizza-web"].exists)
+		XCTAssertFalse(app.buttons["project.pizza"].exists)
+		tap("browser.cancel")
+		tap("project.pizza")
+		XCTAssertTrue(app.buttons["cloud.create"].waitForExistence(timeout: 4))
+		XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'thread.'")).count, 2)
+		field.tap()
+		app.typeText("missing")
+		XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'thread.'")).count, 0)
+		tap("browser.clear")
+		XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'thread.'")).count, 2)
 	}
 
 	func testOfflineDraft() {

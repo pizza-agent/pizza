@@ -19,22 +19,40 @@ struct UsageLink: View {
 	@Environment(CloudClient.self) private var cloud
 	@Environment(\.dynamicTypeSize) private var type
 	@State private var presented = false
-	var compact = false
+	enum Placement { case directory, bar, account }
+	var placement: Placement = .directory
+	private var inBar: Bool { placement == .bar }
 
 	var body: some View {
 		if let report = cloud.usage {
 			let range = report.defaultRange
 			let total = report.summary(last: range).total
 			Button { presented = true } label: {
-				HStack(spacing: 12) {
-					if compact {
+				HStack(spacing: inBar ? 8 : 12) {
+					if inBar {
+						if cloud.usageSyncFailed {
+							Image(systemName: "icloud.slash").foregroundStyle(.secondary)
+						} else if type <= .xLarge {
+							sparkline(report.days.suffix(range), calls: total.tokens == 0)
+						}
+						VStack(alignment: .leading, spacing: 2) {
+							Text(range == 7 ? "All computers · 7d" : "All computers · 30d")
+								.font(.caption2).foregroundStyle(.secondary)
+							HStack(spacing: 4) {
+								if total.tokens > 0 {
+									Text(total.tokens, format: .number.notation(.compactName).precision(.significantDigits(1...3)))
+									Text("Tokens")
+								} else { Text(total.callCount) }
+							}.font(.footnote.weight(.semibold)).monospacedDigit()
+						}.lineLimit(1).minimumScaleFactor(0.7)
+					} else if placement == .account {
 						Label("Account usage", systemImage: "chart.bar")
 						Spacer()
 						if !type.isAccessibilitySize { Text(periodLabel(range)).font(.subheadline).foregroundStyle(.secondary) }
 					} else {
 						VStack(alignment: .leading, spacing: 6) {
 							HStack(spacing: 6) {
-								Text("Account usage").fontWeight(.medium).foregroundStyle(.primary)
+								Text("All computers").fontWeight(.medium).foregroundStyle(.primary)
 								Text(verbatim: "·")
 								Text(periodLabel(range))
 								if cloud.usageSyncFailed { Image(systemName: "icloud.slash") }
@@ -49,15 +67,15 @@ struct UsageLink: View {
 							sparkline(report.days.suffix(range), calls: total.tokens == 0)
 						}
 					}
-					Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+					if !inBar { Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary) }
 				}
-				.frame(minHeight: compact ? 32 : 68)
+				.frame(minHeight: inBar ? 44 : placement == .account ? 32 : 68)
 				.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
 			.accessibilityLabel("Account usage")
-			.accessibilityValue(total.description(for: periodLabel(range)))
-			.accessibilityIdentifier(compact ? "cloud.account.usage" : "cloud.usage")
+			.accessibilityValue(String(localized: "All computers") + ", " + total.description(for: periodLabel(range)))
+			.accessibilityIdentifier(placement == .account ? "cloud.account.usage" : "cloud.usage")
 			.sheet(isPresented: $presented) { CloudUsageView(range: range) }
 		}
 	}
@@ -77,14 +95,14 @@ struct UsageLink: View {
 	private func sparkline(_ days: ArraySlice<UsageReport.Day>, calls: Bool) -> some View {
 		let values = days.map { calls ? $0.summary.total.calls : $0.summary.total.tokens }
 		let peak = max(1, values.max() ?? 0)
-		return HStack(alignment: .bottom, spacing: days.count == 7 ? 4 : 1) {
+		return HStack(alignment: .bottom, spacing: days.count == 7 ? (inBar ? 2 : 4) : 1) {
 			ForEach(values.indices, id: \.self) { index in
 				let value = values[index]
 				RoundedRectangle(cornerRadius: 2)
 					.fill(value == 0 ? Color.secondary.opacity(0.2) : Color.brand.opacity(index == values.count - 1 ? 1 : 0.52))
-					.frame(height: max(2, 35 * CGFloat(value) / CGFloat(peak)))
+					.frame(height: max(2, (inBar ? 23 : 35) * CGFloat(value) / CGFloat(peak)))
 			}
-		}.frame(width: 78, height: 35).accessibilityHidden(true)
+		}.frame(width: inBar ? 42 : 78, height: inBar ? 23 : 35).accessibilityHidden(true)
 	}
 }
 
@@ -103,6 +121,8 @@ private struct CloudUsageView: View {
 					let period = report.summary(last: range)
 					let summary = day?.summary ?? period
 					VStack(alignment: .leading, spacing: 24) {
+						Label("All computers on this account", systemImage: "desktopcomputer")
+							.font(.subheadline.weight(.medium)).foregroundStyle(.secondary).accessibilityIdentifier("usage.scope")
 						Picker("Period", selection: $range) {
 							Text("Last 7 days").tag(7)
 							Text("Last 30 days").tag(30)
