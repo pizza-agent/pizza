@@ -12,6 +12,10 @@ on:
         description: "Leave empty for a new build, or enter an uploaded build number to resume distribution"
         required: false
         type: string
+      verify_only:
+        description: "Sign and verify a new IPA without uploading or distributing it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +24,11 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Reject conflicting build options
+        if: inputs.verify_only && inputs.existing_build != ''
+        run: |
+          echo "::error::Leave existing_build empty when using verify_only."
+          exit 1
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -33,7 +42,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'pizza-agent/pizza' && github.ref == 'refs/heads/main'
     concurrency: pizza-ios-testflight
     environment: ios-testflight
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 40
     defaults:
       run:
@@ -52,6 +61,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]
           echo "PIZZA_IOS_VERSION=$version" >> "$GITHUB_ENV"
       - name: Check the app, internal group and build history
+        if: ${{ !inputs.verify_only }}
         id: plan
         env:
           EXISTING_BUILD: ${{ inputs.existing_build }}
@@ -60,16 +70,17 @@ jobs:
           APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
         run: node testflight.mjs plan
       - name: Archive and verify the signed iPhone app
-        if: steps.plan.outputs.upload == 'true'
+        if: inputs.verify_only || steps.plan.outputs.upload == 'true'
         id: sign
         env:
-          BUILD_NUMBER: ${{ steps.plan.outputs.number }}
+          # A disposable IPA needs no App Store Connect credentials or build number allocation.
+          BUILD_NUMBER: ${{ inputs.verify_only && '1' || steps.plan.outputs.number }}
           IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
           IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
           IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
         run: bash sign-testflight.sh "$BUILD_NUMBER"
       - name: Upload the verified internal-only IPA
-        if: steps.plan.outputs.upload == 'true'
+        if: ${{ !inputs.verify_only && steps.plan.outputs.upload == 'true' }}
         env:
           IPA: ${{ steps.sign.outputs.ipa }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -84,6 +95,7 @@ jobs:
           unset APPLE_API_KEY_CONTENT
           xcrun altool --upload-package "$IPA" --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER" --p8-file-path "$key"
       - name: Wait for processing and verify Pizza Internal
+        if: ${{ !inputs.verify_only }}
         env:
           BUILD_NUMBER: ${{ steps.plan.outputs.number }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}

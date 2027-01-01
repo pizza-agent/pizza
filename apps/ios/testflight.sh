@@ -61,7 +61,14 @@ check_entitlement aps-environment production
 check_entitlement beta-reports-active true
 check_entitlement get-task-allow false
 test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$1"
+sdk=$(plutil -extract DTSDKName raw -o - "$app/Info.plist")
+minimum=$(plutil -extract MinimumOSVersion raw -o - "$app/Info.plist")
+echo "Signed IPA built with $sdk, minimum iOS $minimum"
 if [[ -n ${PIZZA_IOS_PROFILE_UUID:-} ]]; then
+	if [[ ! $sdk =~ ^iphoneos([0-9]+)\. ]] || (( BASH_REMATCH[1] < 27 )); then
+		echo "Expected the signed IPA to use iOS SDK 27 or later." >&2
+		exit 1
+	fi
 	security cms -D -i "$app/embedded.mobileprovision" -o "$out/profile.plist"
 	test "$(plutil -extract UUID raw -o - "$out/profile.plist")" = "$PIZZA_IOS_PROFILE_UUID"
 	test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = "${PIZZA_IOS_VERSION:?}"
