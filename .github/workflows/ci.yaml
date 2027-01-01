@@ -252,6 +252,7 @@ jobs:
           # and its -Thost=x64 toolset conflicts with ClangCL.
           CC: clang-cl
           CXX: clang-cl
+          CXXFLAGS: /EHsc
           CMAKE_C_COMPILER: clang-cl
           CMAKE_CXX_COMPILER: clang-cl
           CMAKE_GENERATOR: Ninja
