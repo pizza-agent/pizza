@@ -26,13 +26,23 @@ plutil -create xml1 "$options"
 plutil -insert method -string app-store-connect "$options"
 plutil -insert destination -string export "$options"
 plutil -insert teamID -string 7A9LHDMTV5 "$options"
-plutil -insert signingStyle -string automatic "$options"
+provisioning=-allowProvisioningUpdates
+if [[ -n ${PIZZA_IOS_PROFILE_UUID:-} ]]; then
+	# CI signs offline with a matching distribution identity and profile.
+	# Never ask Xcode to create or replace a profile on the runner.
+	provisioning=""
+	plutil -insert signingStyle -string manual "$options"
+	plutil -insert signingCertificate -string "${PIZZA_IOS_CERT_SHA1:?}" "$options"
+	plutil -insert provisioningProfiles -json "{\"ai.pizza.ios\":\"$PIZZA_IOS_PROFILE_UUID\"}" "$options"
+else
+	plutil -insert signingStyle -string automatic "$options"
+fi
 plutil -insert testFlightInternalTestingOnly -bool YES "$options"
 plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
 plutil -insert uploadSymbols -bool YES "$options"
 
 export_archive() {
-	xcodebuild -exportArchive -archivePath "$archive" -allowProvisioningUpdates \
+	xcodebuild -exportArchive -archivePath "$archive" ${provisioning:+"$provisioning"} \
 		-exportOptionsPlist "$options" -exportPath "$out/$1"
 }
 export_archive Export
@@ -50,7 +60,16 @@ check_entitlement application-identifier 7A9LHDMTV5.ai.pizza.ios
 check_entitlement aps-environment production
 check_entitlement beta-reports-active true
 check_entitlement get-task-allow false
+test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$1"
+if [[ -n ${PIZZA_IOS_PROFILE_UUID:-} ]]; then
+	security cms -D -i "$app/embedded.mobileprovision" -o "$out/profile.plist"
+	test "$(plutil -extract UUID raw -o - "$out/profile.plist")" = "$PIZZA_IOS_PROFILE_UUID"
+	test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = "${PIZZA_IOS_VERSION:?}"
+fi
 echo "Verified $out/Export/Pizza.ipa"
+if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+	echo "ipa=$out/Export/Pizza.ipa" >> "$GITHUB_OUTPUT"
+fi
 
 if [[ ${2:-} == --upload ]]; then
 	plutil -replace destination -string upload "$options"

@@ -1,0 +1,92 @@
+name: iOS TestFlight
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ios-testflight.yaml
+      - apps/ios/*.sh
+      - apps/ios/*.mjs
+  workflow_dispatch:
+    inputs:
+      existing_build:
+        description: "Leave empty for a new build, or enter an uploaded build number to resume distribution"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n apps/ios/testflight.sh
+          bash -n apps/ios/sign-testflight.sh
+          node --test apps/ios/testflight.test.mjs
+
+  internal:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'pizza-agent/pizza' && github.ref == 'refs/heads/main'
+    concurrency: pizza-ios-testflight
+    environment: ios-testflight
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/ios
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Read the iOS version
+        run: |
+          xcodebuild -version
+          version=$(xcodebuild -project Pizza.xcodeproj -scheme Pizza -configuration Release \
+            -destination 'generic/platform=iOS' -showBuildSettings |
+            awk '$1 == "MARKETING_VERSION" && !seen++ {print $3}')
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]
+          echo "PIZZA_IOS_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check the app, internal group and build history
+        id: plan
+        env:
+          EXISTING_BUILD: ${{ inputs.existing_build }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: node testflight.mjs plan
+      - name: Archive and verify the signed iPhone app
+        if: steps.plan.outputs.upload == 'true'
+        id: sign
+        env:
+          BUILD_NUMBER: ${{ steps.plan.outputs.number }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+        run: bash sign-testflight.sh "$BUILD_NUMBER"
+      - name: Upload the verified internal-only IPA
+        if: steps.plan.outputs.upload == 'true'
+        env:
+          IPA: ${{ steps.sign.outputs.ipa }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          umask 077
+          export API_PRIVATE_KEYS_DIR="$(mktemp -d "$RUNNER_TEMP/pizza-upload.XXXXXX")"
+          key="$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY.p8"
+          trap 'rm -f "$key"; rmdir "$API_PRIVATE_KEYS_DIR"' EXIT
+          printf '%s' "$APPLE_API_KEY_CONTENT" > "$key"
+          unset APPLE_API_KEY_CONTENT
+          xcrun altool --upload-package "$IPA" --api-key "$APPLE_API_KEY" --api-issuer "$APPLE_API_ISSUER" --p8-file-path "$key"
+      - name: Wait for processing and verify Pizza Internal
+        env:
+          BUILD_NUMBER: ${{ steps.plan.outputs.number }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: node testflight.mjs distribute
