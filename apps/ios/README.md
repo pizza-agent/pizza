@@ -50,12 +50,22 @@ The push test grants notification permission on the selected simulator and uses 
 
 ## Internal TestFlight builds
 
-Sign in to Xcode with distribution access. Set `BUILD_NUMBER` to an integer higher than the last upload for this version.
+### GitHub Actions
+
+Run **Actions → iOS TestFlight → Run workflow** on `main`. Leave `existing_build` empty for a new build. The workflow reads the iPhone version from Xcode, chooses the next build number from App Store Connect and verifies that **Pizza Internal** is testing the build. Avoid starting a local upload at the same time.
+
+If Apple has already accepted an upload, enter its build number in `existing_build` to resume processing and group assignment. This skips signing and upload. Only valid internal builds for the current iOS version can be assigned.
+
+The `ios-testflight` environment accepts deployments from `main` only. Keep the Apple Distribution identity in `IOS_DISTRIBUTION_P12_BASE64`, its password in `IOS_DISTRIBUTION_P12_PASSWORD` and the matching App Store profile for `ai.pizza.ios` in `IOS_APP_STORE_PROFILE_BASE64`. Both files use single-line Base64. Renew the certificate and profile together before expiry. The runner uses a temporary keychain. The repository's `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_CONTENT` authenticate the upload and TestFlight API calls.
+
+### Local Xcode
+
+Sign in to Xcode with distribution access. Set `BUILD_NUMBER` to an integer higher than the last upload for this version, including builds from GitHub Actions.
 
 ```sh
 bash apps/ios/testflight.sh "${BUILD_NUMBER:?Set BUILD_NUMBER first}"
 ```
 
-The script exports an IPA under `apps/ios/build/` and checks the signature, application ID, production push entitlement and beta and debugging flags. Append `--upload` to upload after verification. Once processing finishes, add the build to **Pizza Internal** in App Store Connect. [APNs credentials](../../infra/mcp-oauth/accounts.md#approval-notifications) stay on the Worker.
+The script exports an IPA under `apps/ios/build/` and checks the signature, application ID, production push entitlement and beta and debugging flags. Append `--upload` to upload after verification. Use `existing_build` in Actions or add the build to **Pizza Internal** in App Store Connect. [APNs credentials](../../infra/mcp-oauth/accounts.md#approval-notifications) stay on the Worker.
 
 Public distribution requires a separate archive. Before submission, verify sign-in, deletion with a disposable account, device isolation and lock-screen notifications on a real iPhone. Check the [privacy policy](https://pizza.hertzbeat.com/privacy/), [support page](https://pizza.hertzbeat.com/support/) and App Store disclosures against the shipping build.
