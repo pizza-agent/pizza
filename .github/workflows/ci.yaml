@@ -192,3 +192,63 @@ jobs:
         working-directory: .
       - name: Run tests
         run: cargo test
+
+  desktop-windows-arm64:
+    # Full native Windows on Arm build. The arm64 release runner must be
+    # exercised before the release matrix enables windows-arm64.
+    name: Desktop (Windows arm64 build)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.desktop == 'true'
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Use Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: cargo-ci-windows-arm64-${{ hashFiles('apps/desktop/Cargo.lock') }}
+          restore-keys: cargo-ci-windows-arm64-
+      - name: Cache tauri tools
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.tauri
+            ~/.local/share/tauri
+          key: tauri-tools-windows-arm64
+      - name: Install tauri-cli
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall tauri-cli --version "^2.0" --no-confirm
+      - name: Install root dependencies
+        run: npm ci
+      - name: Install web dependencies
+        run: rm -rf node_modules package-lock.json && npm install
+        working-directory: apps/web
+      - name: Build native Windows arm64 desktop
+        env:
+          PIZZA_VENDOR_TOOL_TARGETS: current
+        run: npm run build:desktop
+      - name: Verify native arm64 artifacts
+        run: |
+          node -e "if (process.platform !== 'win32' || process.arch !== 'arm64') throw new Error(process.platform + '-' + process.arch)"
+          test -f dist/pizza.exe
+          test -f dist/agent-desktop.exe
+          ./dist/pizza.exe --version
+          ls -l apps/desktop/target/release/bundle

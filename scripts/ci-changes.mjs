@@ -48,6 +48,8 @@ const MODULE_PATTERNS = {
 	desktop: [
 		/^apps\/desktop\//,
 		/^scripts\/copy-agent-desktop\.mjs$/,
+		/^scripts\/generate-updater-manifest\.mjs$/,
+		/^\.github\/workflows\/desktop-release\.yaml$/,
 		/^package\.json$/,
 		/^package-lock\.json$/,
 	],
