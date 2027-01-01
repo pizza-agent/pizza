@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -62,7 +62,7 @@ export class CloudAccount {
 		const db = new (loadDatabaseSync())(this.path);
 		try {
 			db.exec("PRAGMA busy_timeout = 1000; PRAGMA secure_delete = ON");
-			if (db.prepare("PRAGMA user_version").get()?.user_version !== 3) {
+			if (db.prepare("PRAGMA user_version").get()?.user_version !== 4) {
 				db.exec("BEGIN IMMEDIATE");
 				// Another sidecar may have migrated the file while we waited.
 				const version = db.prepare("PRAGMA user_version").get()?.user_version;
@@ -84,7 +84,12 @@ export class CloudAccount {
 					ALTER TABLE device ADD COLUMN mobile_enabled INTEGER NOT NULL DEFAULT 0;
 					PRAGMA user_version = 3;
 				`);
-				else if (version !== 3) throw new AccountError("unavailable");
+				if (version === 0 || version === 1 || version === 2 || version === 3) db.exec(`
+					ALTER TABLE device ADD COLUMN mobile_grant TEXT;
+					UPDATE device SET mobile_grant = lower(hex(randomblob(32))) WHERE mobile_enabled IN (1, 2);
+					PRAGMA user_version = 4;
+				`);
+				else if (version !== 4) throw new AccountError("unavailable");
 				db.exec("COMMIT");
 			}
 			return run(db);
@@ -93,22 +98,23 @@ export class CloudAccount {
 
 	// Both values came from enabled switches in earlier builds. New writes
 	// are boolean. The same grant covers Main and all local workspace agents.
-	private mobileToken(): string | undefined {
+	private mobileAccess() {
 		if (!existsSync(this.path) || process.env.PIZZA_OFFLINE === "1") return;
-		const row = this.db(db => db.prepare("SELECT token FROM device WHERE origin = ? AND expires_at > ? AND mobile_enabled IN (1, 2)")
+		const row = this.db(db => db.prepare("SELECT token, mobile_grant FROM device WHERE origin = ? AND expires_at > ? AND mobile_enabled IN (1, 2)")
 			.get(this.origin, Date.now()));
-		return typeof row?.token === "string" ? row.token : undefined;
+		if (typeof row?.token === "string" && row.token && typeof row.mobile_grant === "string" && row.mobile_grant) {
+			return { token: row.token, grant: row.mobile_grant };
+		}
 	}
 
-	// Bind delayed local gateway operations to the enabled login.
+	// Queued gateway operations must stay revoked even after the same login opts in again.
 	mobileGrant(): string | undefined {
-		const token = this.mobileToken();
-		return token ? ownerDigest("mobile:" + token) : undefined;
+		return this.mobileAccess()?.grant;
 	}
 
 	attachMobile(main: MobileMain, directory?: MobileDirectory): MobileHost {
 		this.host?.close();
-		this.host = new MobileHost(this.origin, () => this.mobileToken(), main, undefined, directory);
+		this.host = new MobileHost(this.origin, () => this.mobileAccess(), main, undefined, directory);
 		this.host.connect();
 		return this.host;
 	}
@@ -226,7 +232,8 @@ export class CloudAccount {
 			INSERT INTO device (origin, user_id, user_json, token, expires_at, profile_revision)
 			SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM retired_owners WHERE digest = ?)
 			ON CONFLICT(origin) DO UPDATE SET user_id = excluded.user_id, user_json = excluded.user_json,
-				token = excluded.token, expires_at = excluded.expires_at, usage_json = NULL, synced_at = NULL, mobile_enabled = 0,
+				token = excluded.token, expires_at = excluded.expires_at, usage_json = NULL, synced_at = NULL,
+				mobile_enabled = 0, mobile_grant = NULL,
 				profile_revision = excluded.profile_revision, usage_revision = 0
 			WHERE device.expires_at <= ?
 		`).run(this.origin, user.id, JSON.stringify(profile), token, expiresAt, revision, ownerDigest(user.id), Date.now()));
@@ -242,8 +249,9 @@ export class CloudAccount {
 			case "mobile": {
 				if (!this.host || typeof request.enabled !== "boolean") throw new AccountError("unavailable");
 				if (!session || request.userId !== session.user.id) throw new AccountError("changed");
-				const result = this.db(db => db.prepare("UPDATE device SET mobile_enabled = ? WHERE origin = ? AND token = ?")
-					.run(request.enabled ? 1 : 0, this.origin, session.token));
+				const grant = request.enabled ? randomBytes(32).toString("hex") : null;
+				const result = this.db(db => db.prepare("UPDATE device SET mobile_enabled = ?, mobile_grant = ? WHERE origin = ? AND token = ?")
+					.run(request.enabled ? 1 : 0, grant, this.origin, session.token));
 				if (!result.changes) throw new AccountError("changed");
 				this.host.connect();
 				return this.snapshot();

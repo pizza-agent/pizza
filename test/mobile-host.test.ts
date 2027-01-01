@@ -8,12 +8,12 @@ it("shares text only while watched and rejects stale, duplicate and unsafe reque
 	await once(server, "listening");
 	const address = server.address();
 	if (typeof address === "string" || !address) throw new Error("No local listener");
-	let running = false, enabled = true;
+	let running = false, grant = "first";
 	const prompt = vi.fn(async () => { running = true; });
 	const stop = vi.fn(() => { running = false; });
 	const messages = vi.fn(() => [{ role: "user" as const, text: "hello" }]);
 	const name = "x".repeat(79);
-	const host = new MobileHost("http://127.0.0.1:" + address.port, () => enabled ? "test" : undefined, {
+	const host = new MobileHost("http://127.0.0.1:" + address.port, () => ({ token: "test", grant }), {
 		session: () => ({ sessionId: "main", running, turnId: running ? "current" : undefined }), messages, prompt, stop,
 	}, name + "🍕");
 	try {
@@ -46,7 +46,8 @@ it("shares text only while watched and rejects stale, duplicate and unsafe reque
 		expect(await send("7", { type: "stop", turnId: "current" })).toBeUndefined();
 		expect(stop).toHaveBeenCalledExactlyOnceWith("main");
 		const closed = once(peer, "close", { signal: AbortSignal.timeout(2000) });
-		enabled = false;
+		// Another process disabled and re-enabled access under the same account.
+		grant = "second";
 		peer.send(JSON.stringify({ type: "prompt", id: "8", sessionId: "main", text: "no" }));
 		await closed;
 		expect(prompt).toHaveBeenCalledTimes(1);
@@ -64,7 +65,7 @@ it("notifies only for new live approval IDs, even without a phone subscription",
 	let enabled = true;
 	const messages = vi.fn(() => []);
 	const workspace = "ws_123456abcdef";
-	const host = new MobileHost("http://127.0.0.1:" + address.port, () => enabled ? "test" : undefined, {
+	const host = new MobileHost("http://127.0.0.1:" + address.port, () => enabled ? { token: "test", grant: "first" } : undefined, {
 		session: () => ({ sessionId: "s", running: true }), messages, prompt: vi.fn(), stop: vi.fn(),
 	}, "fixture", {
 		contains: id => id === workspace, list: vi.fn(), request: vi.fn(),

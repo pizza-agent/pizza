@@ -38,7 +38,7 @@ export class MobileHost {
 		}
 	}
 
-	constructor(private origin: string, private credential: () => string | undefined,
+	constructor(private origin: string, private credential: () => { token: string; grant: string } | undefined,
 		private main: MobileMain, private name = hostname(), private directory?: MobileDirectory) {}
 
 	get connected() { return this.socket?.readyState === WebSocket.OPEN; }
@@ -60,9 +60,10 @@ export class MobileHost {
 
 	connect() {
 		this.close();
-		let token: string | undefined;
-		try { token = this.credential(); } catch { return; }
-		if (!token) return;
+		let access;
+		try { access = this.credential(); } catch { return; }
+		if (!access) return;
+		const { token, grant } = access;
 		const ws = new WebSocket(this.origin.replace(/^http/, "ws") + "/api/account/relay/desktop", {
 			headers: { Authorization: "Bearer " + token }, handshakeTimeout: 10_000,
 			maxPayload: 65536, followRedirects: false,
@@ -70,7 +71,10 @@ export class MobileHost {
 		this.socket = ws;
 		const valid = () => {
 			if (this.socket !== ws) return false;
-			try { if (this.credential() === token) return true; } catch { /* fail closed */ }
+			try {
+				const current = this.credential();
+				if (current?.token === token && current.grant === grant) return true;
+			} catch { /* fail closed */ }
 			this.close();
 			return false;
 		};

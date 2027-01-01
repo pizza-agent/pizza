@@ -154,7 +154,8 @@ async function start(name, greeting) {
 			return handleMobile(project, request, () => assert.fail("Unexpected prompt failure"));
 		},
 	};
-	const host = new MobileHost(origin, () => token, {
+	const grant = randomUUID();
+	const host = new MobileHost(origin, () => ({ token, grant }), {
 		session: () => ({ sessionId: "main", running: !!turnId, turnId }),
 		messages: () => messages.slice(),
 		async prompt(_, text) {
