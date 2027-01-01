@@ -250,6 +250,10 @@ jobs:
           CXX: clang-cl
           CMAKE_C_COMPILER: clang-cl
           CMAKE_CXX_COMPILER: clang-cl
+          # Visual Studio generator ignores only the compiler override; select
+          # its installed ClangCL toolset (the CMake env var becomes a -D cache
+          # entry in whisper-rs-sys).
+          CMAKE_GENERATOR_TOOLSET: ClangCL
         run: npm run build:desktop
       - name: Verify native arm64 artifacts
         run: |
