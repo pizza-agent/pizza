@@ -244,6 +244,12 @@ jobs:
       - name: Build native Windows arm64 desktop
         env:
           PIZZA_VENDOR_TOOL_TARGETS: current
+          # whisper.cpp/ggml refuses MSVC for ARM; LLVM's clang-cl is installed
+          # on the windows-11-arm runner and satisfies the CMake Clang check.
+          CC: clang-cl
+          CXX: clang-cl
+          CMAKE_C_COMPILER: clang-cl
+          CMAKE_CXX_COMPILER: clang-cl
         run: npm run build:desktop
       - name: Verify native arm64 artifacts
         run: |
