@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
@@ -14,7 +14,14 @@ import { approvalAlert } from "./push.mjs";
 const temp = await mkdtemp(join(tmpdir(), "pizza-ios-"));
 let worker;
 try {
-	execFileSync(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "deploy", "--dry-run", "--outdir", temp],
+	// The simulator only needs the Worker. Building the website also fetches
+	// GitHub release metadata and rewrites a tracked file on every test run.
+	const config = join(temp, "wrangler.json");
+	await writeFile(config, JSON.stringify({
+		name: "pizza-ios-simulator", main: join(import.meta.dirname, "cloudflare.mjs"),
+		compatibility_date: "2026-11-14", compatibility_flags: ["nodejs_compat"],
+	}));
+	execFileSync(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "deploy", "--dry-run", "--config", config, "--outdir", temp],
 		{ cwd: import.meta.dirname });
 	worker = await readFile(join(temp, "cloudflare.js"), "utf8");
 } finally {
@@ -31,6 +38,9 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
 			export * from "./cloudflare.js";
 			export default { fetch(request, env) {
 				const url = new URL(request.url);
+				if (url.pathname === "/fixture-avatar") {
+					return fetch("https://avatars.githubusercontent.com/fixture-avatar", { headers: request.headers });
+				}
 				if (url.pathname === "/oauth/authorize") {
 					return fetch("https://pizza.clerk.accounts.dev/oauth/authorize" + url.search, { redirect: "manual" });
 				}
@@ -46,6 +56,12 @@ const runtime = new Miniflare(convertV4MiniflareOptions({
 	bindings: clerkBindings,
 	outboundService: async request => {
 		const url = new URL(request.url);
+		if (url.pathname === "/fixture-avatar") {
+			assert.equal(request.headers.has("authorization"), false);
+			assert.equal(request.headers.has("cookie"), false);
+			const icon = await readFile(join(import.meta.dirname, "../../apps/desktop/icons/64x64.png"));
+			return new Response(icon, { headers: { "content-type": "image/png" } });
+		}
 		if (url.pathname === "/oauth/authorize") {
 			const p = url.searchParams;
 			assert.equal(p.get("code_challenge_method"), "S256");

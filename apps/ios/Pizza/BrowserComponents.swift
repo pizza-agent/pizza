@@ -2,69 +2,17 @@ import SwiftUI
 
 extension Color {
 	static let desk = Color(uiColor: UIColor { traits in
-		traits.userInterfaceStyle == .dark ? .black : UIColor(red: 0.967, green: 0.966, blue: 0.957, alpha: 1)
+		traits.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(red: 0.967, green: 0.966, blue: 0.957, alpha: 1)
 	})
-	static let paper = Color(uiColor: .secondarySystemGroupedBackground)
+	static let paper = Color(uiColor: UIColor { traits in
+		traits.userInterfaceStyle == .dark ? UIColor(white: 0.17, alpha: 1) : .white
+	})
 }
 
 struct BrowserFilter {
 	var searching = false
 	var query = ""
 	var term: String { searching ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
-}
-
-struct BrowserHeading: View {
-	@Environment(CloudClient.self) private var cloud
-	let title: LocalizedStringKey
-	let prompt: LocalizedStringKey
-	@Binding var filter: BrowserFilter
-
-	var body: some View {
-		Group {
-			if filter.searching {
-				BrowserSearch(prompt: prompt, query: $filter.query, cancel: { filter = BrowserFilter() })
-					.frame(minHeight: 48)
-			} else {
-				ViewThatFits(in: .horizontal) {
-					HStack(spacing: 8) {
-						heading
-						Spacer(minLength: 2)
-						computer
-						searchButton
-					}
-					VStack(alignment: .leading, spacing: 0) {
-						HStack { heading; Spacer(); searchButton }
-						computer
-					}
-				}
-				.frame(minHeight: 48)
-			}
-		}
-		.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 14)
-	}
-
-	private var heading: some View {
-		Text(title).font(.largeTitle.bold()).tracking(-0.8).lineLimit(1).minimumScaleFactor(0.72)
-	}
-
-	private var computer: some View {
-		Button { cloud.presentingComputers = true } label: {
-			HStack(spacing: 6) {
-				Circle().fill(cloud.connected ? Color.success : .secondary).frame(width: 7, height: 7)
-				Text(cloud.selected?.name ?? "").lineLimit(1).truncationMode(.middle)
-				Image(systemName: "chevron.down").font(.caption2.bold())
-			}.font(.subheadline.weight(.medium))
-				.frame(minHeight: 44).contentShape(Rectangle())
-		}.buttonStyle(.plain).accessibilityIdentifier("cloud.switch")
-	}
-
-	private var searchButton: some View {
-		Button { filter.searching = true } label: {
-			Image(systemName: "magnifyingglass").font(.body.weight(.medium))
-				.frame(width: 44, height: 44).contentShape(Rectangle())
-		}.buttonStyle(.plain).accessibilityLabel(Text(prompt)).accessibilityIdentifier("browser.search")
-			.padding(.trailing, -9)
-	}
 }
 
 struct BrowserSearch: View {
@@ -189,12 +137,11 @@ struct ConversationRow: View {
 	let pending: Bool
 	let event: CloudActivity?
 	var current = false
-	var grouped = false
 
 	var body: some View {
 		HStack(alignment: .top, spacing: 12) {
 			ConversationMark(running: running, pending: pending, event: event)
-				.accessibilityHidden(!running || pending || !grouped).accessibilityLabel("In progress")
+				.accessibilityHidden(true)
 			VStack(alignment: .leading, spacing: 6) {
 				HStack(alignment: .firstTextBaseline, spacing: 10) {
 					Text(verbatim: title).font(.body.weight(.semibold)).lineLimit(2)
@@ -212,7 +159,7 @@ struct ConversationRow: View {
 					if current {
 						Label("Current on desktop", systemImage: "desktopcomputer")
 					}
-					if running && !pending && !grouped {
+					if running && !pending {
 						if current || workspace != nil { Text(verbatim: "·") }
 						Text("In progress").foregroundStyle(Color.success)
 					} else if let event, !pending, workspace == nil || event.kind == "file" || event.kind == "failed" || event.kind == "stopped" {
@@ -229,10 +176,9 @@ struct ConversationRow: View {
 
 struct TaskRow: View {
 	let item: DeskItem
-	var grouped = false
 
 	var body: some View {
 		ConversationRow(title: item.title, workspace: item.title == item.workspaceName ? nil : item.workspaceName,
-			running: item.running, pending: item.pending > 0, event: item.event, grouped: grouped)
+			running: item.running, pending: item.pending > 0, event: item.event)
 	}
 }

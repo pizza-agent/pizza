@@ -147,7 +147,6 @@ final class DemoStore: Identifiable {
 			append(body, to: session, at: now.addingTimeInterval(-Double(minutes * 60)))
 		}
 
-		seed(main, 240, .assistant(String(localized: "This is Pizza on \(computer.rawValue). I can summarize tasks across workspaces on this computer.")))
 		switch computer {
 		case .mini:
 			let build = Session(.builds, String(localized: "Build the macOS installer"))
@@ -171,7 +170,12 @@ final class DemoStore: Identifiable {
 			seed(project, 10, .user(String(localized: "Check for broken links in the docs.")))
 			seed(project, 5, .assistant(String(localized: "All internal links are working.")))
 			return
-		case .laptop: break
+		case .laptop:
+			seed(main, 45, .user(String(localized: "Move Friday’s tasting to 7:30 pm. Update the schedule, but don’t send the invitations yet.")))
+			seed(main, 44, .assistant(String(localized: "Done. I moved the oven preheat back half an hour to 6 pm too. The invitations haven’t gone out.")))
+			seed(main, 43, .changes([FileChange(name: String(localized: "Tasting schedule.md"), added: 2, removed: 2)]))
+			seed(main, 34, .user(String(localized: "Write a quick note for the group chat. Keep it casual.")))
+			seed(main, 33, .assistant(String(localized: "We’re firing up the oven half an hour later on Friday. See you at 7:30! Come hungry, we have two new flavors to try.")))
 		}
 		let restore = Session(.runtime, String(localized: "Fix conversation restore"))
 		let loading = Session(.site, String(localized: "Speed up the website"))

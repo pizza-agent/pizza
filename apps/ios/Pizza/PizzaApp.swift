@@ -54,6 +54,9 @@ extension Color {
 			? UIColor(red: 1, green: 0.59, blue: 0.28, alpha: 1)
 			: UIColor(red: 0.81, green: 0.29, blue: 0.055, alpha: 1)
 	})
+	static let chatCanvas = Color(uiColor: UIColor { traits in
+		traits.userInterfaceStyle == .dark ? UIColor(white: 0.098, alpha: 1) : .white
+	})
 	static let canvas = Color(uiColor: .systemBackground)
 	static let surface = Color(uiColor: .secondarySystemBackground)
 	static let success = Color(uiColor: UIColor { traits in

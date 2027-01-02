@@ -1,7 +1,5 @@
 import Foundation
 
-enum PhonePage: Hashable { case threads, chat }
-
 struct CloudActivity: Decodable, Identifiable {
 	var id: String
 	let sessionId: String

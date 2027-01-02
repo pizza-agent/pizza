@@ -36,58 +36,45 @@ struct Transcript: View {
 			if lines.isEmpty {
 				VStack(spacing: 14) {
 					PizzaPet().frame(width: 68, height: 68)
-					Text("Send a task to Pizza on this computer.").foregroundStyle(.secondary)
+					Text("What can I help you with?").foregroundStyle(.secondary)
 				}.frame(maxWidth: .infinity).padding(.top, 60)
 			}
-			ForEach(Array(lines.enumerated()), id: \.offset) { _, entry in
+			ForEach(Array(lines.enumerated()), id: \.offset) { index, entry in
+				if entry.at > 0 && (index == 0 || entry.at - lines[index - 1].at > 30 * 60 * 1000) {
+					let date = Date(timeIntervalSince1970: Double(entry.at) / 1000)
+					Text(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened))
+						.font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+				}
 				switch entry {
 				case .message(let item):
 					if item.role == "user" {
 						HStack {
 							Spacer(minLength: 34)
-							Text(verbatim: item.text).textSelection(.enabled).lineSpacing(4).padding(14)
-								.background(headerColor, in: RoundedRectangle(cornerRadius: 18))
+							Text(verbatim: item.text).textSelection(.enabled).lineSpacing(4).padding(.horizontal, 15).padding(.vertical, 11)
+								.background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 18))
 						}
 					} else {
-						HStack(alignment: .top, spacing: 7) {
-							PizzaPet().frame(width: 33, height: 33)
-							Text(verbatim: item.text).textSelection(.enabled).lineSpacing(5).padding(.top, 4)
-						}
+						Text(verbatim: item.text).textSelection(.enabled).lineSpacing(6)
+							.frame(maxWidth: .infinity, alignment: .leading)
 					}
 				case .activity(let event):
 					HStack(spacing: 9) {
 						Image(systemName: event.icon).foregroundStyle(event.tint)
 						Text(event.label).lineLimit(2)
 						ChangeCount(event: event)
-					}.font(.subheadline).foregroundStyle(.secondary).padding(.leading, 40)
+					}.font(.subheadline).foregroundStyle(.secondary)
 				}
-			}
-			if chat.running && cloud.approvals.isEmpty {
-				HStack {
-					ProgressView().controlSize(.small)
-					Text("In progress").font(.subheadline).foregroundStyle(.secondary)
-				}.padding(.leading, 40)
 			}
 			if cloud.workspace == nil, !chat.running {
 				if chat.messages.last(where: { $0.role == "user" })?.text == taskSummaryPrompt {
 					ForEach(cloud.tasks.filter { $0.project != nil && ($0.running || $0.pending > 0) }) { item in
 						Button {
-							cloud.visit(item.project, session: item.threadID, reviewPending: item.pending > 0,
-								list: item.threadID == nil && item.pending == 0)
+							cloud.visit(item.project, session: item.threadID, reviewPending: item.pending > 0)
 						} label: { TaskRow(item: item) }
 						.buttonStyle(.plain).disabled(cloud.waiting || !cloud.connected)
 						.accessibilityIdentifier("summary." + item.title)
 					}
 				}
-				Button {
-					if let key = cloud.draftKey, cloud.draft(for: key).isEmpty {
-						cloud.editDraft(taskSummaryPrompt, for: key)
-					}
-					composing = true
-				} label: {
-					Label("Summarize tasks", systemImage: "list.bullet").font(.subheadline.weight(.medium))
-				}
-				.disabled(cloud.draftKey.map { !cloud.draft(for: $0).isEmpty } ?? true)
 			}
 		}
 		.id(chat.sessionId)
@@ -96,28 +83,26 @@ struct Transcript: View {
 
 struct BranchPicker: View {
 	@Environment(CloudClient.self) private var cloud
-	@Environment(\.dismiss) private var dismiss
 	let chat: CloudChat
+	let close: () -> Void
+
 	var body: some View {
-		NavigationStack {
-			List {
-				Section {
-					ForEach(chat.messages.filter { $0.role == "user" && $0.id != nil }, id: \.id) { message in
-						Button {
-							guard let id = message.id, cloud.chat?.sessionId == chat.sessionId else { return }
-							cloud.fork(id)
-							dismiss()
-						} label: {
-							Text(verbatim: message.text).foregroundStyle(.primary).lineLimit(4).padding(.vertical, 6)
-						}.accessibilityIdentifier("branch.message")
-					}
-				} footer: {
-					Text("Choose a message to start a separate conversation on your computer. The original stays intact.")
+		List {
+			Section {
+				ForEach(chat.messages.filter { $0.role == "user" && $0.id != nil }, id: \.id) { message in
+					Button {
+						guard let id = message.id, cloud.chat?.sessionId == chat.sessionId else { return }
+						cloud.fork(id)
+						close()
+					} label: {
+						Text(verbatim: message.text).foregroundStyle(.primary).lineLimit(4).padding(.vertical, 6)
+					}.accessibilityIdentifier("branch.message")
 				}
+			} footer: {
+				Text("Choose a message to start a separate conversation on your computer. The original stays intact.")
 			}
-			.disabled(!cloud.connected || cloud.waiting || cloud.chat?.sessionId != chat.sessionId || cloud.chat?.running != false)
-			.navigationTitle("Branch").navigationBarTitleDisplayMode(.inline)
-			.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
 		}
+		.disabled(!cloud.connected || cloud.waiting || cloud.chat?.sessionId != chat.sessionId || cloud.chat?.running != false)
+		.navigationTitle("Branch").navigationBarTitleDisplayMode(.inline)
 	}
 }

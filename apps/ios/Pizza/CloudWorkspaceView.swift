@@ -1,165 +1,156 @@
 import SwiftUI
 
-struct CloudWorkspaceView: View {
+struct WorkspaceSidebar: View {
 	@Environment(CloudClient.self) private var cloud
-	@Environment(\.dismiss) private var dismiss
 	@State private var filter = BrowserFilter()
-	@State private var pickerQuery = ""
-	@State var showSessions: Bool
-	var embedded = false
+	let close: () -> Void
+	let openActivity: () -> Void
 
-	@ViewBuilder var body: some View {
-		if embedded {
-			VStack(alignment: .leading, spacing: 0) {
-				if showSessions {
-					Text(verbatim: cloud.workspaceName).font(.largeTitle.bold()).lineLimit(2)
-						.truncationMode(.middle).padding(.horizontal, 20).padding(.bottom, 12)
-					search
-				} else {
-					BrowserHeading(title: "Workspaces", prompt: "Search workspaces", filter: $filter)
-				}
-				pages
-			}.background(Color.desk)
-		} else { picker }
-	}
-
-	@ViewBuilder private var pages: some View {
-		if cloud.supportsWorkspaces {
-			if showSessions {
-				if cloud.unavailable {
-					ContentUnavailableView("Can’t open this workspace", systemImage: "folder.badge.questionmark",
-						description: Text("Check that the project is still available on your computer or switch workspaces."))
-					Button("Try Again") { cloud.select(cloud.selected, workspace: cloud.workspace) }.frame(maxWidth: .infinity)
-				} else if cloud.chat == nil && cloud.connected {
-					ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-				} else { sessions }
-			} else { projects }
-		} else if cloud.chat == nil && cloud.connected && !cloud.unavailable {
-			ProgressView("Loading workspaces…").frame(maxWidth: .infinity, maxHeight: .infinity)
-		} else {
-			ContentUnavailableView {
-				Label("Workspaces unavailable", systemImage: "desktopcomputer")
-			} description: {
-				Text(cloud.connected ? String(localized: "Update Pizza on your computer and reconnect.") : String(localized: "Check your computer’s connection."))
-			}
-		}
-	}
-
-	private var picker: some View {
-		NavigationStack {
-			VStack(spacing: 0) {
-				if cloud.supportsWorkspaces {
-					Picker("Browse", selection: $showSessions) {
-						Text("Workspaces").tag(false)
-						Text("Conversations").tag(true)
-					}.pickerStyle(.segmented).padding(.horizontal, 20).padding(.bottom, 8)
-				}
-				search
-				pages
-			}
-			.onChange(of: showSessions) { pickerQuery = "" }
-			.background(Color.desk)
-			.navigationTitle(showSessions ? cloud.workspaceName : cloud.selected?.name ?? "Pizza")
-			.navigationBarTitleDisplayMode(.inline)
-			.toolbar {
-				ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-			}
-		}
-	}
-
-	private var search: some View {
-		HStack(spacing: 12) {
-			BrowserSearch(prompt: showSessions ? "Search conversations" : "Search workspaces", query: $pickerQuery)
-			if showSessions && cloud.supportsWorkspaces { newConversation }
-		}.padding(.horizontal, 18).padding(.bottom, 18)
-	}
-
-	private var projects: some View {
-		let term = embedded ? filter.term : pickerQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-		let main = String(localized: "Main Assistant")
-		let includeMain = term.isEmpty || main.localizedCaseInsensitiveContains(term)
-		let matches = cloud.workspaces.filter { term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) }
+	var body: some View {
 		let tasks = Dictionary(grouping: cloud.tasks, by: { $0.project?.id })
 		let counts = Dictionary(grouping: cloud.workspaces, by: \.name).mapValues(\.count)
-		return ScrollView {
-			VStack(alignment: .leading, spacing: 22) {
-				if includeMain {
-					projectRow(nil, tasks: tasks[nil] ?? [])
-						.background(Color.paper, in: RoundedRectangle(cornerRadius: 20))
+		let term = filter.term
+		let projects = cloud.workspaces.filter { project in
+			term.isEmpty || project.name.localizedCaseInsensitiveContains(term) ||
+				(tasks[project.id] ?? []).contains { $0.title.localizedCaseInsensitiveContains(term) }
+		}
+		VStack(spacing: 0) {
+			Button(action: close) {
+				HStack(spacing: 10) {
+					PizzaPet(smiling: cloud.chat?.running == true).frame(width: 40, height: 40)
+					VStack(alignment: .leading, spacing: 2) {
+						Text("Pizza").font(.system(.headline, design: .monospaced))
+						Text("Global assistant").font(.footnote).foregroundStyle(.secondary)
+					}
+					Spacer()
+					Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
 				}
-				if !matches.isEmpty {
-					BrowserSection(title: "Local workspaces", count: matches.count) {
-						ForEach(matches) { project in
-							projectRow(project, tasks: tasks[project.id] ?? [], repeated: (counts[project.name] ?? 0) > 1)
-							if matches.last?.id != project.id { Divider().padding(.leading, 70) }
+				.padding(.horizontal, 12).padding(.vertical, 10)
+				.background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 13))
+			}.accessibilityIdentifier("project.main")
+			if filter.searching {
+				BrowserSearch(prompt: "Search workspaces", query: $filter.query, cancel: { filter = BrowserFilter() })
+					.padding(.vertical, 10).padding(.horizontal, 4)
+			} else {
+				HStack {
+					Text("Workspaces").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+					Spacer()
+					Button { filter.searching = true } label: {
+						Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle())
+					}.accessibilityLabel("Search workspaces").accessibilityIdentifier("browser.search")
+				}.padding(.leading, 13).padding(.top, 12)
+			}
+			ScrollView {
+				LazyVStack(spacing: 0) {
+					if projects.isEmpty {
+						if !term.isEmpty { ContentUnavailableView.search(text: term) }
+						else {
+							Text("Open a local project in Pizza on your computer to see it here.")
+								.font(.subheadline).foregroundStyle(.secondary).padding(12)
 						}
 					}
-				} else if term.isEmpty {
-					Text("Open a local project in Pizza on your computer to see it here.")
-						.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 5)
-				} else if !includeMain {
-					ContentUnavailableView.search(text: term)
+					ForEach(projects) { project in
+						let items = tasks[project.id] ?? []
+						let repeated = (counts[project.name] ?? 0) > 1
+						if term.isEmpty || project.name.localizedCaseInsensitiveContains(term) {
+							projectRow(project, tasks: items, repeated: repeated)
+						} else {
+							ForEach(items.filter { $0.title.localizedCaseInsensitiveContains(term) }) { match in
+								projectRow(project, tasks: [match], repeated: repeated, session: match.threadID)
+							}
+						}
+					}
 				}
-			}.padding(.horizontal, 16).padding(.bottom, 24)
+			}
+			.scrollDismissesKeyboard(.interactively)
+			.refreshable { await cloud.refresh() }
+			Button(action: openActivity) {
+				Label("Computer activity", systemImage: "waveform.path.ecg").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+					.contentShape(Rectangle())
+			}.padding(.horizontal, 12).accessibilityIdentifier("cloud.activity")
+			Divider().padding(.horizontal, 10)
+			AccountButton(compact: true).padding(.horizontal, 10).padding(.top, 6)
 		}
-		.scrollDismissesKeyboard(.interactively)
-		.refreshable { await cloud.refresh() }
+		.buttonStyle(.plain)
+		.padding(.horizontal, 13).padding(.vertical, 12)
+		.background(Color.desk.ignoresSafeArea())
+		.accessibilityAction(.escape, close)
 	}
 
-	private func projectRow(_ project: CloudWorkspace?, tasks: [DeskItem], repeated: Bool = false) -> some View {
-		let current = cloud.workspace?.id == project?.id
+	private func projectRow(_ project: CloudWorkspace, tasks: [DeskItem], repeated: Bool, session: String? = nil) -> some View {
 		let count = tasks.reduce(0) { $0 + $1.pending }
 		let latest = tasks.first(where: { $0.pending > 0 }) ?? tasks.first(where: \.running) ?? tasks.first
-		let name = project?.name ?? String(localized: "Main Assistant")
 		return Button {
-			if embedded {
-				cloud.visit(project, list: true)
-			} else {
-				if !current { cloud.select(cloud.selected, workspace: project) }
-				dismiss()
-			}
+			guard cloud.workspaces.contains(where: { $0.id == project.id }) else { return }
+			close()
+			cloud.visit(project, session: session)
 		} label: {
-			HStack(spacing: 14) {
-				if let project {
-					ProjectFolder(name: project.name)
-				} else {
-					PizzaPet().frame(width: 40, height: 40)
-				}
-				VStack(alignment: .leading, spacing: 5) {
-					HStack(alignment: .firstTextBaseline, spacing: 6) {
-						Text(verbatim: name).font(.body.weight(.semibold)).lineLimit(2).truncationMode(.middle)
-						if repeated, let project {
-							Text(String(project.id.suffix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
+			HStack(spacing: 10) {
+				VStack(alignment: .leading, spacing: 4) {
+					HStack {
+						Text(verbatim: project.name).font(.body.weight(.medium)).lineLimit(2).truncationMode(.middle)
+						if repeated {
+							Text(verbatim: String(project.id.suffix(6))).font(.caption.monospaced()).foregroundStyle(.secondary)
 						}
 					}
-					if let latest, latest.title != name && (project != nil || latest.title != "Pizza") {
-						Text(verbatim: latest.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-					} else if project == nil {
-						Text("Across this computer’s workspaces").font(.subheadline).foregroundStyle(.secondary)
+					if let latest, latest.title != project.name {
+						Text(verbatim: latest.title).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
 					}
 				}
 				Spacer(minLength: 0)
 				if count > 0 {
-					Text("\(count) pending").font(.footnote.weight(.medium)).foregroundStyle(Color.brand)
+					Text("\(count) pending").font(.caption.weight(.medium)).foregroundStyle(Color.brand)
 				} else if latest?.running == true {
 					ConversationMark(running: true, pending: false, event: nil).accessibilityLabel("In progress")
-				} else if let date = latest?.event?.date {
-					BrowserTime(date: date)
 				}
-				if current && !embedded {
-					Image(systemName: "checkmark").foregroundStyle(Color.brand).fontWeight(.semibold)
-				} else if embedded {
-					Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
-				}
-			}.frame(minHeight: 46)
+			}
+			.padding(.horizontal, 13).padding(.vertical, 10)
+			.frame(minHeight: 48).contentShape(Rectangle())
 		}
-		.buttonStyle(BrowseRowStyle())
-		.accessibilityIdentifier("project." + (project?.id ?? "main"))
+		.accessibilityIdentifier(session.map { "match." + project.id + "." + $0 } ?? "project." + project.id)
 		.disabled(!cloud.connected || cloud.waiting)
+	}
+}
+
+struct ConversationHistory: View {
+	@Environment(CloudClient.self) private var cloud
+	@Environment(\.dismiss) private var dismiss
+	@State private var query = ""
+	@State private var creating = false
+	@State private var branching = false
+
+	var body: some View {
+		NavigationStack {
+			VStack(spacing: 0) {
+				HStack(spacing: 8) {
+					BrowserSearch(prompt: "Search conversations", query: $query)
+					if let chat = cloud.chat, !chat.running, chat.messages.contains(where: { $0.role == "user" && $0.id != nil }) {
+						Button { branching = true } label: {
+							Image(systemName: "arrow.triangle.branch").frame(width: 44, height: 44)
+						}.accessibilityLabel("Branch").accessibilityIdentifier("chat.branch")
+					}
+					Button { creating = true } label: {
+						Image(systemName: "square.and.pencil").font(.title3).frame(width: 44, height: 44)
+					}
+					.accessibilityLabel("New Conversation").accessibilityIdentifier("cloud.create")
+					.confirmationDialog("Create a new conversation?", isPresented: $creating, titleVisibility: .visible) {
+						Button("New Conversation") { cloud.activate(nil); dismiss() }.accessibilityIdentifier("history.create")
+					} message: { Text("Your computer will also switch to the new conversation.") }
+				}.buttonStyle(.plain).padding(.horizontal, 18).padding(.bottom, 16)
+				sessions
+			}
+			.disabled(!cloud.connected || cloud.chat == nil || cloud.waiting)
+			.background(Color.desk)
+			.navigationTitle(cloud.workspace?.name ?? "Pizza").navigationBarTitleDisplayMode(.inline)
+			.navigationDestination(isPresented: $branching) {
+				if let chat = cloud.chat { BranchPicker(chat: chat, close: { dismiss() }) }
+			}
+			.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+		}
 	}
 
 	private var sessions: some View {
-		let term = pickerQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+		let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
 		let sessions = (cloud.chat?.sessions ?? []).filter { term.isEmpty || $0.label.localizedCaseInsensitiveContains(term) }
 		let events = Dictionary(grouping: cloud.activity.filter { $0.workspaceId == cloud.workspace?.id }, by: \.sessionId)
 		let fallback = term.isEmpty && cloud.chat != nil && cloud.chat?.sessions?.contains(where: { $0.id == cloud.chat?.sessionId }) != true
@@ -168,16 +159,15 @@ struct CloudWorkspaceView: View {
 				if !sessions.isEmpty || fallback {
 					BrowserSection(title: "Conversations", count: sessions.count + (fallback ? 1 : 0)) {
 						if fallback {
-							Button("Current conversation") {
-								if embedded { cloud.path.append(.chat) } else { dismiss() }
-							}.buttonStyle(BrowseRowStyle()).accessibilityIdentifier("thread.current")
+							Button("Current conversation") { dismiss() }
+								.buttonStyle(BrowseRowStyle()).accessibilityIdentifier("thread.current")
 							if !sessions.isEmpty { Divider().padding(.leading, 48) }
 						}
 						ForEach(sessions) { thread in
 							let current = thread.id == cloud.chat?.sessionId
 							Button {
-								if !current { cloud.activate(thread) }
-								if embedded { cloud.path.append(.chat) } else { dismiss() }
+								dismiss()
+								if !current { cloud.visit(cloud.workspace, session: thread.id) }
 							} label: {
 								ConversationRow(title: thread.label, running: thread.running, pending: thread.pending > 0,
 									event: events[thread.id]?.first, current: current)
@@ -186,45 +176,10 @@ struct CloudWorkspaceView: View {
 							if thread.id != sessions.last?.id { Divider().padding(.leading, 48) }
 						}
 					}
-					Text("Opening or creating a conversation also switches it on your computer.")
-						.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 5)
 				} else if !term.isEmpty {
 					ContentUnavailableView.search(text: term)
 				}
 			}.padding(.horizontal, 16).padding(.bottom, 24)
-		}
-		.scrollDismissesKeyboard(.interactively)
-		.disabled(!cloud.connected || cloud.chat == nil || cloud.waiting)
-	}
-
-	private var newConversation: some View {
-		Button {
-			cloud.activate(nil)
-			if embedded { cloud.path.append(.chat) } else { dismiss() }
-		} label: {
-			Image(systemName: "plus").font(.body.weight(.semibold))
-				.foregroundStyle(Color.canvas)
-				.frame(width: 44, height: 44).background(Color.primary, in: Circle())
-		}
-		.buttonStyle(.plain).accessibilityLabel("New Conversation").accessibilityIdentifier("cloud.create")
-		.disabled(!cloud.connected || cloud.chat == nil || cloud.waiting)
-	}
-}
-
-private struct ProjectFolder: View {
-	let name: String
-
-	// Keep the same folder color when the user searches or reorders the list.
-	private var tint: Color {
-		let colors: [Color] = [.indigo, .teal, .orange, .blue, .purple, .mint]
-		let index = name.utf8.reduce(0) { ($0 * 31 + Int($1)) % colors.count }
-		return colors[index]
-	}
-
-	var body: some View {
-		Image(systemName: "folder.fill")
-			.font(.system(size: 34)).foregroundStyle(tint.gradient)
-			.frame(width: 40, height: 40)
-			.accessibilityHidden(true)
+		}.scrollDismissesKeyboard(.interactively)
 	}
 }

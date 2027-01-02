@@ -4,15 +4,16 @@ Open `Pizza.xcodeproj` in Xcode 16 or later. Run the **Pizza** scheme on an iPho
 
 **Try the Demo** supplies in-memory computers to the same views as a live connection. It runs no commands and needs no account. Choose Tom and MacBook Pro to try the following flows.
 
-- **Home** opens Main or a recent conversation. A task that needs a decision is marked in place. Select it to inspect the command, then allow once, deny or defer.
-- **Workspaces** lists local projects. Select one to resume a conversation or create one. Use the branch button in an idle chat to start from a previous user message.
-- **Activity** combines task outcomes, file changes and past decisions. Tap a row to return to its conversation. Switching the active desktop conversation from a history link requires confirmation.
+- **Pizza** opens the selected computer’s global assistant. Type directly or tap **+ → Summarize tasks** to draft a question. Tap the computer name to switch devices.
+- **Sidebar** opens from the top left or with a swipe from the left edge. Each workspace opens its current conversation. Tap the Pizza icon to return to the assistant. Decisions stay inline with their task. **Computer activity** links file changes and outcomes to their conversations.
+- **Conversation history** at the top right searches the current workspace. Confirm before switching the desktop to a different thread or creating one. An idle conversation with user messages also offers branching.
+- **Account** opens from the bottom of the sidebar. Sign-in photos and display names come from the account service. Desktop photo overrides stay on that computer. Usage appears here only when available. Manage sharing in **Privacy & Data**.
 
 ## Connect a computer
 
 1. Sign in to Pizza Desktop and enable **Account & usage → Allow phone access**. Keep the computer online. Repeat for each computer and after each new desktop login.
-2. Sign in on the iPhone with the same Pizza account. After **Allow**, the app should open the computer list. If the browser stays open, tap **Return to Pizza**.
-3. Select a computer. Tap **Message Pizza** for Main or open **Workspaces** to pick a project. Switching conversations also changes the active conversation on that desktop. Drafts stay in memory per computer, workspace and conversation. The phone never replays an unconfirmed action after a disconnect.
+2. Sign in on the iPhone with the same Pizza account. If the browser stays open, tap **Return to Pizza**.
+3. With one computer online, the first connection opens automatically. Otherwise choose a computer. Later launches use the last selected desktop login for this sign-in. If that login is unavailable, choose explicitly. Drafts stay in memory per computer, workspace and conversation. The phone never replays an unconfirmed action after a disconnect.
 
 Phone access lets all devices on the account run tasks with the computer's existing permissions and respond to pending approvals. Turn off the desktop switch to disconnect that computer. See [relay behavior and data scope](../../infra/mcp-oauth/accounts.md#optional-iphone-access).
 

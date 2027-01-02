@@ -112,3 +112,23 @@ struct SignInView: View {
 		}
 	}
 }
+
+private let headerColor = Color(uiColor: UIColor { traits in
+	traits.userInterfaceStyle == .dark
+		? UIColor(red: 0.14, green: 0.12, blue: 0.10, alpha: 1)
+		: UIColor(red: 1, green: 0.971, blue: 0.913, alpha: 1)
+})
+
+private struct Tablecloth: View {
+	var body: some View {
+		Canvas { c, size in
+			for row in 0..<5 {
+				for col in 0...Int(size.width / 20) where (row + col).isMultiple(of: 2) {
+					c.fill(Path(CGRect(x: CGFloat(col * 20), y: CGFloat(row * 12), width: 20, height: 12)), with: .color(.orange.opacity(0.10)))
+				}
+			}
+		}
+		.frame(height: 60)
+		.mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .top, endPoint: .bottom))
+	}
+}
