@@ -640,11 +640,15 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
 		const interactive = opts?.interactive === true;
 		const isMainAgent = mainDir !== undefined && cwd === mainDir;
 		const extraArgs = isMainAgent ? ["--main", "--main-dir", cwd] : undefined;
-		// Trigger login-shell PATH capture in the background (without blocking
-		// agent spawn): start() kicks it off early so later spawns inherit it
-		// via process.env immediately, while cold boot avoids stalling 1.5-3s
-		// on interactive shell rc files before the first workspace is usable.
-		if (!options.createAgent) void prefetchLoginShellPath();
+		// Share the registry reads started by start() with the first Windows
+		// agent. Never hold up POSIX agents for interactive shell rc files.
+		if (!options.createAgent) {
+			const pathReady = prefetchLoginShellPath();
+			if (process.platform === "win32") {
+				await pathReady;
+				if (shuttingDown) throw new Error("gateway is shutting down");
+			}
+		}
 		const client = options.createAgent
 			? options.createAgent(cwd, { interactive })
 			: new RpcClient({ cwd, cliPath, binary, env: makeEnv(interactive), args: extraArgs });

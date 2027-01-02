@@ -135,6 +135,44 @@ describe("shell config resolution", () => {
 		});
 	});
 
+	it("passes the merged registry PATH to where discovery and keeps inherited priority", () => {
+		const inherited = "C:\\Windows\\System32";
+		const registry = "D:\\PortableGit\\bin";
+		let observed: string | undefined;
+		const config = resolveShellConfig(undefined, {
+			platform: "win32",
+			env: {},
+			exists: () => false,
+			lookupEnv: { PATH: `${inherited};${registry}` },
+			findBash: (lookupEnv) => {
+				observed = lookupEnv?.PATH;
+				return lookupEnv?.PATH?.includes("PortableGit") ? "D:\\PortableGit\\bin\\bash.exe" : null;
+			},
+			findPowerShell: () => null,
+		});
+		expect(observed).toBe(`${inherited};${registry}`);
+		expect(observed?.startsWith(inherited)).toBe(true);
+		expect(config).toMatchObject({ shell: "D:\\PortableGit\\bin\\bash.exe", kind: "bash" });
+	});
+
+	it("passes the merged registry PATH to PowerShell discovery too", () => {
+		const pwsh = "D:\\Tools\\PowerShell\\7\\pwsh.exe";
+		let observed: string | undefined;
+		const config = resolveShellConfig(undefined, {
+			platform: "win32",
+			env: {},
+			exists: () => false,
+			lookupEnv: { PATH: "C:\\Windows\\System32;D:\\Tools\\PowerShell\\7" },
+			findBash: () => null,
+			findPowerShell: (lookupEnv) => {
+				observed = lookupEnv?.PATH;
+				return lookupEnv?.PATH?.includes("PowerShell") ? pwsh : null;
+			},
+		});
+		expect(observed).toContain("PowerShell");
+		expect(config).toMatchObject({ shell: pwsh, kind: "powershell" });
+	});
+
 	it("falls back to sh on Unix when bash is unavailable", () => {
 		expect(resolveShellConfig(undefined, {
 			platform: "linux",

@@ -204,7 +204,9 @@ async function cmdStart(socketPath: string): Promise<void> {
 			// would be missing. Append the captured login-shell PATH so the daemon
 			// and every agent it runs finds user-installed tools — after our own
 			// PATH, which still describes the environment we were started in.
-			PATH: mergePathValues(process.env.PATH, resolveLoginShellPath()),
+			// The Windows gateway prefetches the registry itself. Keep those
+			// refreshable entries separate from its inherited PATH.
+			...(process.platform === "win32" ? {} : { PATH: mergePathValues(process.env.PATH, resolveLoginShellPath()) }),
 			PIZZA_GATEWAY_SOCKET: socketPath,
 			PIZZA_AGENT_DIR: getAgentDir(),
 		},

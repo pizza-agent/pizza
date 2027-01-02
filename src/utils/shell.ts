@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
-import { spawn, spawnSync } from "child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { getBinDir } from "../config.js";
-import { mergePathValues, resolveLoginShellPath } from "./login-shell-path.js";
+import { getCachedLoginShellPath, mergePathValues, resolveLoginShellPath } from "./login-shell-path.js";
 
 export type ShellKind = "bash" | "powershell";
 
@@ -17,8 +17,10 @@ export interface ShellResolutionDeps {
 	platform?: NodeJS.Platform;
 	env?: NodeJS.ProcessEnv;
 	exists?: (path: string) => boolean;
-	findBash?: () => string | null;
-	findPowerShell?: () => string | null;
+	/** PATH used only for executable discovery (`where`/`which`). */
+	lookupEnv?: NodeJS.ProcessEnv;
+	findBash?: (lookupEnv?: NodeJS.ProcessEnv) => string | null;
+	findPowerShell?: (lookupEnv?: NodeJS.ProcessEnv) => string | null;
 }
 
 export type ShellDiagnosticSource =
@@ -62,6 +64,7 @@ function shellCacheKey(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): strin
 		env.ProgramFiles ?? "",
 		env["ProgramFiles(x86)"] ?? "",
 		env.PATH ?? env.Path ?? "",
+		platform === "win32" ? getCachedLoginShellPath() ?? "" : "",
 		env.SystemRoot || env.windir || "",
 	].join("\u0000");
 }
@@ -94,7 +97,9 @@ function findBashOnPath(
 	if (platform === "win32") {
 		// Windows: Use 'where' and verify file exists (where can return non-existent paths)
 		try {
-			const result = spawnSync("where", ["bash.exe"], { encoding: "utf-8", timeout: 5000, windowsHide: true });
+			// Pass the merged PATH (inherited + registry fallback); a GUI launch
+			// otherwise cannot discover Git Bash installed only in the user's PATH.
+			const result = spawnSync("where", ["bash.exe"], { encoding: "utf-8", timeout: 5000, windowsHide: true, env });
 			if (result.status === 0 && result.stdout) {
 				for (const candidate of result.stdout.split(/\r?\n/)) {
 					const match = candidate.trim();
@@ -111,7 +116,7 @@ function findBashOnPath(
 
 	// Unix: Use 'which' and trust its output (handles Termux and special filesystems)
 	try {
-		const result = spawnSync("which", ["bash"], { encoding: "utf-8", timeout: 5000, windowsHide: true });
+		const result = spawnSync("which", ["bash"], { encoding: "utf-8", timeout: 5000, windowsHide: true, env });
 		if (result.status === 0 && result.stdout) {
 			const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
 			if (firstMatch) {
@@ -125,11 +130,15 @@ function findBashOnPath(
 }
 
 /** Locate PowerShell 7 (pwsh). Windows PowerShell 5 is deliberately not used. */
-function findPowerShellOnPath(platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): string | null {
+function findPowerShellOnPath(
+	platform: NodeJS.Platform = process.platform,
+	exists: (path: string) => boolean = existsSync,
+	lookupEnv: NodeJS.ProcessEnv = getShellEnv(),
+): string | null {
 	try {
 		const command = platform === "win32" ? "where" : "which";
 		const name = platform === "win32" ? "pwsh.exe" : "pwsh";
-		const result = spawnSync(command, [name], { encoding: "utf-8", timeout: 5000, windowsHide: true });
+		const result = spawnSync(command, [name], { encoding: "utf-8", timeout: 5000, windowsHide: true, env: lookupEnv });
 		if (result.status === 0 && result.stdout) {
 			const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
 			if (firstMatch && (platform !== "win32" || exists(firstMatch))) return firstMatch;
@@ -149,8 +158,10 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 	const platform = deps.platform ?? process.platform;
 	const env = deps.env ?? process.env;
 	const exists = deps.exists ?? existsSync;
-	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists, env));
-	const findPowerShell = deps.findPowerShell ?? (() => findPowerShellOnPath(platform, exists));
+	const lookupEnv = deps.lookupEnv;
+	const findBash = deps.findBash ?? ((lookup = platform === "win32" ? getShellEnv() : env) =>
+		findBashOnPath(platform, exists, lookup));
+	const findPowerShell = deps.findPowerShell ?? ((lookup) => findPowerShellOnPath(platform, exists, lookup));
 
 	// 1. Check user-specified shell path
 	if (customShellPath) {
@@ -181,7 +192,7 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, etc.). Skip WSL's
 		// bash.exe launcher even when where returns it first; it is not a local
 		// Windows shell.
-		const bashOnPath = findBash();
+		const bashOnPath = findBash(lookupEnv);
 		if (bashOnPath && !isWslBashPath(bashOnPath, env)) {
 			return makeShellConfig(bashOnPath);
 		}
@@ -195,7 +206,7 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 				return makeShellConfig(path, "powershell");
 			}
 		}
-		const powerShellOnPath = findPowerShell();
+		const powerShellOnPath = findPowerShell(lookupEnv);
 		if (powerShellOnPath) {
 			return makeShellConfig(powerShellOnPath, "powershell");
 		}
@@ -215,7 +226,7 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 		return makeShellConfig("/bin/bash");
 	}
 
-	const bashOnPath = findBash();
+	const bashOnPath = findBash(lookupEnv);
 	if (bashOnPath) {
 		return makeShellConfig(bashOnPath);
 	}
@@ -226,10 +237,12 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 /** Resolve the shell configuration, caching the default (no custom path). */
 export function getShellConfig(customShellPath?: string): ShellConfig {
 	if (customShellPath) return resolveShellConfig(customShellPath);
-	const key = shellCacheKey(process.platform, process.env);
-	if (cachedDefaultShell?.key === key) return cachedDefaultShell.config;
+	if (cachedDefaultShell && cachedDefaultShell.key === shellCacheKey(process.platform, process.env)) {
+		return cachedDefaultShell.config;
+	}
 	const config = resolveShellConfig();
-	cachedDefaultShell = { key, config };
+	// The first PATH-based lookup may itself have populated the registry cache.
+	cachedDefaultShell = { key: shellCacheKey(process.platform, process.env), config };
 	return config;
 }
 
@@ -247,13 +260,11 @@ export function getShellDiagnostics(deps: ShellResolutionDeps = {}): ShellDiagno
 	const platform = deps.platform ?? process.platform;
 	const env = deps.env ?? process.env;
 	const exists = deps.exists ?? existsSync;
-	const findBash = deps.findBash ?? (() => findBashOnPath(platform, exists, env));
-	const findPowerShell = deps.findPowerShell ?? (() => findPowerShellOnPath(platform, exists));
 
 	let config: ShellConfig | undefined;
 	let error: string | undefined;
 	try {
-		config = resolveShellConfig(undefined, { ...deps, platform, env, exists, findBash, findPowerShell });
+		config = resolveShellConfig(undefined, deps);
 	} catch (cause) {
 		error = cause instanceof Error ? cause.message : String(cause);
 	}
@@ -280,7 +291,8 @@ export function getShellDiagnostics(deps: ShellResolutionDeps = {}): ShellDiagno
 			...(programFiles ? [`${programFiles}\\PowerShell\\7\\pwsh.exe`] : []),
 			...(programFilesX86 ? [`${programFilesX86}\\PowerShell\\7\\pwsh.exe`] : []),
 		];
-		powerShell7 = powerShellCandidates.find((candidate) => exists(candidate)) ?? findPowerShell() ?? undefined;
+		const findPowerShell = deps.findPowerShell ?? ((lookup) => findPowerShellOnPath(platform, exists, lookup));
+		powerShell7 = powerShellCandidates.find((candidate) => exists(candidate)) ?? findPowerShell(deps.lookupEnv) ?? undefined;
 	} else {
 		gitBash = config?.kind === "bash" && config.shell !== "sh" ? config.shell : undefined;
 	}
@@ -308,10 +320,8 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 	// agent was actually started in (an activated virtualenv, an nvm-selected
 	// node, a direnv-provisioned toolchain), and those must keep winning over
 	// whatever the login shell would have picked.
-	return {
-		...process.env,
-		[pathKey]: mergePathValues(binDir, currentPath, resolveLoginShellPath()),
-	};
+	const loginPath = resolveLoginShellPath();
+	return { ...process.env, [pathKey]: mergePathValues(binDir, currentPath, loginPath) };
 }
 
 /**
