@@ -138,12 +138,14 @@ export function eventToMessage(event: EventBase): AgentMessage | null {
 						name?: string;
 						tool_name?: string;
 						arguments?: unknown;
+						thoughtSignature?: string;
 					};
 					return {
 						type: "toolCall",
 						id: String(toolCall.id ?? toolCall.tool_call_id ?? ""),
 						name: String(toolCall.name ?? toolCall.tool_name ?? ""),
 						arguments: (toolCall.arguments as Record<string, unknown>) ?? {},
+						...(toolCall.thoughtSignature && { thoughtSignature: toolCall.thoughtSignature }),
 					} as ToolCall;
 				});
 
