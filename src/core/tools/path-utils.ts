@@ -1,6 +1,6 @@
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, readdirSync } from "node:fs";
 import * as os from "node:os";
-import { isAbsolute, resolve as resolvePath } from "node:path";
+import * as path from "node:path";
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const NARROW_NO_BREAK_SPACE = "\u202F";
@@ -36,15 +36,57 @@ function normalizeAtPrefix(filePath: string): string {
 	return filePath.startsWith("@") ? filePath.slice(1) : filePath;
 }
 
+function isWindowsPath(filePath: string): boolean {
+	return /^[a-z]:[\\/]/i.test(filePath) || /^\\\\/.test(filePath) || /^\/\/[^/]/.test(filePath);
+}
+
 export function expandPath(filePath: string): string {
 	const normalized = normalizeUnicodeSpaces(normalizeAtPrefix(filePath));
 	if (normalized === "~") {
 		return os.homedir();
 	}
-	if (normalized.startsWith("~/")) {
+	// Both separators are accepted for the home shorthand. Windows users and
+	// PowerShell examples commonly type `~\Documents` rather than `~/Documents`.
+	if (normalized.startsWith("~/") || normalized.startsWith("~\\")) {
 		return os.homedir() + normalized.slice(1);
 	}
 	return normalized;
+}
+
+/**
+ * Try the actual on-disk casing of a Windows path component by component.
+ * Windows file APIs are case-insensitive in most configurations, but long
+ * paths (`\\?\...`) and per-directory case-sensitive volumes can reject a
+ * case-mismatched path. This walks real directory entries and returns the
+ * existing spelling, or undefined when there is no match.
+ */
+export function tryWindowsCaseInsensitivePath(
+	filePath: string,
+	options: { platform?: NodeJS.Platform; readdir?: (directory: string) => string[] } = {},
+): string | undefined {
+	if ((options.platform ?? process.platform) !== "win32" && !isWindowsPath(filePath)) return undefined;
+	const parsed = path.win32.parse(filePath);
+	if (!parsed.root) return undefined;
+	const segments = filePath.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let current = parsed.root;
+	for (const segment of segments) {
+		if (segment === ".") continue;
+		if (segment === "..") {
+			current = path.win32.dirname(current);
+			continue;
+		}
+		let entries: string[];
+		try {
+			entries = (options.readdir ?? ((directory) => readdirSync(directory)))(current);
+		} catch {
+			return undefined;
+		}
+		const exact = entries.find((entry) => entry === segment);
+		const match = exact ?? entries.find((entry) => entry.toLowerCase() === segment.toLowerCase());
+		if (!match) return undefined;
+		current = path.win32.join(current, match);
+	}
+	return current;
 }
 
 /**
@@ -53,10 +95,12 @@ export function expandPath(filePath: string): string {
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
 	const expanded = expandPath(filePath);
-	if (isAbsolute(expanded)) {
+	const windowsPath = isWindowsPath(expanded) || isWindowsPath(cwd) || process.platform === "win32";
+	const pathApi = windowsPath ? path.win32 : path.posix;
+	if (pathApi.isAbsolute(expanded)) {
 		return expanded;
 	}
-	return resolvePath(cwd, expanded);
+	return pathApi.resolve(cwd, expanded);
 }
 
 export function resolveReadPath(filePath: string, cwd: string): string {
@@ -64,6 +108,13 @@ export function resolveReadPath(filePath: string, cwd: string): string {
 
 	if (fileExists(resolved)) {
 		return resolved;
+	}
+
+	// Windows can be case-sensitive per directory / on long paths; find the
+	// real on-disk casing before falling back to POSIX screenshot variants.
+	const windowsCaseVariant = tryWindowsCaseInsensitivePath(resolved);
+	if (windowsCaseVariant && fileExists(windowsCaseVariant)) {
+		return windowsCaseVariant;
 	}
 
 	// Try macOS AM/PM variant (narrow no-break space before AM/PM)
