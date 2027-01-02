@@ -45,6 +45,22 @@ export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState,
 		const width = Math.max(0, layer.current.clientWidth - BOX_W);
 		const height = Math.max(0, layer.current.clientHeight - 160);
 		const next = position.current;
+		// Default placement only. Keep the first message readable even when
+		// opening a dock leaves no gutter beside the chat column.
+		if (!next && x === undefined && y === undefined) {
+			const column = layer.current.parentElement?.querySelector<HTMLElement>(".chat-column");
+			const gutter = column ? (layer.current.clientWidth - column.offsetWidth) / 2 : 0;
+			const diameter = box.current.offsetHeight;
+			if (gutter < Math.max(BOX_W, diameter + 16)) {
+				// Fit inside the 44px title bar, left of the right-dock toggle.
+				const scale = Math.min(1, 36 / diameter);
+				box.current.style.transform = `translate3d(${Math.max(0, width - 26)}px, ${22 - diameter / 2}px, 0) scale(${scale})`;
+			} else {
+				const inset = Math.min(16, (gutter - BOX_W) / 2);
+				box.current.style.transform = `translate3d(${width - inset}px, ${topInset}px, 0)`;
+			}
+			return;
+		}
 		const left = Math.min(width, Math.max(0, x ?? (next ? next.x * width : Math.max(0, width - 16))));
 		const top = Math.min(height, Math.max(topInset, y ?? (next ? topInset + next.y * (height - topInset) : topInset)));
 		const safeLeft = top < 56 ? Math.min(left, Math.max(0, width - 48)) : left;
@@ -59,6 +75,7 @@ export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState,
 		} catch { /* optional preference */ }
 		const observer = new ResizeObserver(() => { place(); });
 		if (layer.current) observer.observe(layer.current);
+		if (box.current) observer.observe(box.current);
 		place();
 		return () => observer.disconnect();
 	}, [place]);
@@ -76,7 +93,9 @@ export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState,
 		const rect = box.current!.getBoundingClientRect();
 		const bounds = layer.current!.getBoundingClientRect();
 		const art = box.current!.querySelector(".pet-figure")?.getBoundingClientRect() ?? rect;
-		drag.current = { id: event.pointerId, startX: event.clientX, startY: event.clientY, left: rect.left - bounds.left, top: rect.top - bounds.top, moved: false, detached: false, gripX: event.clientX - art.left - art.width / 2, gripY: event.clientY - art.top - art.height / 2 };
+		drag.current = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
+			left: rect.left - bounds.left + (rect.width - BOX_W) / 2, top: rect.top - bounds.top + (rect.height - box.current!.offsetHeight) / 2,
+			moved: false, detached: false, gripX: event.clientX - art.left - art.width / 2, gripY: event.clientY - art.top - art.height / 2 };
 		setError("");
 		event.currentTarget.setPointerCapture(event.pointerId);
 	};
@@ -162,7 +181,7 @@ export const MainAgentPet = memo(function MainAgentPet({ profile, pet: petState,
 					className="flex items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none">
 					<span className="pet-orb pointer-events-none" style={{ "--pet-accent": CHARACTERS.pizza.accent } as CSSProperties}><PetFigure mood={petState.activity?.mood ?? pet?.mood ?? (running ? "thinking" : "idle")} look={look} scale={pet?.scale ?? 1} size={56} halo={false} /></span>
 				</div>
-				<div className="absolute top-full -mt-1.5 flex max-w-[140px] translate-y-0.5 items-center gap-0.5 pointer-events-auto rounded-full border border-border/60 bg-bg/95 py-0.5 pl-2 pr-1 text-[10px] font-medium text-fg/80 shadow-sm backdrop-blur-sm opacity-0 transition-[opacity,transform] duration-200 group-hover/pet:translate-y-0 group-hover/pet:opacity-100 group-focus-within/pet:translate-y-0 group-focus-within/pet:opacity-100 group-data-[dragging=true]/pet:opacity-0">
+				<div className="absolute top-full -mt-1.5 flex max-w-[140px] translate-y-0.5 items-center gap-0.5 pointer-events-none group-hover/pet:pointer-events-auto group-focus-within/pet:pointer-events-auto rounded-full border border-border/60 bg-bg/95 py-0.5 pl-2 pr-1 text-[10px] font-medium text-fg/80 shadow-sm backdrop-blur-sm opacity-0 transition-[opacity,transform] duration-200 group-hover/pet:translate-y-0 group-hover/pet:opacity-100 group-focus-within/pet:translate-y-0 group-focus-within/pet:opacity-100 group-data-[dragging=true]/pet:opacity-0">
 					<span className="truncate">{name}</span>
 					<button type="button" tabIndex={floating ? -1 : 0} onClick={onOpen} aria-label={t("mainAgent.openProfile")} className="rounded-full p-0.5 text-muted hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"><Info className="h-3 w-3" /></button>
 				</div>
