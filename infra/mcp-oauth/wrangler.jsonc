@@ -17,10 +17,12 @@
   "preview_urls": false,
   "r2_buckets": [{ "binding": "PUBLIC_MEDIA", "bucket_name": "pizza-public-media" }],
   "durable_objects": {
-    "bindings": [{ "name": "PIZZA_ACCOUNTS", "class_name": "PizzaAccount" }, { "name": "GOOGLE_SESSIONS", "class_name": "GoogleOAuthSession" }]
+    "bindings": [{ "name": "PIZZA_ACCOUNTS", "class_name": "PizzaAccount" }, { "name": "GOOGLE_SESSIONS", "class_name": "GoogleOAuthSession" },
+      { "name": "INFERENCE_POOL", "class_name": "PizzaInferencePool" }]
   },
   "migrations": [{ "tag": "google-oauth-v1", "new_sqlite_classes": ["GoogleOAuthSession"] },
-    { "tag": "pizza-account-v1", "new_sqlite_classes": ["PizzaAccount"] }],
+    { "tag": "pizza-account-v1", "new_sqlite_classes": ["PizzaAccount"] },
+    { "tag": "pizza-inference-v1", "new_sqlite_classes": ["PizzaInferencePool"] }],
   "ratelimits": [{ "name": "ACCOUNT_RATE_LIMITER", "namespace_id": "497012346", "simple": { "limit": 60, "period": 60 } },
     { "name": "GOOGLE_RATE_LIMITER", "namespace_id": "497012345", "simple": { "limit": 60, "period": 60 } }],
   "observability": { "enabled": false },

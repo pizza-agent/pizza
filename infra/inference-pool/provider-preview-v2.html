@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Pizza 桌面客户端 · 使用模型与提供模型</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--background,#fff);color:var(--foreground,#161616);-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit;color:inherit;border:0;background:none;outline-offset:3px}
+input,textarea,select{min-width:0}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-align:inherit;padding:0;transition:background-color .13s,color .13s}
+button:disabled{cursor:default}
+:focus-visible{outline:2px solid var(--ring,#449066);outline-offset:1px}
+svg{display:block;flex-shrink:0;width:17px;height:17px;fill:currentColor}
+#jump{display:flex;gap:3px;align-items:center;flex-wrap:wrap;padding:0 0 11px;font:500 13px/1.3 var(--font-sans,-apple-system),"PingFang SC",sans-serif}
+#jump button{color:var(--muted-foreground,#67676a);padding:7px 11px;border-radius:calc(var(--radius,12px)*.63);white-space:nowrap}
+#jump button:hover{background:var(--accent,#f1f1f2);color:var(--accent-foreground,#161616)}
+#jump button[aria-pressed=true]{background:var(--secondary,#ededee);color:var(--foreground,#161616);font-weight:630}
+#jump i{height:14px;border-left:1px solid var(--border,#dfdfe0);margin:0 5px}
+#desktop{--canvas:#fff;--panel:#f7f7f8;--picked:#e9e9eb;--edge:#e6e6e8;--ink:#171719;--gray:#6b6b71;--weak:#797981;--tint:#1a7f37;--soft:#edf7ee;--stamp:#fffaef;--supply:#285cb8;--supBg:#eef4ff;--orange:#ad520d;--shadow:0 14px 38px #13172815,0 3px 8px #13172808;--hover:rgba(45,45,51,.045);--side:clamp(176px,21%,232px);--font-num:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
+	position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;background:var(--canvas);color:var(--ink);color-scheme:light;border-radius:var(--radius,13px);border:1px solid var(--edge);font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums;height:694px}
+#desktop[data-dark=true]{--canvas:#1b1b1d;--panel:#222225;--picked:#333336;--edge:#36363a;--ink:#f1f1f2;--gray:#b1b1b9;--weak:#a4a4ab;--tint:#6ed58b;--soft:#183528;--stamp:#31271c;--supply:#89b2ff;--supBg:#1c304d;--orange:#efad6a;--hover:#ffffff0c;--shadow:0 15px 38px #0004,0 3px 8px #0003;color-scheme:dark}
+.row,.spread,.head,.actions,.subhead,.line,.segment,.note,.stat,.crumb,.brand,.titlebar,.search,.id,.nav,.control,.mode{display:flex;align-items:center;gap:9px;min-width:0}
+.grow{flex:1;min-width:0}
+.spread,.head,.subhead,.actions{justify-content:space-between}
+.actions{margin-top:21px;gap:8px;justify-content:flex-end}
+.wrap,.subhead,.head{flex-wrap:wrap}
+h1,h2,h3,p{margin:0}
+h1{font-size:22px;letter-spacing:-.5px;line-height:1.35;font-weight:650}
+h2{font-size:15px;letter-spacing:-.16px;font-weight:610}
+h3,b,strong{font-size:inherit;font-weight:595}
+small,.muted,.hint,.note,.crumb,.detail,.sub{color:var(--gray)}
+small,.detail,.hint,.note,.sub,.crumb{font-size:12px;line-height:1.5}
+small,.sub{display:block}
+.sub{margin-top:3px}
+.tiny{font-size:11px}
+.green{color:var(--tint)}
+.blue,.supply .link{color:var(--supply)}
+.num{font-family:var(--font-num);font-size:.96em;letter-spacing:-.25px}
+.nowrap{white-space:nowrap}
+.rule{height:1px;background:var(--edge);margin:17px 0}
+.titlebar{background:var(--panel);position:relative;height:43px;flex-shrink:0;padding:0 13px;gap:6px;border-bottom:1px solid var(--edge)}
+.lights{display:flex;gap:7px;align-items:center;margin:0 13px 0 2px}
+.lights i{width:11px;height:11px;border-radius:100%;box-shadow:inset 0 0 0 .5px #0001;background:#ff6058}
+.lights i:nth-child(2){background:#ffbe31}.lights i:last-child{background:#28c840}
+.appname{position:absolute;left:50%;transform:translateX(-50%);font-size:12px;font-weight:550;gap:6px}
+.appname svg{width:19px;height:19px}
+.icon{border-radius:6px;width:27px;height:27px;color:var(--gray);flex-shrink:0}
+.icon:hover:not(:disabled),.link:hover,.nav:not(:disabled):hover,.mode:hover,.btn:hover:not(:disabled),.choice:hover,.jump:hover{background:var(--hover)}
+.icon:disabled{opacity:.36}
+.mode{position:relative;gap:3px;font-size:11.5px;color:var(--gray);border:1px solid var(--edge);border-radius:7px;padding:4px 8px;background:var(--canvas)}
+.mode select{position:absolute;inset:0;width:100%;opacity:0}
+.mode:focus-within{outline:2px solid var(--tint)}
+.mode svg,.link svg,.crumb svg{width:14px;height:14px}
+.layout{display:flex;flex:1;min-height:0}
+aside{flex:0 0 var(--side);background:var(--panel);padding:13px 10px 12px;border-right:1px solid var(--edge);display:flex;flex-direction:column;overflow:auto;scrollbar-width:thin}
+nav{display:flex;flex-direction:column;gap:2px}
+.nav,.search{width:100%;justify-content:flex-start;min-height:32px;border-radius:8px;padding:6px 10px;font-size:13px;gap:9px}
+.nav svg{color:var(--gray)}
+.nav[aria-current=page]{background:var(--picked);font-weight:565}
+.nav[aria-current=page] svg,.nav:hover:not(:disabled) svg{color:inherit}
+.nav:disabled{color:var(--gray)}
+.group{font-size:11px;color:var(--weak);margin:12px 10px 4px;font-weight:525}
+.search{background:var(--canvas);border:1px solid var(--edge);color:var(--weak);padding:5px 9px;gap:7px;margin:8px 0 3px}
+.search svg{width:15px;height:15px}
+.search input{width:100%;font-size:12px;padding:0;color:var(--ink)}
+.search:focus-within,input.field:focus,select.field:focus{border-color:var(--gray);outline:0}
+.search input:focus,textarea:focus{outline:0}
+main{flex:1;overflow:auto;min-width:0;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;container-type:inline-size}
+.page{margin:auto;width:100%;max-width:878px;padding:30px clamp(20px,5.4cqw,46px) 36px}
+.head{margin-bottom:22px}
+.head p{margin-top:6px;font-size:13px}
+.subhead{margin-bottom:11px}
+.section{margin-top:27px}
+.btn,.link,.segment button{border-radius:8px;min-height:32px;white-space:nowrap;font-size:12px;font-weight:510;padding:6px 12px;line-height:1.4}
+.btn{border:1px solid var(--edge);background:var(--canvas);box-shadow:0 1px 1px #00000004}
+.btn svg{width:15px;height:15px}
+.btn.primary{background:var(--tint);border-color:transparent;color:white}
+.supply .btn.primary{background:var(--supply)}
+[data-dark=true] .btn.primary{color:#101714}
+.btn.primary:not(:disabled):hover{background:var(--tint);filter:brightness(1.08)}
+.supply .btn.primary:not(:disabled):hover{background:var(--supply)}
+.btn:disabled{opacity:.5}
+.link{padding:4px 6px;min-height:26px;color:var(--tint);gap:4px}
+.link.quiet{color:var(--gray)}
+.box,.segment{border-radius:13px;overflow:hidden}
+.box{border:1px solid var(--edge);background:var(--canvas)}
+.pad{padding:19px 20px}
+.line{width:100%;text-align:left;gap:14px;min-height:72px;padding:14px 19px;justify-content:flex-start}
+.line+.line,.box .sectionbar,.box .tail{border-top:1px solid var(--edge)}
+.line:hover:not(:disabled):is(button),tr[data-act]:hover{background:var(--hover)}
+.line .label,.label{font-size:14px;font-weight:565}
+.line>.trailing,.trailing,.caret{color:var(--weak)}
+.caret{width:15px;height:15px}
+.brand{display:inline-grid;place-items:center;background:var(--canvas);border:1px solid var(--edge);border-radius:11px;width:39px;height:39px;flex-shrink:0;box-shadow:0 1px 2px #00000004}
+.brand svg{width:23px;height:23px}
+.brand.claude{color:#d97757}
+.brand.openrouter{color:#627699}
+.brand.pizza{background:var(--stamp);border-color:color-mix(in srgb,#b37618 18%,transparent)}
+.brand.pizza svg{width:75%;height:75%;transform:translateY(-2%)}
+.brand.node{color:var(--supply);background:var(--supBg);border-color:transparent}
+.brand.lg{width:48px;height:48px;border-radius:13px}
+.brand.sm{width:26px;height:26px;border-radius:7px}
+.brand.sm svg{width:17px;height:17px}
+.brand.tiny{width:19px;height:19px;border-radius:4px;border:none;background:none;box-shadow:none}
+.brand.tiny svg{width:17px;height:17px}
+.stat{font-size:12px;gap:6px;white-space:nowrap;color:var(--tint);font-weight:480;flex-shrink:0}
+.dot{width:6px;height:6px;display:inline-block;border-radius:50%;background:currentColor;flex-shrink:0}
+.stat.off{color:var(--gray)}
+.stat.on,.serving{color:var(--supply)}
+.tag{display:inline-flex;align-items:center;font-size:11px;font-weight:500;line-height:1.65;padding:1px 7px;background:var(--panel);color:var(--gray);border-radius:5px;white-space:nowrap}
+.tag.green{color:var(--tint);background:var(--soft)}
+.tag.blue{color:var(--supply);background:var(--supBg)}
+.offer{display:flex;align-items:center;gap:14px;padding:22px 21px}
+.offer h2{font-size:17px}
+.offer .money{text-align:right;font-size:19px;font-weight:600;letter-spacing:-.52px}
+.offer .money small{font-weight:400;letter-spacing:0}
+.tail{display:flex;padding:6px 0;background:color-mix(in srgb,var(--panel) 65%,var(--canvas))}
+.tail button{flex:1;align-items:center;justify-content:flex-start;min-width:0;padding:6px 14px;border-radius:7px;margin:0 6px;font-size:12.5px}
+.tail button>svg:first-child{color:var(--gray)}
+.tail button:hover{background:var(--hover)}
+.tail i{border-left:1px solid var(--edge);margin:5px 0}
+.note{gap:6px;align-items:flex-start;margin-top:12px;line-height:1.65}
+.note svg{margin-top:2px;width:15px;height:15px}
+.hint{margin-top:13px;line-height:1.65}
+.crumb{gap:4px;margin-bottom:12px}
+.crumb button:hover{text-decoration:underline}
+.segment{border-radius:8px;background:var(--picked);padding:3px;gap:1px;width:fit-content}
+.segment button{color:var(--gray);padding:4px 12px;font-weight:490;border-radius:6px;min-height:25px;gap:5px}
+.segment button svg{width:14px;height:14px}
+.segment [aria-pressed=true]{background:var(--canvas);box-shadow:0 1px 3px #0001;color:var(--ink);font-weight:560}
+.segment button:hover{color:var(--ink)}
+.supply.page{padding-bottom:20px}
+.supply .head{margin-bottom:16px}
+.supply .section{margin-top:19px}
+.supply .pair{padding:9px 0}
+.supply .offer{padding-block:17px}
+.supply .tabs button[aria-pressed=true]:after{background:var(--supply)}
+.tabs{display:flex;gap:25px;border-bottom:1px solid var(--edge);margin-bottom:20px;font-size:13px}
+.tabs button{position:relative;padding:1px 1px 11px;color:var(--gray);font-weight:510}
+.tabs button[aria-pressed=true]{color:var(--ink);font-weight:600}
+.tabs button[aria-pressed=true]:after{position:absolute;content:"";height:2px;background:var(--tint);bottom:-1px;inset-inline:0}
+.metrics{display:grid;grid-template-columns:1.22fr 1fr 1fr;gap:12px}
+.metrics b{display:block;font-size:clamp(18px,3.7cqw,24px);letter-spacing:-.5px;margin-top:4px;line-height:1.28}
+.metrics.divided{padding:18px 20px}
+.metrics.divided>div+div{padding-left:17px;border-left:1px solid var(--edge)}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:12.5px}
+th,td{padding:12px 15px;white-space:nowrap;line-height:1.5}
+th{font-size:12px;color:var(--gray);background:var(--panel);font-weight:470}
+th:first-child,td:first-child{text-align:left;padding-left:19px}
+tr:last-child td{border-bottom:none}
+td{border-top:1px solid var(--edge)}
+td.name{text-align:left}
+td strong{font-size:13px;font-weight:550}
+td small{font-size:11.5px;margin-top:1px}
+td.arrow,th.arrow{width:20px;padding:0 15px 0 0;color:var(--weak)}
+tr[data-act]{cursor:pointer}
+tr:focus-visible{outline-offset:-2px}
+.block{margin-top:16px}
+.pair{display:flex;justify-content:space-between;align-items:center;gap:9px;padding:11px 0;flex-wrap:wrap}
+.pair+.pair{border-top:1px solid var(--edge)}
+.pair span:first-child{color:var(--gray)}
+.avatar{background:#f5e4c8;color:#6d472a;width:34px;height:34px;border-radius:100%;display:grid;place-items:center;font-weight:560;flex-shrink:0}
+.chart{display:flex;position:relative;gap:3px;margin:9px 0 24px;height:100px;border-block:1px solid var(--edge)}
+.chart:before{position:absolute;content:"";border-bottom:1px dashed var(--edge);inset:50% 0 auto}
+.chart button{flex:1;position:relative;align-items:flex-end;height:100%;min-width:0}
+.chart button span{width:72%;max-width:40px;border-radius:3px 3px 0 0;background:var(--tint);opacity:.4}
+.chart button.sel span{opacity:1}
+.chart button small{font-size:10.5px;position:absolute;top:calc(100% + 5px)}
+.chart button:first-child small{left:0}.chart button:last-child small{right:0}
+.bar{display:flex;height:8px;gap:2px;border-radius:5px;overflow:hidden;margin-top:12px}
+.legend{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;margin-top:11px;font-size:11.5px;color:var(--gray)}
+.legend .dot{margin-right:5px}
+.empty{padding:30px 15px;text-align:center}
+.empty>svg{width:34px;height:34px;color:var(--weak);margin:0 auto 11px}
+.empty h2{margin-bottom:5px}
+.empty .btn{margin-top:16px}
+#veil{z-index:10;position:absolute;inset:0;display:grid;place-items:center;padding:20px;background:#14171f40;backdrop-filter:blur(2px)}
+#veil[hidden],[hidden]{display:none!important}
+.pop{width:min(420px,100%);max-height:100%;overflow:auto;padding:21px;box-shadow:var(--shadow);background:var(--canvas);border:1px solid var(--edge);border-radius:16px}
+.pop h2{font-size:17px}
+.pop p{font-size:13px;line-height:1.65;margin-top:10px;color:var(--gray)}
+.pop .line{padding:11px 9px;min-height:55px}
+.pop .brand{width:34px;height:34px}
+.pop .search{margin:15px 0 10px;padding:8px 10px}
+.pop .subhead{margin:0}
+.field{border-radius:7px;border:1px solid var(--edge);padding:8px 10px;width:100%;margin:6px 0 13px;font-size:13px;background:var(--canvas)}
+input[type=checkbox]{accent-color:var(--supply);width:16px;height:16px;margin:2px 0 0;flex-shrink:0;cursor:pointer}
+.control{align-items:flex-start;font-size:12.5px;line-height:1.65}
+#toast{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);border-radius:10px;padding:10px 14px;background:var(--ink);color:var(--canvas);width:max-content;max-width:92%;font-size:12.5px;box-shadow:var(--shadow);z-index:12;pointer-events:none}
+
+.conversation{height:100%;display:flex;flex-direction:column}
+.chatbar{display:flex;height:51px;align-items:center;gap:8px;padding:0 22px;border-bottom:1px solid var(--edge)}
+.transcript{flex:1;min-height:0;padding:20px 25px;overflow:auto}
+.welcome{text-align:center;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:9px}
+.conversation:has(.picker) .welcome{visibility:hidden}
+.composer:has(+.picker) textarea::placeholder{color:transparent}
+.welcome svg{width:54px;height:54px}
+.ask{margin:0 auto 12px;background:var(--panel);padding:10px 13px;border-radius:14px 14px 4px 14px;max-width:85%;width:fit-content;margin-right:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.answer{margin:0 auto 25px;max-width:720px}
+.dock{position:relative;width:calc(100% - 40px);max-width:748px;margin:0 auto 18px}
+.composer{padding:12px;border:1px solid var(--edge);border-radius:18px;box-shadow:0 2px 8px #00000008}
+textarea{resize:none;width:100%;height:64px;padding:3px 4px}
+.composer:focus-within{border-color:var(--weak)}
+.send{background:var(--tint);color:var(--canvas);width:31px;height:31px;border-radius:100%;flex-shrink:0}
+.trigger{white-space:nowrap;text-overflow:ellipsis;min-width:0;padding:6px 9px;font-size:12px;border-radius:10px}
+.trigger:hover,.trigger[aria-expanded=true]{background:var(--panel)}
+.trigger>span:first-child{overflow:hidden;text-overflow:ellipsis}
+.picker{position:absolute;bottom:81px;right:46px;width:min(356px,calc(100% - 24px));box-shadow:var(--shadow);padding:7px;background:var(--canvas);border:1px solid var(--edge);border-radius:15px;z-index:3}
+.picker .search{margin:0 0 4px;border:0;border-bottom:1px solid var(--edge);padding:7px 9px 11px;border-radius:0}
+.choice{width:100%;text-align:left;justify-content:flex-start;padding:8px 10px;gap:11px;border-radius:9px;min-height:55px}
+.choice[aria-pressed=true]{background:var(--soft)}
+.choice strong{font-size:13px;font-weight:550}
+.choice small{font-size:11.5px}
+.choice .brand{width:30px;height:30px}
+.choice .brand svg{width:19px;height:19px}
+.picker .results{max-height:338px;overflow:auto;scrollbar-width:thin}
+.picker .manage{width:100%;border-top:1px solid var(--edge);margin-top:4px;display:flex;justify-content:flex-start;align-items:center;gap:7px;color:var(--gray);font-size:12px;padding:9px 9px 5px}
+.picker .manage:hover{color:var(--ink)}
+@container(max-width:570px){
+	.page{padding:24px 19px 30px}
+	h1{font-size:20px}
+	.head{margin-bottom:18px}
+	.pad,.metrics.divided{padding:15px}
+	.line,.offer{gap:11px;padding:14px}
+	.offer{padding-block:17px}
+	.tail button{padding-inline:8px;margin-inline:4px}
+	.metrics.divided>div+div{padding-left:10px}
+	.metrics{gap:7px}
+	th,td{padding:10px 9px;font-size:12px}
+	th:first-child,td:first-child{padding-left:12px}
+	td.arrow,th.arrow{padding-right:7px;width:16px}
+	.segment button{padding-inline:9px}
+	.slim-hide{display:none}
+	.chart{height:85px}
+	.trigger{font-size:11.5px}
+	.brand.lg{width:42px;height:42px}
+	.picker{right:9px}
+}
+@container(max-width:445px){
+	.page{padding:22px 13px}
+	.offer{flex-wrap:wrap;padding:14px 12px;gap:10px}
+	.offer h2{font-size:15px}
+	.offer .money,.offer>.action{width:100%;display:flex;align-items:center;justify-content:space-between;font-size:15px;text-align:left;margin-top:4px;padding-top:9px;border-top:1px solid var(--edge)}
+	.offer>.action .btn{width:100%}
+	.brand{width:32px;height:32px;border-radius:9px}
+	.brand svg{width:20px;height:20px}
+	.line,.pad{padding:12px;gap:9px}
+	.line .label{font-size:13px}
+	.wide,.optional{display:none!important}
+	.metrics b{font-size:15px}
+	.metrics small,.stat,.note,.hint,small,.sub{font-size:11px}
+	.metrics.divided{padding:13px 10px}
+	.metrics.divided>div+div{padding-left:7px}
+	.tail button{padding-inline:6px;font-size:12px}
+	.tail button svg:first-child{width:15px}
+	th,td{font-size:11.5px;padding:11px 6px}
+	td strong{font-size:12px}
+	.dock{width:calc(100% - 18px)}
+	.picker{width:100%;right:0}
+	.chatbar{padding-inline:11px}
+	.segment button{font-size:11.5px;padding-inline:7px}
+	.section{margin-top:20px}
+	.legend{font-size:10.5px}
+	.choice{gap:8px}
+	.chart button small{font-size:10px}
+}
+@container(min-width:446px){.narrow{display:none!important}}
+@media(max-width:830px){
+	#desktop{--side:163px}
+	aside{padding-inline:8px}
+	.nav{padding-inline:8px;gap:8px}
+	#jump button{padding:7px 8px;font-size:12.5px}
+}
+@media(max-width:960px){.week{font-size:10.5px;white-space:nowrap}.avatarNav .avatar{height:27px;width:27px}.avatarNav{gap:5px;padding-inline:3px}}
+@media(max-width:670px){
+	#desktop{--side:143px}
+	.avatarNav.nav{padding-inline:0;gap:4px}
+	.avatarNav .week{font-size:10px;letter-spacing:-.2px}
+	.avatarNav .avatar{width:24px;height:24px}
+	.nav{gap:6px;padding-inline:6px;font-size:12px}
+	.group{margin-left:6px}
+	#jump{gap:1px}
+	#jump i{margin:0 3px}
+	#jump button{font-size:12px;padding:7px 6px}
+	.appname span{display:none}
+}
+@media(max-width:560px){
+	#desktop{--side:48px;height:672px}
+	#jump{gap:2px}
+	#jump button{flex:1;padding-inline:3px;font-size:11.5px}
+	#jump i,.lights,.appname,.navtext,aside .search,.nav .dot,.nav .avatar{display:none}
+	aside{padding:8px 5px}
+	.nav{justify-content:center;padding:7px;height:37px}
+	.nav svg{width:19px;height:19px}
+	.group{font-size:0;border-bottom:1px solid var(--edge);margin:9px 3px}
+	.titlebar{padding:0 7px;gap:3px}
+	.pop{padding:15px}
+	#veil{padding:10px}
+}
+@media(max-width:354px){#jump button{font-size:10.5px;padding-inline:1px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#jump .previewLabel{font-size:11.5px;color:var(--muted-foreground,#74747b);padding-inline:4px 8px}
+@media(max-width:630px){#jump .previewLabel{display:none}}
+@container(max-width:375px){
+  .dock .composer{padding:10px 8px}
+  .trigger{padding-inline:3px}
+  .choice .tiny{font-size:10px}
+  .picker .brand{width:26px;height:26px}
+  .picker .choice{padding-inline:4px;gap:6px}
+  .metrics small{font-size:10px}
+  td,th{padding-inline:4px}
+  td strong{font-size:11px}
+  .offer .stat{font-size:10px}
+  .composer .icon{display:none}
+  .dock .row{gap:5px}
+  .metrics.divided b{font-size:14px}
+}
+@container(max-width:324px){
+  .picker .tiny,.line .stat,.picker .manage .tiny,.offer .stat{display:none}
+  th:first-child,td:first-child{padding-left:5px}
+  th,td,td strong{font-size:10.5px}
+  .metrics b{font-size:13px}
+  .metrics.divided{padding:9px 5px}
+  .metrics.divided>div+div{padding-left:4px}
+  .metrics.divided b{font-size:12.5px}
+  .chart button small{font-size:9px}
+  .navtext{display:none}
+  .subhead h2{font-size:13px}
+  .tail button{font-size:11px}
+  .tail button svg:first-child{display:none}
+}
+@media(min-width:561px){.userIcon{display:none}}
+@media(min-width:740px){body{padding:16px max(18px,calc((100% - 1260px)/2));background:#eeeef0}#desktop{height:calc(100dvh - 73px);min-height:648px;box-shadow:0 6px 30px #1014270a}#jump{padding-bottom:12px}}@media(prefers-color-scheme:dark){body{background:#171718}#jump button{color:#ccc}#jump button[aria-pressed=true],#jump button:hover{background:#37373b;color:white}}
+</style>
+</head>
+<body>
+<div id="jump" aria-label="设计预览"></div>
+<div id="desktop">
+	<div id="workspace" style="display:contents">
+		<div class="titlebar"></div>
+		<div class="layout">
+			<aside></aside>
+			<main></main>
+		</div>
+	</div>
+	<div id="veil" hidden><div class="pop" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div></div>
+	<div id="toast" role="status" hidden></div>
+</div>
+<!--
+MIT License
+
+Copyright (c) 2023 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Brand marks from Simple Icons (CC0).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="s-chart-donut" viewBox="0 0 256 256"><path d="M128,24a8,8,0,0,0-8,8V88a8,8,0,0,0,8,8,32,32,0,1,1-27.72,16,8,8,0,0,0-2.93-10.93l-48.5-28A8,8,0,0,0,37.92,76,104,104,0,1,0,128,24ZM48.09,91.1,83,111.26A48.09,48.09,0,0,0,80,128c0,1.53.08,3,.22,4.52L41.28,143A88.16,88.16,0,0,1,48.09,91.1Zm-2.67,67.31,39-10.44A48.1,48.1,0,0,0,120,175.32v40.31A88.2,88.2,0,0,1,45.42,158.41ZM136,215.63V175.32a48,48,0,0,0,0-94.65V40.36a88,88,0,0,1,0,175.27Z"/></symbol>
+<symbol id="s-arrow-left" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></symbol>
+
+<symbol id="s-arrow-up" viewBox="0 0 256 256"><path d="M205.66,117.66a8,8,0,0,1-11.32,0L136,59.31V216a8,8,0,0,1-16,0V59.31L61.66,117.66a8,8,0,0,1-11.32-11.32l72-72a8,8,0,0,1,11.32,0l72,72A8,8,0,0,1,205.66,117.66Z"/></symbol>
+<symbol id="s-arrow-up-right" viewBox="0 0 256 256"><path d="M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z"/></symbol>
+<symbol id="s-arrow-down-left" viewBox="0 0 256 256"><path d="M197.66,69.66,83.31,184H168a8,8,0,0,1,0,16H64a8,8,0,0,1-8-8V88a8,8,0,0,1,16,0v84.69L186.34,58.34a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="s-arrows-counter-clockwise" viewBox="0 0 256 256"><path d="M88,104H40a8,8,0,0,1-8-8V48a8,8,0,0,1,16,0V76.69L62.63,62.06A95.43,95.43,0,0,1,130,33.94h.53a95.36,95.36,0,0,1,67.07,27.33,8,8,0,0,1-11.18,11.44,79.52,79.52,0,0,0-55.89-22.77h-.45A79.56,79.56,0,0,0,73.94,73.37L59.31,88H88a8,8,0,0,1,0,16Zm128,48H168a8,8,0,0,0,0,16h28.69l-14.63,14.63a79.56,79.56,0,0,1-56.13,23.43h-.45a79.52,79.52,0,0,1-55.89-22.77,8,8,0,1,0-11.18,11.44,95.36,95.36,0,0,0,67.07,27.33H126a95.43,95.43,0,0,0,67.36-28.12L208,179.31V208a8,8,0,0,0,16,0V160A8,8,0,0,0,216,152Z"/></symbol>
+<symbol id="s-plus" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></symbol>
+<symbol id="s-user-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM74.08,197.5a64,64,0,0,1,107.84,0,87.83,87.83,0,0,1-107.84,0ZM96,120a32,32,0,1,1,32,32A32,32,0,0,1,96,120Zm97.76,66.41a79.66,79.66,0,0,0-36.06-28.75,48,48,0,1,0-59.4,0,79.66,79.66,0,0,0-36.06,28.75,88,88,0,1,1,131.52,0Z"/></symbol>
+<symbol id="s-sliders-horizontal" viewBox="0 0 256 256"><path d="M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z"/></symbol>
+<symbol id="s-info" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z"/></symbol>
+<symbol id="s-microphone" viewBox="0 0 256 256"><path d="M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z"/></symbol>
+<symbol id="s-paw-print" viewBox="0 0 256 256"><path d="M212,80a28,28,0,1,0,28,28A28,28,0,0,0,212,80Zm0,40a12,12,0,1,1,12-12A12,12,0,0,1,212,120ZM72,108a28,28,0,1,0-28,28A28,28,0,0,0,72,108ZM44,120a12,12,0,1,1,12-12A12,12,0,0,1,44,120ZM92,88A28,28,0,1,0,64,60,28,28,0,0,0,92,88Zm0-40A12,12,0,1,1,80,60,12,12,0,0,1,92,48Zm72,40a28,28,0,1,0-28-28A28,28,0,0,0,164,88Zm0-40a12,12,0,1,1-12,12A12,12,0,0,1,164,48Zm23.12,100.86a35.3,35.3,0,0,1-16.87-21.14,44,44,0,0,0-84.5,0A35.25,35.25,0,0,1,69,148.82,40,40,0,0,0,88,224a39.48,39.48,0,0,0,15.52-3.13,64.09,64.09,0,0,1,48.87,0,40,40,0,0,0,34.73-72ZM168,208a24,24,0,0,1-9.45-1.93,80.14,80.14,0,0,0-61.19,0,24,24,0,0,1-20.71-43.26,51.22,51.22,0,0,0,24.46-30.67,28,28,0,0,1,53.78,0,51.27,51.27,0,0,0,24.53,30.71A24,24,0,0,1,168,208Z"/></symbol>
+<symbol id="s-clock" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm64-88a8,8,0,0,1-8,8H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48A8,8,0,0,1,192,128Z"/></symbol>
+<symbol id="s-hard-drive" viewBox="0 0 256 256"><path d="M224,64H32A16,16,0,0,0,16,80v96a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V80A16,16,0,0,0,224,64Zm0,112H32V80H224v96Zm-24-48a12,12,0,1,1-12-12A12,12,0,0,1,200,128Z"/></symbol>
+<symbol id="s-key" viewBox="0 0 256 256"><path d="M216.57,39.43A80,80,0,0,0,83.91,120.78L28.69,176A15.86,15.86,0,0,0,24,187.31V216a16,16,0,0,0,16,16H72a8,8,0,0,0,8-8V208H96a8,8,0,0,0,8-8V184h16a8,8,0,0,0,5.66-2.34l9.56-9.57A79.73,79.73,0,0,0,160,176h.1A80,80,0,0,0,216.57,39.43ZM224,98.1c-1.09,34.09-29.75,61.86-63.89,61.9H160a63.7,63.7,0,0,1-23.65-4.51,8,8,0,0,0-8.84,1.68L116.69,168H96a8,8,0,0,0-8,8v16H72a8,8,0,0,0-8,8v16H40V187.31l58.83-58.82a8,8,0,0,0,1.68-8.84A63.72,63.72,0,0,1,96,95.92c0-34.14,27.81-62.8,61.9-63.89A64,64,0,0,1,224,98.1ZM192,76a12,12,0,1,1-12-12A12,12,0,0,1,192,76Z"/></symbol>
+<symbol id="s-squares-four" viewBox="0 0 256 256"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></symbol>
+<symbol id="s-hard-drives" viewBox="0 0 256 256"><path d="M208,136H48a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,64H48V152H208v48Zm0-160H48A16,16,0,0,0,32,56v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V56A16,16,0,0,0,208,40Zm0,64H48V56H208v48ZM192,80a12,12,0,1,1-12-12A12,12,0,0,1,192,80Zm0,96a12,12,0,1,1-12-12A12,12,0,0,1,192,176Z"/></symbol>
+<symbol id="s-coins" viewBox="0 0 256 256"><path d="M184,89.57V84c0-25.08-37.83-44-88-44S8,58.92,8,84v40c0,20.89,26.25,37.49,64,42.46V172c0,25.08,37.83,44,88,44s88-18.92,88-44V132C248,111.3,222.58,94.68,184,89.57ZM232,132c0,13.22-30.79,28-72,28-3.73,0-7.43-.13-11.08-.37C170.49,151.77,184,139,184,124V105.74C213.87,110.19,232,122.27,232,132ZM72,150.25V126.46A183.74,183.74,0,0,0,96,128a183.74,183.74,0,0,0,24-1.54v23.79A163,163,0,0,1,96,152,163,163,0,0,1,72,150.25Zm96-40.32V124c0,8.39-12.41,17.4-32,22.87V123.5C148.91,120.37,159.84,115.71,168,109.93ZM96,56c41.21,0,72,14.78,72,28s-30.79,28-72,28S24,97.22,24,84,54.79,56,96,56ZM24,124V109.93c8.16,5.78,19.09,10.44,32,13.57v23.37C36.41,141.4,24,132.39,24,124Zm64,48v-4.17c2.63.1,5.29.17,8,.17,3.88,0,7.67-.13,11.39-.35A121.92,121.92,0,0,0,120,171.41v23.46C100.41,189.4,88,180.39,88,172Zm48,26.25V174.4a179.48,179.48,0,0,0,24,1.6,183.74,183.74,0,0,0,24-1.54v23.79a165.45,165.45,0,0,1-48,0Zm64-3.38V171.5c12.91-3.13,23.84-7.79,32-13.57V172C232,180.39,219.59,189.4,200,194.87Z"/></symbol>
+<symbol id="s-magnifying-glass" viewBox="0 0 256 256"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></symbol>
+<symbol id="s-caret-down" viewBox="0 0 256 256"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="s-caret-right" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></symbol>
+<symbol id="s-caret-left" viewBox="0 0 256 256"><path d="M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z"/></symbol>
+
+<symbol id="s-check" viewBox="0 0 256 256"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="s-x" viewBox="0 0 256 256"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></symbol>
+<symbol id="s-sun" viewBox="0 0 256 256"><path d="M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z"/></symbol>
+<symbol id="s-moon" viewBox="0 0 256 256"><path d="M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z"/></symbol>
+
+<symbol id="s-laptop" viewBox="0 0 256 256"><path d="M232,168h-8V72a24,24,0,0,0-24-24H56A24,24,0,0,0,32,72v96H24a8,8,0,0,0-8,8v16a24,24,0,0,0,24,24H216a24,24,0,0,0,24-24V176A8,8,0,0,0,232,168ZM48,72a8,8,0,0,1,8-8H200a8,8,0,0,1,8,8v96H48ZM224,192a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8v-8H224ZM152,88a8,8,0,0,1-8,8H112a8,8,0,0,1,0-16h32A8,8,0,0,1,152,88Z"/></symbol>
+<symbol id="s-cloud" viewBox="0 0 256 256"><path d="M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Zm0,160H72a48,48,0,0,1,0-96c1.1,0,2.2,0,3.29.11A88,88,0,0,0,72,128a8,8,0,0,0,16,0,72,72,0,1,1,72,72Z"/></symbol>
+<symbol id="s-chart-bar" viewBox="0 0 256 256"><path d="M224,200h-8V40a8,8,0,0,0-8-8H152a8,8,0,0,0-8,8V80H96a8,8,0,0,0-8,8v40H48a8,8,0,0,0-8,8v64H32a8,8,0,0,0,0,16H224a8,8,0,0,0,0-16ZM160,48h40V200H160ZM104,96h40V200H104ZM56,144H88v56H56Z"/></symbol>
+
+<symbol id="s-receipt" viewBox="0 0 256 256"><path d="M72,104a8,8,0,0,1,8-8h96a8,8,0,0,1,0,16H80A8,8,0,0,1,72,104Zm8,40h96a8,8,0,0,0,0-16H80a8,8,0,0,0,0,16ZM232,56V208a8,8,0,0,1-11.58,7.15L192,200.94l-28.42,14.21a8,8,0,0,1-7.16,0L128,200.94,99.58,215.15a8,8,0,0,1-7.16,0L64,200.94,35.58,215.15A8,8,0,0,1,24,208V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56Zm-16,0H40V195.06l20.42-10.22a8,8,0,0,1,7.16,0L96,199.06l28.42-14.22a8,8,0,0,1,7.16,0L160,199.06l28.42-14.22a8,8,0,0,1,7.16,0L216,195.06Z"/></symbol>
+<symbol id="s-cube" viewBox="0 0 256 256"><path d="M223.68,66.15,135.68,18h0a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32h0l80.34,44L128,120,47.66,76ZM40,90l80,43.78v85.79L40,175.82Zm96,129.57V133.82L216,90v85.78Z"/></symbol>
+
+
+<symbol id="s-gear-six" viewBox="0 0 256 256"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A112.1,112.1,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.62a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.08,8.08,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8.08,8.08,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z"/></symbol>
+
+<symbol id="s-pencil-simple" viewBox="0 0 256 256"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></symbol>
+<symbol id="s-play" viewBox="0 0 256 256"><path d="M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z"/></symbol>
+<symbol id="s-pause" viewBox="0 0 256 256"><path d="M200,32H160a16,16,0,0,0-16,16V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,200,32Zm0,176H160V48h40ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Zm0,176H56V48H96Z"/></symbol>
+<symbol id="s-broadcast" viewBox="0 0 256 256"><path d="M128,88a40,40,0,1,0,40,40A40,40,0,0,0,128,88Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,152Zm73.71,7.14a80,80,0,0,1-14.08,22.2,8,8,0,0,1-11.92-10.67,63.95,63.95,0,0,0,0-85.33,8,8,0,1,1,11.92-10.67,80.08,80.08,0,0,1,14.08,84.47ZM69,103.09a64,64,0,0,0,11.26,67.58,8,8,0,0,1-11.92,10.67,79.93,79.93,0,0,1,0-106.67A8,8,0,1,1,80.29,85.34,63.77,63.77,0,0,0,69,103.09ZM248,128a119.58,119.58,0,0,1-34.29,84,8,8,0,1,1-11.42-11.2,103.9,103.9,0,0,0,0-145.56A8,8,0,1,1,213.71,44,119.58,119.58,0,0,1,248,128ZM53.71,200.78A8,8,0,1,1,42.29,212a119.87,119.87,0,0,1,0-168,8,8,0,1,1,11.42,11.2,103.9,103.9,0,0,0,0,145.56Z"/></symbol>
+
+
+
+
+
+
+
+
+<symbol id="s-folder-simple" viewBox="0 0 256 256"><path d="M216,72H130.67L102.93,51.2a16.12,16.12,0,0,0-9.6-3.2H40A16,16,0,0,0,24,64V200a16,16,0,0,0,16,16H216.89A15.13,15.13,0,0,0,232,200.89V88A16,16,0,0,0,216,72Zm0,128H40V64H93.33L123.2,86.4A8,8,0,0,0,128,88h88Z"/></symbol>
+
+<symbol id="s-chat-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24Zm0,192a87.87,87.87,0,0,1-44.06-11.81,8,8,0,0,0-6.54-.67L40,216,52.47,178.6a8,8,0,0,0-.66-6.54A88,88,0,1,1,128,216Z"/></symbol>
+
+
+
+
+<symbol id="s-plugs-connected" viewBox="0 0 256 256"><path d="M237.66,18.34a8,8,0,0,0-11.32,0l-52.4,52.41-5.37-5.38a32.05,32.05,0,0,0-45.26,0L100,88.69l-6.34-6.35A8,8,0,0,0,82.34,93.66L88.69,100,65.37,123.31a32,32,0,0,0,0,45.26l5.38,5.37-52.41,52.4a8,8,0,0,0,11.32,11.32l52.4-52.41,5.37,5.38a32,32,0,0,0,45.26,0L156,167.31l6.34,6.35a8,8,0,0,0,11.32-11.32L167.31,156l23.32-23.31a32,32,0,0,0,0-45.26l-5.38-5.37,52.41-52.4A8,8,0,0,0,237.66,18.34Zm-116.29,161a16,16,0,0,1-22.62,0L76.69,157.25a16,16,0,0,1,0-22.62L100,111.31,144.69,156Zm57.94-57.94L156,144.69,111.31,100l23.32-23.31a16,16,0,0,1,22.62,0l22.06,22A16,16,0,0,1,179.31,121.37ZM88.57,35A8,8,0,0,1,103.43,29l8,20A8,8,0,0,1,96.57,55ZM24.57,93A8,8,0,0,1,35,88.57l20,8A8,8,0,0,1,49,111.43l-20-8A8,8,0,0,1,24.57,93ZM231.43,163a8,8,0,0,1-10.4,4.46l-20-8A8,8,0,1,1,207,144.57l20,8A8,8,0,0,1,231.43,163Zm-64,58.06A8,8,0,0,1,152.57,227l-8-20A8,8,0,0,1,159.43,201Z"/></symbol>
+
+
+
+
+
+
+
+<symbol id="s-pencil-simple-line" viewBox="0 0 256 256"><path d="M227.32,73.37,182.63,28.69a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H216a8,8,0,0,0,0-16H115.32l112-112A16,16,0,0,0,227.32,73.37ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.69,147.32,64l24-24L216,84.69Z"/></symbol>
+
+
+
+
+
+
+
+
+
+
+
+<symbol id="s-claude" viewBox="0 0 24 24"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></symbol>
+<symbol id="s-openai" viewBox="0 0 24 24"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
+<symbol id="s-openrouter" viewBox="0 0 24 24"><path d="M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z"/></symbol>
+<symbol id="s-googlegemini" viewBox="0 0 24 24"><path d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></symbol>
+
+
+
+<symbol id="s-pizza" viewBox="0 0 96 96">
+<path fill="#FA6411" d="M8.5 30.5C3.8 25 9.6 18.4 16 15.3C34 6.4 62 6.4 80 15.3C86.4 18.4 92.2 25 87.5 30.5C85 33 83 32.8 79.4 31C63 23.1 33 23.1 16.6 31C13 32.8 11 33 8.5 30.5Z"/>
+<path fill="#FFC612" d="M17.2 33.2Q48 20.4 78.8 33.2Q82 34.8 80 39L52 92Q48 98 44 92L16 39Q14 34.8 17.2 33.2Z"/>
+<g fill="#B6201D"><circle cx="37" cy="42" r="10.5"/><circle cx="54.5" cy="61" r="11.5"/></g>
+</symbol></svg>
+<script>
+"use strict"
+
+const $ = (q,root=document)=>root.querySelector(q)
+const all = (q,root=document)=>Array.from(root.querySelectorAll(q))
+const main=$('main'),app=$('#desktop'),aside=$('aside'),veil=$('#veil')
+const clean=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const svg=(name,style='')=>`<svg aria-hidden="true" class="${style}"><use href="#s-${name}"/></svg>`
+const brand=(id,style='')=>`<span class="brand ${id} ${style}">${svg(id==='node'?'hard-drives':id)}</span>`
+const button=(text,act,style='btn',glyph='')=>`<button class="${style}" data-act="${act}">${glyph?svg(glyph):''}${text}</button>`
+const icon=(name,act,label,disabled=false)=>`<button class="icon" data-act="${act}" title="${label}" aria-label="${label}" ${disabled?'disabled':''}>${svg(name)}</button>`
+const stat=(label,style='')=>`<span class="stat ${style}"><i class="dot"></i>${label}</span>`
+const back=label=>`<div class="crumb">${button('使用模型','go-providers','')}${svg('caret-right')}${label}</div>`
+const note=txt=>`<p class="note">${svg('info')}<span>${txt}</span></p>`
+const title=(name,action='',desc='')=>`<div class="head"><div><h1>${name}</h1>${desc?'<p class="muted">'+desc+'</p>':''}</div>${action}</div>`
+const group=(name,right='')=>`<div class="subhead"><h2>${name}</h2>${right}</div>`
+const search=(hint,kind)=>`<label class="search">${svg('magnifying-glass')}<input type="search" data-search="${kind}" autocomplete="off" aria-label="${hint}" placeholder="${hint}"></label>`
+const pair=(a,b)=>`<div class="pair"><span>${a}</span><b>${b}</b></div>`
+const metrics=(items,extra='')=>`<div class="metrics ${extra}">${items.map(([key,value,cls])=>`<div><small>${key}</small><b class="${cls||''}">${value}</b></div>`).join('')}</div>`
+const tabs=(list,sel,act,style='segment')=>`<div class="${style}">${list.map(([id,name,ico])=>`<button data-act="${act}-${id}" aria-pressed="${sel===id}">${ico?svg(ico):''}${name}</button>`).join('')}</div>`
+const periods=()=>tabs([[1,'今日'],[7,'近 7 天'],[30,'近 30 天']],range,'period')
+const end=svg('caret-right','caret')
+const dollars=v=>'$'+(v/1e6).toFixed(4).replace(/(\.\d\d)00$/,'$1')
+const num=v=>v.toLocaleString('en-US')
+const sum=(values,key)=>values.reduce((acc,v)=>acc+v[key],0)
+const date=age=>new Date(Date.UTC(2027,0,1-age)).toISOString().slice(5,10).replace('-','/')
+const money=v=>'$'+(v/1e6).toFixed(4)
+const brief=n=>n<10000?num(n):n>=1000000?(n/1000000).toFixed(2)+'M':(n/1000).toFixed(1)+'k'
+const models=[
+	{label:'Claude Sonnet 4.5',brand:'claude',input:3,output:15},
+	{label:'GPT-5',brand:'openai',input:1.25,output:10},
+	{label:'Qwen3-Coder',brand:'openrouter',input:.4,output:1.6},
+	{label:'Gemini 2.5 Pro',brand:'googlegemini',input:1.25,output:10},
+	{label:'Dev Model',brand:'cube',input:0,output:0}
+]
+const vendors={
+	pizza:{name:'Pizza API',mode:'按量计费',items:[0,1,2]},
+	claude:{name:'Claude',mode:'个人订阅',items:[0],auth:'账号登录'},
+	openai:{name:'OpenAI',mode:'API Key',items:[1],auth:'API Key'},
+	openrouter:{name:'OpenRouter',mode:'API Key',items:[2],auth:'API Key'},
+	googlegemini:{name:'Google Gemini',mode:'API Key',items:[3],auth:'API Key'},
+	githubcopilot:{name:'GitHub Copilot',mode:'个人订阅',items:[0,1],auth:'账号登录'},
+	cube:{name:'自定义服务商',mode:'自定义 API Key',items:[4],auth:'API Key'}
+}
+const screens=[['providers','使用模型'],['node','提供模型'],['usage','模型用量'],['chat','聊天选模'],['billing','Pizza API 账单']]
+const workflow=[
+	['通用',
+		['general','常规','sliders-horizontal'],
+		['usage','账户与用量','user-circle','账号与用量 模型用量'],
+		['providers','使用模型','cube','Provider 服务商 Pizza API 消费记录 账单'],
+		['node','提供模型','hard-drives','提供服务 本机服务 我的收益 接单'],
+		['voice','语音输入','microphone'],['pet','形象','paw-print'],['schedule','定时任务','clock'],
+		['store','存储','hard-drive'],['info','关于','info']],
+	['集成',['custom','自定义','squares-four']]
+]
+let dark=matchMedia('(prefers-color-scheme: dark)').matches
+let demo,activated,direct,usage,receipts,source,range,now,series,orders,serving,config,feed,draft,picker,allowed,tests,active,queue,pos,serial
+let toastTimer,previous
+const price=(m,i,o)=>Math.round(models[m].input*i+models[m].output*o)
+function logCall(age,time,via,m,input,output,read=0,write=0,device=true){
+	const amount=price(m,input+write*1.25+read*.1,output)
+	usage.unshift({age,time,via,m,input,output,read,write,device,amount,tokens:input+output+read+write,id:'PZ-'+(++serial)})
+}
+// Independent simulated settlements. Local and synced usage views never determine the wallet balance.
+function simulatePizzaCall(age,time,m,input,output){
+	logCall(age,time,'pizza',m,input,output)
+	receipts.unshift({age,time,m,input,output,tokens:input+output,amount:price(m,input,output),id:'PZ-'+(++serial)})
+}
+function complete(age,time,i,o,m=2){
+	const gross=price(m,i,o),fee=Math.round(gross*.1)
+	orders.unshift({age,time,m,i,o,gross,fee,net:gross-fee,id:'SV-'+(++serial)})
+}
+function init(scene='ready',to='providers'){
+	demo=scene;activated=demo==='ready';source='cloud';range=7;serial=17405
+	direct=['claude','openai','openrouter'];usage=[];receipts=[];orders=[];feed=[];draft='';tests={};allowed=new Set()
+	now={via:'claude',m:0};serving=false;config=activated?{limit:2,quota:20,m:2}:null
+	for(let day=29;day>=0;day--){
+		const calls=[17,11,24,9,14,18,7][day%7]
+		for(let n=0;n<calls;n++){
+			const m=n%5===0?2:n%3===0?1:0
+			logCall(day,'10:12',models[m].brand,m,2500+250*((day+3*n)%10),350+100*((day+n)%9),6500+1000*(n%3),400,n%7!==0)
+		}
+	}
+	if(activated){
+		;[[6,'19:20',1,24000,2600],[3,'15:42',0,11600,2800],[2,'17:04',2,34000,3000],
+			[1,'20:16',1,38640,4450],[0,'08:43',1,22560,1800],[0,'11:18',2,37500,3500],[0,'13:05',0,18200,2100]]
+			.forEach(args=>simulatePizzaCall(...args))
+		;[[5,'17:23',24000,4000],[2,'10:13',72000,5000],[1,'15:26',31500,2800],[0,'09:16',75000,4000],[0,'10:03',44000,6000],[0,'14:22',84000,4000]].forEach(r=>complete(...r))
+	}
+	queue=[to];pos=0;active=to;picker=active==='chat';closeModal();render()
+}
+const bills=()=>receipts
+const balance=()=>20000000-sum(bills(),'amount')
+const sel=()=>models[now.m]
+const viaLabel=()=>now.via==='claude'?'Claude 订阅':vendors[now.via].name
+const section=()=>({pizza:'providers',billing:'providers',income:'node'})[active]||active
+const stamp=()=>`<span class="avatar">林</span><div class="grow navtext"><b>林一</b><small>lin@example.com</small></div>`
+function goto(page,pick=false){
+	if(page==='billing'&&!activated)page='pizza'
+	if(page!==active){
+		queue=queue.slice(0,pos+1);queue.push(page);pos++
+	}
+	active=page;picker=pick;closeModal();render()
+}
+function toast(msg){
+	clearTimeout(toastTimer)
+	const t=$('#toast');t.textContent=msg;t.hidden=false
+	toastTimer=setTimeout(()=>t.hidden=true,2200)
+}
+function closeModal(){
+	veil.hidden=true;$('#workspace').inert=false;$('#jump').inert=false
+	$('.pop').innerHTML=''
+	if(previous?.isConnected)previous.focus({preventScroll:true})
+	previous=null
+}
+function modal(name,content,role=false){
+	if(veil.hidden)previous=document.activeElement
+	$('.pop').className='pop'+(role?' supply':'')
+	$('.pop').innerHTML=`<div class="subhead"><h2 id="modalTitle">${name}</h2>${icon('x','close','关闭')}</div>${content}`
+	$('#workspace').inert=true;$('#jump').inert=true;veil.hidden=false
+	$('.pop').scrollTop=0
+	const focus=$('.pop input[type=search],.pop [autofocus]')||$('.pop button')
+	focus.focus({preventScroll:true})
+}
+function actions(label,act,disabled=false){
+	return `<div class="actions">${button('取消','close')}<button class="btn primary" data-act="${act}" ${disabled?'disabled':''}>${label}</button></div>`
+}
+function navigation(){
+	return workflow.map(([name,...items])=>`<div class="group">${name}</div>${items.map(([id,text,s,aliases=''])=>{
+		const live=!!screens.find(a=>a[0]===id)
+		return `<button class="nav" title="${text}${live?'':' · 保留现有页面'}" aria-label="${text}" ${live?'data-act="go-'+id+'"':'disabled'} ${section()===id?'aria-current="page"':''} data-key="${text} ${aliases}">${svg(s)}<span class="navtext">${text}</span>${id==='node'&&serving?'<i class="dot serving" style="margin-left:auto"></i>':''}</button>`
+	}).join('')}`).join('')
+}
+function render(keep=false){
+	const y=keep?main.scrollTop:0
+	app.dataset.dark=dark;$('#toast').hidden=true
+	$('#jump').innerHTML='<span class="previewLabel">预览</span>'+screens.map(([id,name],i)=>`${i===2?'<i></i>':''}<button data-act="jump-${id}" aria-pressed="${(active==='billing'?active:section())===id}">${id==='billing'&&!activated?'Pizza API':name}</button>`).join('')
+	$('.titlebar').innerHTML=`<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>${icon('caret-left','back','后退',pos===0)}${icon('caret-right','forward','前进',pos===queue.length-1)}
+	<div class="row appname">${svg('pizza')}<span>Pizza</span></div><div class="grow"></div>
+	<label class="mode"><span>演示 · ${demo==='ready'?'已有数据':'首次使用'}</span>${svg('caret-down')}<select id="scenario" aria-label="切换演示场景，重置示例数据"><option value="ready">已有数据</option><option value="first" ${demo==='first'?'selected':''}>首次使用</option></select></label>
+	${icon(dark?'sun':'moon','theme','切换明暗主题')}${icon('arrows-counter-clockwise','reset','重置演示')}`
+	aside.innerHTML=active==='chat'?chatNav():`${button('<span class="navtext">返回应用</span>','go-chat','nav','arrow-left')}${search('搜索设置…','nav')}<nav aria-label="设置">${navigation()}</nav>`
+	main.innerHTML=active==='chat'?chat():`<div class="page ${section()==='node'?'supply':''}">${({providers:providers,usage:dashboard,billing:pizza,pizza:pizza,node:node,income:node})[active]()}</div>`
+	main.scrollTop=y
+	if(active==='chat')$('.transcript').scrollTop=$('.transcript').scrollHeight
+}
+
+function providers(){
+	return title('使用模型',button('添加服务商','add','btn primary','plus'),'管理聊天时使用的模型来源。')+
+	`<div class="box">
+		<div class="offer">
+			${brand('pizza','lg')}
+			<div class="grow"><div class="row"><h2>Pizza API</h2>${activated?stat('已开通'):''}</div>
+			<div class="sub">使用 Pizza 账号，按调用量计费</div></div>
+			${activated?`<div class="money"><small>可用余额</small>${money(balance())}</div>`:`<div class="action">${button('了解详情','go-pizza')}</div>`}
+		</div>
+		${activated?`<div class="tail">
+			${button('模型与定价<span class="grow"></span>'+end,'go-pizza','','cube')}<i></i>
+			${button('消费记录<span class="grow"></span>'+end,'go-billing','','receipt')}
+		</div>`:''}
+	</div>
+	<div class="section">${group('直连服务商',`<small>已接入 ${direct.length} 个</small>`)}
+	<div class="box">${direct.map(id=>{
+		const p=vendors[id]
+		return button(`${brand(id)}<div class="grow"><div class="label">${p.name}</div><div class="sub">${p.mode}${p.auth==='API Key'?' · •••• '+({openai:'A7Kw',openrouter:'e9F2'}[id]||'cM82'):' · 已登录'}</div></div>
+			<small class="optional">${p.items.length} 个模型</small>${stat('已连接')}${end}`,'vendor-'+id,'line')
+	}).join('')}</div>
+	${note('直连使用你的订阅或 API Key，由对应服务商计费。')}</div>
+	<div class="block">${button('在聊天中切换模型 '+svg('arrow-up-right'),'jump-chat','link')}</div>`
+}
+function addList(){
+	modal('添加直连服务商',search('搜索服务商','add')+`<div class="results">${Object.keys(vendors).filter(key=>key!=='pizza'&&!direct.includes(key)).map(id=>
+		`<button class="line" data-act="connect-${id}" data-key="${vendors[id].name} ${vendors[id].mode}">${brand(id)}<span class="grow">${vendors[id].name}</span><small>${vendors[id].auth}</small>${end}</button>`
+	).join('')}<div class="empty" hidden>暂无匹配项</div></div><div class="hint">这里仅配置你用于聊天的直连账号。提供模型需要单独授权。</div>`)
+	if(!$('.pop [data-key]'))$('.pop .empty').hidden=false
+}
+function vendor(id){
+	const p=vendors[id]
+	modal(`<div class="row">${brand(id)}${p.name}</div>`,
+		`<div class="block">${pair('连接方式',p.mode)}${pair('连接状态',stat('已连接'))}</div><div class="rule"></div>${group('可用模型')}
+		${p.items.map(m=>`<div class="pair"><b>${models[m].label}</b>${button(tests[id+m]?'测试通过':'测试连接','test-'+id+'-'+m,'btn',tests[id+m]?'check':'plugs-connected')}</div>`).join('')}
+		${note('由 '+p.name+' 管理凭证和计费。调用统计可在「账户与用量」查看。')}
+		<div class="actions">${button('查看模型用量','go-usage','link quiet')}${button('切换模型','jump-chat','btn primary')}</div>`)
+}
+function connect(id){
+	const p=vendors[id]
+	modal('连接 '+p.name,`<p>使用${p.auth==='API Key'?'服务商的 API Key':'已有订阅登录'}。以下为演示凭证，无需输入任何私密信息。</p><div class="block">${id==='cube'?'<label>API 地址<input class="field" readonly value="https://example.com/v1"></label>':''}
+		<label>${p.auth}<input class="field" readonly value="${p.auth==='API Key'?'•••• •••• •••• cM82':'lin@example.com'}"></label></div>
+		${actions('模拟连接','attach-'+id)}`)
+}
+const moneyRow=(r,type,idx)=>{
+	const earned=type==='sv'
+	return `<tr data-act="${type}-${idx}" tabindex="0" aria-label="查看 ${r.id} 明细"><td><strong>${models[r.m].label}</strong><small>${date(r.age)} · ${r.time}</small></td><td class="optional">${num(earned?r.i+r.o:r.tokens)}</td><td class="muted">${earned?'已入账':'已结算'}</td><td class="num ${earned?'blue':''}">${earned?'+':''}${money(earned?r.net:r.amount)}</td><td class="arrow">${end}</td></tr>`
+}
+function ledger(data,earned=false){
+	return data.length?`<div class="box"><table><thead><tr><th>模型 / 时间</th><th class="optional">Token</th><th>状态</th><th>${earned?'实际入账':'实际扣款'}</th><th class="arrow"></th></tr></thead><tbody>${data.map((r,i)=>moneyRow(r,earned?'sv':'pz',i)).join('')}</tbody></table></div>`:
+	`<div class="empty box">${svg(earned?'coins':'receipt')}<h2>${earned?'暂无收益':'暂无消费记录'}</h2><small>${earned?'本机完成接单后，收益会显示在这里。':'通过 Pizza API 发起调用并结算后，这里会显示扣款。'}</small>${button(earned?'查看本机服务':'选择模型',earned?'go-node':'jump-chat')}</div>`
+}
+function receipt(r,earned){
+	const i=earned?r.i:r.input,o=earned?r.o:r.output
+	modal(earned?'收益明细':'Pizza API 消费明细',`<p>${r.id} · ${date(r.age)} ${r.time}</p>
+		<div class="block">${pair(earned?'服务设备':'调用来源',earned?'MacBook Pro':'Pizza API')+pair('推理模型',models[r.m].label)+pair('输入 · '+num(i)+' Token',money(price(r.m,i,0)))+pair('输出 · '+num(o)+' Token',money(price(r.m,0,o)))}
+		${earned?pair('服务费','−'+money(r.fee)):''}
+		${pair(earned?'实际入账':'实际扣款',`<span class="num">${money(earned?r.net:r.amount)}</span>`)}</div>
+		${note(earned?'这里只展示接单和结算信息，不展示对方的对话内容。':'此笔费用已从 Pizza API 余额扣除。')}
+		<div class="actions">${button('完成','close','btn primary')}</div>`,earned)
+}
+function pizza(){
+	const isBill=active==='billing'&&activated,rows=bills()
+	return back('Pizza API')+title(`<span class="row">${brand('pizza')}Pizza API ${activated?stat('已开通'):''}</span>`,activated?'':button('开通 Pizza API','activate','btn primary'))+
+	(activated?tabs([['pizza','模型与定价'],['billing','消费记录']],active,'go','tabs'):'')+
+	(isBill?`${metrics([['可用余额',money(balance())],['近 7 天实扣',money(sum(rows,'amount'))],['已结算调用',rows.length+' 次']],'box divided')}
+		${note('仅显示 Pizza API 结算的调用。直连服务商的费用请在对应平台查看。')}
+		<div class="section">${group('消费明细','<small>近 7 天</small>')}${ledger(rows)}</div>`:
+	`<div class="box pad"><div class="spread wrap">
+		<div><small>${activated?'可用余额':'通过 Pizza 账号统一计费'}</small><h1 style="margin-top:4px">${activated?money(balance()):'按量使用模型'}</h1></div>
+		${activated?button('选择模型','jump-chat','btn primary','arrow-up-right'):stat('未开通','off')}
+	</div><p class="hint">只有选择 Pizza API 并发送请求后才可能扣费。直连配置保持不变。</p></div>
+	<div class="section">${group('模型定价','<small>示例价格 · 美元 / 百万 Token</small>')}
+	<div class="box"><table><thead><tr><th>模型</th><th>输入</th><th>输出</th></tr></thead><tbody>${models.slice(0,3).map(m=>`<tr><td><span class="row">${brand(m.brand,'tiny')}<strong>${m.label}</strong></span></td><td>$${m.input.toFixed(2)}</td><td>$${m.output.toFixed(2)}</td></tr>`).join('')}</tbody></table></div></div>
+	${note('推理请求可能由第三方节点处理，首次切换时会提示确认。')}`)
+}
+
+function dayText(d){
+	return date(d.age)+' · '+num(d.tokens)+' Token · '+d.calls+' 次'
+}
+function dashboard(){
+	const data=usage.filter(v=>v.age<range&&(source==='cloud'||v.device))
+	const totals=rows=>({tokens:sum(rows,'tokens'),amount:sum(rows,'amount'),calls:rows.length})
+	const total=totals(data)
+	series=Array.from({length:range},(_,idx)=>{const age=range-idx-1;return {age,...totals(data.filter(r=>r.age===age))}})
+	const high=Math.max(1,...series.map(r=>r.tokens))
+	const groups=new Map()
+	for(const v of data){
+		const key=v.via+v.m
+		if(!groups.has(key))groups.set(key,{via:v.via,m:v.m,amount:0,calls:0,tokens:0})
+		const g=groups.get(key);g.calls++;g.tokens+=v.tokens;g.amount+=v.amount
+	}
+	const parts=[['输入','input','var(--tint)'],['输出','output','#0ea5e9'],['缓存读取','read','#a78bfa'],['缓存写入','write','#edb223']].map(([name,k,c])=>[name,sum(data,k),c])
+	const rows=Array.from(groups.values()).sort((a,b)=>b.tokens-a.tokens)
+	return title('账户与用量')+
+	`<div class="box"><div class="line" style="min-height:62px;padding-block:11px">${stamp()}${button('账号资料','profile','btn')}</div></div>
+	<div class="section">${group('模型用量',tabs([['cloud','云端','cloud'],['local','本机','laptop']],source,'scope'))}
+	<div class="box pad">
+		<div class="spread wrap"><small>${source==='cloud'?'此账号已同步的调用':'本机保存的调用 · 含未登录时'}</small>${periods()}</div>
+		<div class="block">${metrics([['总 Token',num(total.tokens)],['模型调用',num(total.calls)],['预估费用',dollars(total.amount)]])}</div>
+		<div class="block">${range>1?`<div class="spread"><small class="tiny">每日 Token</small><small id="day" class="tiny">${dayText(series.at(-1))}</small></div>
+			<div class="chart">${series.map((v,i)=>`<button data-bar="${i}" aria-label="${dayText(v)}" class="${v.age===0?'sel':''}"><span style="height:${100*v.tokens/high}%"></span>${range===7||[0,7,14,21,29].includes(i)?'<small>'+date(v.age)+'</small>':''}</button>`).join('')}</div>`:'<small>Token 构成 · 今日 00:00 至今</small>'}
+		<div style="height:1px"></div><div class="bar">${parts.map(([,v,c])=>`<i style="width:${100*v/Math.max(1,total.tokens)}%;background:${c}"></i>`).join('')}</div>
+		<div class="legend">${parts.map(([name,v,c])=>`<span title="${num(v)} Token"><i class="dot" style="color:${c}"></i>${name} ${brief(v)}</span>`).join('')}</div></div>
+	</div>
+	${note('含直连和 Pizza API 调用。预估费用按模型定价计算，实际扣款以各服务商账单为准。')}
+	<div class="section">${group('按模型统计','<small>同名模型按服务商区分</small>')}
+	<div class="box"><table><thead><tr><th>模型 / 服务商</th><th>调用</th><th>Token</th><th>预估费用</th></tr></thead><tbody>
+	${rows.map(r=>`<tr><td><div class="row"><span class="optional">${brand(r.via,'sm')}</span><div><strong>${models[r.m].label}</strong><small>${vendors[r.via].name}</small></div></div></td><td>${r.calls}</td><td>${num(r.tokens)}</td><td>${r.m===4?'—':dollars(r.amount)}</td></tr>`).join('')}</tbody></table></div></div>
+	<p class="hint">总 Token 包含缓存读写。没有定价的模型不计入费用估算。</p></div>`
+}
+function node(){
+	const status=active==='income'&&config?stat(serving?'本机正在接单':'本机已暂停',serving?'on':'off'):''
+	const heading=title('提供模型',status,'通过本机为其他 Pizza 用户处理推理请求。')
+	const views=tabs([['node','本机服务'],['income','我的收益']],active,'go','tabs')
+	return heading+views+(active==='income'?income():localService())
+}
+function localService(){
+	const day=orders.filter(r=>r.age===0)
+	return config?`<div class="box">
+		<div class="offer">${brand('node','lg')}<div class="grow"><div class="row wrap"><h2>MacBook Pro</h2>${stat(serving?'正在接单':'已暂停',serving?'on':'off')}</div>
+		<div class="sub">${serving?'本机正在接收 Pizza 分派的请求':'本机当前不接收新请求'}</div></div>
+		<div class="action">${button(serving?'暂停接单':'开始接单',serving?'pause':'start',serving?'btn':'btn primary',serving?'pause':'play')}</div></div>
+	</div>
+	<div class="section">${group('服务配置',serving?'<small>暂停后可修改</small>':button('修改配置','configure','link','pencil-simple'))}
+		<div class="box pad" style="padding-block:6px">
+			${pair('对外提供的模型',models[config.m].label)}
+			${pair('推理来源','独立推理端点 · 已授权')}
+			${pair('并发上限',config.limit+' 个请求')}
+			${pair('每日接单上限',config.quota+' 次')}
+		</div>
+	</div>
+	<div class="section">${group('今日接单')}
+		${metrics([['已完成',day.length+' 次'],['处理中','0'],['实际入账',money(sum(day,'net')),'blue']],'box divided')}
+		${serving?`<div class="spread wrap block"><small>仅模拟一次外部推理，无网络请求</small>${button('模拟收到请求','receive','btn','arrow-down-left')}</div>`:
+			note('接单统计与自己的聊天用量分开计算，启停服务不会切换聊天模型。')}
+	</div>`:`<div class="box empty">
+		<div style="margin-bottom:12px">${brand('node','lg')}</div><h2>本机尚未提供模型</h2><small>单独授权推理端点并设置接单上限。<br>保存后保持暂停，由你决定何时启动。</small>${button('配置本机服务','configure','btn primary','plus')}
+	</div><div class="section">${group('开始前须知')}
+	<div class="box pad">${pair('请求方向','其他用户 → 本机 → 推理端点')+pair('授权范围','仅提供选定模型的推理能力')+pair('结算方式','完成接单后查看收益')}</div>
+	${note('不会自动使用「使用模型」里保存的订阅账号或 API Key。')}</div>`
+}
+function configure(){
+	const opt=(key,values,sel)=>`<select class="field" id="${key}">${values.map(([value,name])=>`<option value="${value}" ${sel===value?'selected':''}>${name}</option>`).join('')}</select>`
+	const d=config||{m:2,limit:2,quota:20}
+	modal('配置本机服务',`<p>单独授权可对外提供服务的推理端点，聊天凭证不会自动附加。</p>
+		<div class="block"><label>推理端点<input class="field" value="inference.example.com · 示例端点" readonly></label>
+		<label>提供的模型${opt('smodel',[[2,models[2].label],[1,models[1].label]],d.m)}</label>
+		<div class="row"><label class="grow">并发上限${opt('limit',[1,2,4].map(i=>[i,i+' 个请求']),d.limit)}</label><label class="grow">每日接单上限${opt('quota',[10,20,50].map(i=>[i,i+' 次']),d.quota)}</label></div>
+		<label class="control"><input type="checkbox" id="permission"><span>我有权通过此端点提供推理服务，并了解上游费用由我承担。</span></label></div>
+		${actions('保存并保持暂停','save',true)}`,true)
+}
+function income(){
+	const total=sum(orders,'net')
+	return `${metrics([['近 7 天入账',money(total),'blue'],['已结算请求',orders.length+' 次'],['已扣服务费',money(sum(orders,'fee'))]],'box divided')}
+	${note('入账金额已扣除平台服务费。使用推理端点的成本由你自行承担。')}
+	<div class="section">${group('接单明细','<small>近 7 天 · 全部设备</small>')}${ledger(orders,true)}</div>`
+}
+
+function chatNav(){
+	return `${button('<span class="navtext">新对话</span>','fresh','nav','pencil-simple-line')}
+	<div class="group">工作区</div><div class="nav">${svg('folder-simple')}<span class="navtext">sixgill</span></div>
+	<div class="nav" aria-current="page">${svg('chat-circle')}<span class="navtext">${feed.length?'项目结构':'新对话'}</span></div>
+	<div class="grow"></div>
+	${serving?button('<span class="navtext serving">本机接单中</span>','go-node','nav','broadcast'):''}
+	${button('<span class="navtext">设置</span>','go-providers','nav','gear-six')}
+	<button class="nav avatarNav" data-act="go-usage" style="margin-top:7px" title="账户与用量"><span class="navtext"><span class="avatar">林</span></span><span class="navtext"><b>林一</b><small class="week">7 天 · ${brief(sum(usage.filter(r=>r.age<7),'tokens'))} Token</small></span><span class="userIcon">${svg('user-circle')}</span></button>`
+}
+function modelMenu(){
+	const list=models.flatMap((item,m)=>[...direct,...(activated?['pizza']:[])].filter(via=>vendors[via].items.includes(m)).map(via=>({item,m,via})))
+	return `<div class="picker">${search('搜索模型或服务商','model')}<div class="results">${list.map(({item,m,via})=>{
+		const p=vendors[via],chosen=now.via===via&&now.m===m
+		return `<button data-act="select-${via}-${m}" data-key="${item.label} ${p.name} ${p.mode}" class="choice" aria-pressed="${chosen}">${brand(via)}
+			<div class="grow"><strong>${item.label}</strong><small>${p.name} · ${p.mode}</small></div>
+			${chosen?svg('check','green'):via==='pizza'?'<span class="tiny muted">$'+item.input.toFixed(2)+' / $'+item.output.toFixed(2)+'</span>':''}</button>`
+	}).join('')}<div class="empty" hidden>未找到模型</div></div>
+	<button class="manage" data-act="go-providers">${svg('gear-six')}管理模型来源<span class="grow"></span>${activated?'<span class="tiny">输入 / 输出 · 每百万 Token</span>':end}</button></div>`
+}
+function chat(){
+	return `<div class="conversation"><div class="chatbar"><b>${feed.length?'项目结构':'新对话'}</b><span class="grow"></span>${button('模型用量','go-usage','link quiet','chart-bar')}${icon('gear-six','go-providers','管理模型来源')}</div>
+	<div class="transcript">${feed.length?feed.map(msg=>`<div class="answer"><div class="ask">${clean(msg.text)}</div><div class="row">${brand(msg.via,'sm')}<strong>${models[msg.m].label}</strong><small>${vendors[msg.via].name}</small></div>
+		<p class="block">已完成本次模拟推理。${msg.via==='pizza'?'本次由 Pizza API 结算。':'这次调用由你的直连服务商处理。'}</p>
+		<div class="row wrap block"><small>${num(msg.tokens)} Token · ${msg.via==='pizza'?'实扣 '+money(msg.amount):'预估费用 '+(msg.m===4?'未配置':money(msg.amount))}</small>${msg.via==='pizza'?button('查看消费记录','go-billing','link'):button('查看模型用量','go-usage','link')}</div></div>`).join(''):
+		`<div class="welcome">${svg('pizza')}<h1>有什么可以帮你？</h1><small>${now.via==='pizza'?'将通过 Pizza API 按量计费':'当前使用 '+viaLabel()+' · '+vendors[now.via].mode}</small></div>`}</div>
+	<div class="dock">
+		<div class="composer"><textarea placeholder="输入消息，或直接点击发送体验模拟调用…" aria-label="输入示例消息">${clean(draft)}</textarea>
+		<div class="row">${icon('chart-donut','context','上下文与用量')}<div class="grow"></div>
+		<button class="trigger" data-act="picker" aria-expanded="${picker}"><span>${sel().label}</span>· <b class="nowrap ${now.via==='pizza'?'green':''}">${viaLabel()}</b>${svg('caret-down','caret')}</button>
+		<button class="send" data-act="send" title="模拟发送" aria-label="模拟发送">${svg('arrow-up')}</button></div></div>
+		${picker?modelMenu():''}
+		<div class="sub" style="text-align:center;margin-top:9px;font-size:11px">本地演示 · 不发送消息或产生真实费用</div></div></div>`
+}
+function choose(via,m){
+	if(via==='pizza'&&!allowed.has(m)){
+		const item=models[m]
+		modal('通过 Pizza API 使用模型',`<p>切换到 ${item.label} 后，后续请求从 Pizza API 余额扣款。</p>
+		<div class="block">${pair('输入 · 每百万 Token','$'+item.input.toFixed(2))}${pair('输出 · 每百万 Token','$'+item.output.toFixed(2))}${pair('当前余额',money(balance()))}</div>
+		${note('请求可能由第三方节点处理，包括发送的消息、代码和工具结果。选择模型本身不扣费。')}
+		${feed.length?`<p>是否将当前对话历史一并发送给新服务商？</p><div class="actions wrap">${button('保留并发送历史','accept-'+m)}${button('新建空白对话','empty-'+m,'btn primary')}</div>`:actions('确认切换','accept-'+m)}`)
+		return
+	}
+	now={via,m};picker=false;closeModal();render()
+	if($('.composer textarea'))$('.composer textarea').focus({preventScroll:true})
+}
+function send(){
+	picker=false
+	const text=draft.trim()||'帮我梳理一下这个项目的结构。'
+	if(now.via==='pizza')simulatePizzaCall(0,'15:32',now.m,8000,1000)
+	else logCall(0,'15:32',now.via,now.m,8000,1000)
+	feed.push({...usage[0],text});draft='';render()
+}
+
+function dispatch(act){
+	const [command,id,arg]=act.split('-')
+	switch(command){
+		case 'jump':case 'go':goto(id,command==='jump'&&id==='chat');break
+		case 'back':case 'forward':
+			pos=Math.max(0,Math.min(pos+(command==='back'?-1:1),queue.length-1));active=queue[pos];picker=false;closeModal();render();break
+		case 'reset':init(demo);break
+		case 'theme':dark=!dark;render(true);break
+		case 'close':closeModal();break
+		case 'vendor':vendor(id);break
+		case 'test':tests[id+arg]=true;vendor(id);toast('模拟连接成功，未产生调用');break
+		case 'add':addList();break
+		case 'connect':connect(id);break
+		case 'attach':if(!direct.includes(id))direct.push(id);closeModal();render();toast('已连接 '+vendors[id].name);break
+		case 'scope':source=id;render(true);break
+		case 'period':range=Number(id);render(true);break
+		case 'profile':modal('Pizza 账号',`<div class="row block">${stamp()}</div><p>云端用量包含此账号已同步的调用。本机用量包含此设备保存的调用，两个视图可能重叠。</p>`);break
+		case 'activate':
+			modal('开通 Pizza API','<p>使用当前 Pizza 账号。演示会载入 $20.00 示例余额，开通后仍使用当前的直连模型。</p>'+actions('模拟开通','active'));break
+		case 'active':activated=true;closeModal();render();toast('已模拟开通，聊天来源保持不变');break
+		case 'pz':receipt(bills()[id],false);break
+		case 'sv':receipt(orders[id],true);break
+		case 'start':
+			modal('允许本机接单？',`<p>启动后，本机会处理其他用户的推理请求。上游费用由你承担，结算后可在「我的收益」中查看入账。</p>
+				<div class="block">${pair('提供模型',models[config.m].label)}${pair('每日上限',config.quota+' 次')}${pair('并发上限',config.limit+' 个请求')}</div>${actions('确认开始接单','online')}`,true);break
+		case 'online':case 'pause':
+			if(command==='online'&&orders.filter(r=>r.age===0).length>=config.quota){closeModal();toast('今日接单已达上限');break}
+			serving=command==='online';closeModal();render();toast(serving?'本机已开始接单':'已暂停接单');break
+		case 'receive':
+			if(serving){
+				complete(0,'15:36',30000,5000,config.m)
+				if(orders.filter(r=>r.age===0).length>=config.quota)serving=false
+				render(true);toast('接单完成，已入账 '+money(orders[0].net)+(serving?'':' · 今日已达上限'))
+			}
+			break
+		case 'configure':configure();break
+		case 'save':
+			if(!$('#permission').checked)return
+			config={limit:Number($('#limit').value),quota:Number($('#quota').value),m:Number($('#smodel').value)}
+			serving=false;closeModal();render();toast('已保存，服务仍处于暂停状态');break
+		case 'picker':picker=!picker;render();$('.picker input')?.focus({preventScroll:true});break
+		case 'select':choose(id,Number(arg));break
+		case 'accept':case 'empty':
+			if(command==='empty')feed=[]
+			allowed.add(Number(id));choose('pizza',Number(id));break
+		case 'send':send();break
+		case 'fresh':picker=false;feed=[];draft='';render();break
+		case 'context':modal('当前对话用量',`<div class="block">${pair('总 Token',num(sum(feed,'tokens')))}${pair('模型调用',feed.length+' 次')}${pair('预估费用',dollars(sum(feed,'amount')))}</div>${note('按模型定价估算，实际扣款以服务商账单为准。')}`);break
+	}
+}
+document.addEventListener('click',e=>{
+	if(e.target===veil){closeModal();return}
+	const target=e.target.closest('[data-act]')
+	if(target&&!target.disabled){dispatch(target.dataset.act);return}
+	if(active==='chat'&&picker&&veil.hidden&&!e.target.closest('.picker,.mode')){
+		picker=false;$('.picker')?.remove();$('.trigger').setAttribute('aria-expanded','false')
+	}
+})
+document.addEventListener('change',e=>{
+	if(e.target.id==='scenario')init(e.target.value,active==='billing'?'pizza':active)
+	if(e.target.id==='permission')$('[data-act="save"]').disabled=!e.target.checked
+})
+document.addEventListener('input',e=>{
+	if(e.target.matches('textarea'))draft=e.target.value
+	const scope=e.target.dataset.search
+	if(!scope)return
+	if(scope==='nav'){
+		const node=$('[aria-label="提供模型"]',aside)
+		if(node)node.dataset.act=e.target.value.includes('收益')?'go-income':'go-node'
+	}
+	const root=scope==='nav'?aside:e.target.closest('.pop,.picker')
+	const value=e.target.value.toLowerCase().trim()
+	all('[data-key]',root).forEach(row=>row.hidden=!row.dataset.key.toLowerCase().includes(value))
+	const empty=$('.empty',root)
+	if(empty)empty.hidden=!!$('[data-key]:not([hidden])',root)
+})
+document.addEventListener('keydown',e=>{
+	if(e.isComposing)return
+	if(e.key==='Escape'){
+		if(!veil.hidden)closeModal()
+		else if(picker){picker=false;render();$('.trigger')?.focus()}
+		return
+	}
+	if(e.key==='Enter'&&e.target.matches('tr[data-act]')){e.preventDefault();dispatch(e.target.dataset.act);return}
+	if(e.key==='Enter'&&!e.shiftKey&&e.target.matches('textarea')){e.preventDefault();send();return}
+	const parent=e.target.closest('.picker,.pop')
+	if(!parent)return
+	const opts=all('[data-key]:not([hidden])',parent)
+	if(opts.length&&['ArrowDown','ArrowUp'].includes(e.key)){
+		e.preventDefault()
+		const i=opts.indexOf(e.target)
+		opts[i<0?(e.key==='ArrowDown'?0:opts.length-1):(i+(e.key==='ArrowDown'?1:-1)+opts.length)%opts.length].focus()
+	}
+	if(opts.length&&e.key==='Enter'&&e.target.matches('input[type=search]')){
+		e.preventDefault()
+		if(opts.length===1)opts[0].click();else opts[0].focus()
+	}
+})
+function hoverDay(e){
+	const bar=e.target.closest('[data-bar]')
+	if(!bar)return
+	$('#day').textContent=dayText(series[bar.dataset.bar])
+	all('[data-bar]').forEach(b=>b.classList.toggle('sel',bar===b))
+}
+document.addEventListener('mouseover',hoverDay)
+document.addEventListener('focusin',hoverDay)
+const start=location.hash.slice(1)
+init('ready',(start==='income'||screens.some(row=>row[0]===start))?start:'providers')
+</script>
+</body>
+</html>

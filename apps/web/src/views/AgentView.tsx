@@ -1661,6 +1661,12 @@ export default function AgentView({
 			// the event subscription independently, so we fire-and-forget the command
 			// and only catch immediate send errors (e.g. sidecar not running).
 			try {
+				if (state?.model?.api === "pizza-inference") {
+					void sendCommandAwait({ type: "prompt", message,
+						pizzaChat: { sessionId: state.sessionId, modelId: state.model.id } })
+						.catch(e => setError(e instanceof Error ? e.message : String(e)));
+					return;
+				}
 				const payloadFiles = files?.map((f) => ({
 					absolutePath: f.absolutePath,
 					mimeType: f.mimeType,
@@ -1677,7 +1683,7 @@ export default function AgentView({
 				setError(e instanceof Error ? e.message : String(e));
 			}
 		},
-		[state?.isStreaming],
+		[state?.isStreaming, state?.model?.api, state?.model?.id, state?.sessionId],
 	);
 
 	const handleSteerQueued = useCallback(async (id: string) => {
@@ -1874,7 +1880,7 @@ export default function AgentView({
 	const [greetingStarted, setGreetingStarted] = useState(false);
 	const canGreet =
 		isMainAgent && sidecarReady && !waitingForWorkspace && !loadingHistory && !!state?.sessionId &&
-		!!state.capabilities?.interactions && !!state.model && !state.isStreaming;
+		!!state.capabilities?.interactions && !!state.model && state.model.api !== "pizza-inference" && !state.isStreaming;
 	const tryGreet = useCallback(() => {
 		if (greetInFlightRef.current || stateRef.current?.isStreaming || Date.now() - greetCheckedAtRef.current < 3000) return;
 		greetInFlightRef.current = true;
@@ -2120,7 +2126,7 @@ export default function AgentView({
 			<Composer
 				onRadarFeed={setRadarFeed}
 				state={state}
-				sendDisabled={loadingHistory || waitingForWorkspace}
+				sendDisabled={loadingHistory || waitingForWorkspace || (state?.model?.api === "pizza-inference" && isRunning)}
 				workspace={workspace}
 				workspaces={workspaces}
 				sidecarReady={sidecarReady}

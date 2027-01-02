@@ -129,6 +129,25 @@ export class CloudAccount {
 		});
 	}
 
+	/** Only for the local RPC process. Never serialize this object to the UI or model registry. */
+	inferenceSession() {
+		const session = this.session();
+		return session && { owner: session.user.id, token: session.token, url: this.origin + "/api/account/pool" };
+	}
+
+	/** Local self-test only. A non-authenticating binding to one existing Pizza
+	 * login. Do not give its bearer or this binding to the renderer. */
+	codexProfile(seller: string) {
+		try {
+			const session = this.inferenceSession();
+			if (!session || session.owner === seller) return;
+			return createHash("sha256").update("pizza-codex-profile-v1:" + session.token).digest("hex");
+		} catch {
+			// An unreadable second profile must not affect normal provider management.
+			return;
+		}
+	}
+
 	private snapshot(offline = false): AccountSnapshot {
 		if (!existsSync(this.path)) return { user: null };
 		return this.db(db => {

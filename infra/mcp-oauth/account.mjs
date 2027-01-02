@@ -31,6 +31,10 @@ function accountObject(env, handle) {
 	return env.PIZZA_ACCOUNTS.get(env.PIZZA_ACCOUNTS.idFromName("clerk:" + handle));
 }
 
+function inferencePool(env) {
+	return env.INFERENCE_POOL.get(env.INFERENCE_POOL.idFromName("preview-v1"));
+}
+
 // The verified Clerk subject selects the same object as a desktop sign-in.
 // No browser-supplied handle or device session can invoke this internal operation.
 async function clerkWebhook(request, env, config) {
@@ -61,6 +65,35 @@ export async function accountResponse(request, env) {
 		const op = url.pathname.slice("/api/account/".length);
 		const config = clerkConfig(env);
 		const configured = !!config && !!env.PIZZA_ACCOUNTS && !!env.ACCOUNT_RATE_LIMITER;
+		if (op.startsWith("pool/") && !url.search) {
+			if (!["pool/status", "pool/catalog", "pool/enable", "pool/node", "pool/chat/completions", "pool/native", "pool/cancel"].includes(op)) return fail("invalid", 404);
+			// Separate authenticated namespace. No session secret or caller-supplied
+			// identity reaches the dispatcher or a supplying desktop.
+			if (!configured || !env.INFERENCE_POOL || !(env.PIZZA_POOL_MODELS || env.PIZZA_POOL_MODEL) || !env.PIZZA_POOL_MEMBERS) return fail("unconfigured", 503);
+			const match = AUTH.exec(request.headers.get("Authorization") ?? "");
+			if (!match) return expired();
+			const ip = request.headers.get("CF-Connecting-IP") ?? "local";
+			if (!(await env.ACCOUNT_RATE_LIMITER.limit({ key: "pool:" + ip })).success) return fail("limited", 429);
+			const invited = env.PIZZA_POOL_MEMBERS.split(",").some(v => v.trim() === match[1]);
+			const session = digest(match[2]);
+			const auth = await accountObject(env, match[1]).fetch("https://account.internal/", {
+				method: "POST", body: JSON.stringify({ op: "poolAccess", session, invited }),
+			});
+			if (!auth.ok) return expired();
+			const { id } = await auth.json();
+			if (!invited) return fail("forbidden", 403);
+			const node = op === "pool/node";
+			if (node ? request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
+				: request.method !== "POST") return fail("invalid", 405);
+			return await inferencePool(env).fetch("https://pool.internal/" + op.slice(5), {
+				method: request.method,
+				headers: { actor: id, session, ...(node ? { Upgrade: "websocket", handle: match[1] }
+					: { "Idempotency-Key": request.headers.get("Idempotency-Key") ?? "",
+						// Derived here, never from a caller-provided identity header.
+						"codex-profile": digest("pizza-codex-profile-v1:" + match[1] + "." + match[2]) }) },
+				body: node ? undefined : request.body,
+			});
+		}
 		if (op === "ios/callback") {
 			if (request.method !== "GET") return fail("invalid", 405);
 			const ios = clerkConfig(env, true);
@@ -168,11 +201,36 @@ export class AccountStore {
 		}
 	}
 
+	poolActor() {
+		// Only accounts that accessed the preview need to contact this object.
+		if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pool_member'").toArray().length) return;
+		return this.sql.exec("SELECT id FROM profile").one().id;
+	}
+
+	async revokeInference(actor, session) {
+		if (!actor) return;
+		const response = await inferencePool(this.env).fetch("https://pool.internal/revoke", {
+			method: "POST", headers: { actor, ...(session && { session }) },
+		});
+		if (!response.ok) throw Error("Could not revoke pool access");
+	}
+
+	async finishDeletion() {
+		// A pool outage must never leave a login active after Clerk deletion.
+		// The signed deletion webhook can retry the idempotent cleanup.
+		const actor = await this.storage.get("pendingPoolCleanup");
+		if (actor) {
+			await this.revokeInference(actor);
+			await this.storage.delete("pendingPoolCleanup");
+		}
+		return json({ ok: true });
+	}
+
 	async fetch(request) {
 		if (request.headers.get("Upgrade") === "websocket") return this.relay.accept(request);
 		const data = await request.json();
 		if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired'").toArray().length) {
-			return data.op === "clerkDeleted" ? json({ ok: true }) : json({ error: "expired", deleted: true }, 401);
+			return data.op === "clerkDeleted" ? this.finishDeletion() : json({ error: "expired", deleted: true }, 401);
 		}
 		if (data.op === "delete" || data.op === "clerkDeleted") {
 			return this.ctx.blockConcurrencyWhile(async () => {
@@ -182,16 +240,23 @@ export class AccountStore {
 					const result = await clerkUser(this.env, data.input.subject, "DELETE");
 					if (!result.ok && result.status !== 404) return fail("unavailable", 503);
 				}
+				const actor = this.poolActor();
 				await this.storage.deleteAll();
 				// An exchange verified just before deletion must not recreate the account.
 				// Keep only an empty marker, with no profile, usage or device data.
 				this.sql.exec("CREATE TABLE IF NOT EXISTS retired (unused INTEGER)");
 				this.relay.revoke();
-				return json({ ok: true });
+				if (!actor) return json({ ok: true });
+				await this.storage.put("pendingPoolCleanup", actor);
+				return this.finishDeletion();
 			});
 		}
 		const result = this.storage.transactionSync(() => this.handle(data));
-		if (data.op === "logout" && result.ok) this.relay.revoke(data.session);
+		if (data.op === "logout" && result.ok) {
+			this.relay.revoke(data.session);
+			// The login is already invalid even if the preview is temporarily unavailable.
+			await this.revokeInference(this.poolActor(), data.session).catch(() => {});
+		}
 		return result;
 	}
 
@@ -200,10 +265,14 @@ export class AccountStore {
 			&& this.sql.exec("SELECT 1 FROM sessions WHERE digest = ? AND expires > ?", session, Date.now()).toArray().length;
 	}
 
-	handle({ op, handle, session, input }) {
+	handle({ op, handle, session, input, invited }) {
 		const sql = this.sql;
 		const now = Date.now();
 		if (op !== "exchange" && !this.authorized(session)) return expired();
+		if (op === "poolAccess") {
+			if (invited) sql.exec("CREATE TABLE IF NOT EXISTS pool_member (unused INTEGER)");
+			return json({ id: sql.exec("SELECT id FROM profile").one().id });
+		}
 		// Also migrate on sync for devices already signed in before an upgrade.
 		this.migrate();
 		if (op === "push") {

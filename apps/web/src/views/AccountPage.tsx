@@ -171,6 +171,8 @@ function UsageDashboard({ usage, local, range, setRange }: {
 	const { t, i18n } = useTranslation();
 	const [hover, setHover] = useState("");
 	const { total, days, models } = summarizeUsage(usage, range);
+	const includesPizza = models.some(m => m.provider === "pizza-api");
+	const direct = models.some(m => m.provider !== "pizza-api");
 	const active = days.find(d => d.day === hover) ?? days[days.length - 1];
 	const max = Math.max(1, ...days.map(tokens));
 	const number = (n: number) => n.toLocaleString(i18n.language);
@@ -189,7 +191,7 @@ function UsageDashboard({ usage, local, range, setRange }: {
 					</div>
 				</div>
 				<dl className="grid grid-cols-2 gap-3 px-5 py-5 tabular-nums @min-[460px]:grid-cols-3">
-					{[[t("account.tokens"), number(tokens(total))], [t("account.calls"), number(total.calls)], [t("account.cost"), cost(total.cost)]].map(([label, value]) => (
+					{[[t("account.tokens"), number(tokens(total))], [t("account.calls"), number(total.calls)], [t(includesPizza ? "pool.directEstimate" : "account.cost"), includesPizza && !direct ? "—" : cost(total.cost)]].map(([label, value]) => (
 						<div key={label} className="first:col-span-2 @min-[460px]:first:col-span-1">
 							<dt className="text-xs text-fg/65">{label}</dt>
 							<dd className="mt-1 break-all text-lg font-semibold tracking-tight @min-[620px]:text-2xl">{value}</dd>
@@ -259,12 +261,12 @@ function UsageDashboard({ usage, local, range, setRange }: {
 						<tbody className="divide-y divide-border">
 							{models.map(row => <tr key={JSON.stringify([row.provider, row.model])}>
 								<th scope="row" className="min-w-28 break-all px-3 py-3 text-left font-medium @min-[480px]:px-4">
-									{row.model}<div className="mt-0.5 text-[11px] font-normal text-fg/65">{row.provider}</div>
+									{row.model}<div className="mt-0.5 text-[11px] font-normal text-fg/65">{row.provider === "pizza-api" ? "Pizza API" : row.provider}</div>
 									<div className="mt-1 text-[11px] font-normal text-fg/65 @min-[480px]:hidden">{t("account.calls")} · {number(row.calls)}</div>
 								</th>
 								<td className="hidden px-4 @min-[480px]:table-cell">{number(row.calls)}</td>
 								<td className="px-3 @min-[480px]:px-4">{number(tokens(row))}</td>
-								<td className="px-3 @min-[480px]:px-4">{cost(row.cost)}</td>
+								<td className="px-3 @min-[480px]:px-4">{row.provider === "pizza-api" ? "—" : cost(row.cost)}</td>
 							</tr>)}
 						</tbody>
 					</table>
@@ -272,6 +274,7 @@ function UsageDashboard({ usage, local, range, setRange }: {
 			</div>}
 			{usage.legacyDates && <p className="mt-3 text-xs leading-5 text-fg/75">{t("account.legacyDates")}</p>}
 			<p className="mt-3 text-xs leading-5 text-fg/65">{t(local ? "account.localEstimate" : "account.cloudEstimate")} {t("account.estimate")}</p>
+			{includesPizza && <p className="mt-1 text-xs leading-5 text-fg/65">{t("pool.usage")}</p>}
 		</>
 	);
 }
@@ -284,6 +287,7 @@ export function AccountPage() {
 	const [view, setView] = useState<"local" | "cloud">("cloud");
 	const local = !state?.user || view === "local";
 	const [busy, setBusy] = useState(false);
+	const [readingUsage, setReadingUsage] = useState(false);
 	const [error, setError] = useState("");
 	const revision = useRef(0);
 	const retryDelay = useRef(2000);
@@ -297,6 +301,7 @@ export function AccountPage() {
 	const submit = useCallback(async (request: AccountRequest) => {
 		const current = ++revision.current;
 		setBusy(true);
+		setReadingUsage(request.op === "refresh");
 		if (request.op !== "poll") setError("");
 		try {
 			let next = await requestAccount(request);
@@ -316,6 +321,7 @@ export function AccountPage() {
 			if (request.op === "finish") setError("");
 			if (request.op === "logout" && next.offline) setError(t("account.localLogout"));
 			if (["status", "finish", "logout"].includes(request.op)) {
+				setReadingUsage(true);
 				next = await requestAccount({ op: "refresh", local: !next.user });
 				if (revision.current !== current) return false;
 				setState(next);
@@ -341,7 +347,10 @@ export function AccountPage() {
 			setError(t(`account.errors.${code}`, { defaultValue: t("account.errors.unavailable") }));
 			return false;
 		} finally {
-			if (revision.current === current) setBusy(false);
+			if (revision.current === current) {
+				setBusy(false);
+				setReadingUsage(false);
+			}
 		}
 	}, [t]);
 
@@ -423,13 +432,13 @@ export function AccountPage() {
 	const disabled = busy || !!state.authorization;
 	return (
 		<div key={state.user?.id ?? "device"} className="@container">
-			{state.user ? <Profile user={state.user} mobile={state.mobile} submit={submit} busy={busy} error={error} />
+			{state.user ? <Profile user={state.user} mobile={state.mobile} submit={submit} busy={busy && !readingUsage} error={error} />
 				: <AccountSignIn authorization={state.authorization} login={() => void submit({ op: "login" })} cancel={cancel} busy={busy} error={error} />}
 			<div className="mb-3 mt-6 flex flex-wrap items-center justify-between gap-2">
 				{state.user ? (
 					<div className="flex gap-0.5 rounded-lg bg-surface-2 p-0.5" role="group" aria-label={t("account.usage")}>
 						{([["cloud", Cloud], ["local", Laptop]] as const).map(([source, Icon]) => (
-							<button key={source} type="button" aria-pressed={view === source} disabled={disabled}
+							<button key={source} type="button" aria-pressed={view === source} disabled={disabled && !readingUsage}
 								onClick={() => {
 									if (source === view) return;
 									setView(source);

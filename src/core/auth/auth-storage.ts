@@ -249,7 +249,7 @@ export class AuthStorage {
 	/**
 	 * Reload credentials from storage.
 	 */
-	reload(): void {
+	reload(): boolean {
 		let content: string | undefined;
 		try {
 			this.storage.withLock((current) => {
@@ -262,9 +262,11 @@ export class AuthStorage {
 			// seals it, commands added to auth.json mid-session are refused.
 			registerTrustedConfigCommands(collectConfigCommands(this.data));
 			this.loadError = null;
+			return true;
 		} catch (error) {
 			this.loadError = error as Error;
 			this.recordError(error);
+			return false;
 		}
 	}
 

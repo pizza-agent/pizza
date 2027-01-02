@@ -879,6 +879,7 @@ function AppInner() {
 							<Suspense fallback={<div className="flex h-full items-center justify-center bg-bg text-xs text-muted">…</div>}>
 							<SettingsView
 								state={state}
+								onRefreshState={refreshState}
 								workspace={workspace ?? undefined}
 								onRestartSidecar={async () => {
 									if (!workspace) return;

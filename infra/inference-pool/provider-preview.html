@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Pizza 桌面端 · 使用模型与提供模型</title>
+<style>
+:root {
+	color-scheme:light; --bg:#fff; --soft:#f7f7f8; --hover:#ececed; --line:#e6e6e6; --fg:#181818;
+	--muted:#69696e; --green:#1a7f37; --tint:#ecf6ee; --on:#fff; --warn:#99500b; --warning:#fff5e8;
+	--mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,"PingFang SC","Microsoft YaHei",monospace;
+}
+:root.dark {
+	color-scheme:dark; --bg:#181818; --soft:#212121; --hover:#303031; --line:#363638; --fg:#ececec;
+	--muted:#aaaab0; --green:#52d47a; --tint:#1b3324; --on:#112017; --warn:#ffbd67; --warning:#3c2d1d
+}
+* {box-sizing:border-box}
+body {margin:0; background:var(--bg); color:var(--fg); font:14px/1.65 var(--mono); -webkit-font-smoothing:antialiased}
+button,input,select {font:inherit; color:inherit}
+button {display:inline-flex; align-items:center; justify-content:center; gap:6px; background:none; border:1px solid transparent; border-radius:8px; padding:6px 10px; cursor:pointer; white-space:nowrap; font-size:13px; font-weight:500; transition:background .14s}
+button:hover,.nav button[aria-current=page] {background:var(--hover)}
+button:disabled {opacity:.5;cursor:default}
+button:focus-visible, input:focus-visible,select:focus-visible {outline:2px solid var(--green);outline-offset:2px}
+.primary {background:var(--green); color:var(--on); padding-inline:15px}
+.primary:hover {background:var(--green); filter:brightness(1.1)}
+.outline {border-color:var(--line);background:var(--bg)}
+.link {color:var(--green)}
+.link:hover {background:var(--tint)}
+svg {width:18px;height:18px;flex:none;fill:currentColor;vertical-align:middle}
+h1,h2,h3,p {margin:0}
+h1 {font-size:24px; letter-spacing:-.6px; line-height:1.45}
+h2 {font-size:16px;line-height:1.5}
+h3 {font-size:14px}
+p,small,.sub {font-size:12px; color:var(--muted)}
+small {display:block}
+big {font-size:22px;font-weight:600}
+b,strong {font-weight:600}
+.row,header,nav,.bar,.actions,.pair {display:flex;align-items:center;gap:12px}
+.bar,.pair {justify-content:space-between}
+.fill {flex:1;min-width:0;overflow-wrap:anywhere}
+header {height:54px;padding:0 22px; border-bottom:1px solid var(--line);font-size:13px}
+header img {width:27px;height:27px}
+header strong {font-size:16px;letter-spacing:-.6px}
+header .row {gap:8px}
+.dim {color:var(--muted)}
+.icon {padding:7px;color:var(--muted)}
+.shell {display:grid;grid-template-columns:225px minmax(0,1fr);min-height:calc(100dvh - 54px)}
+aside {display:flex;flex-direction:column; gap:25px;padding:30px 13px 24px;background:var(--soft);border-right:1px solid var(--line)}
+nav {flex-direction:column;align-items:stretch;gap:4px}
+nav small {padding:0 12px 6px}
+nav button {justify-content:flex-start;padding:9px 12px;gap:10px}
+nav button svg {color:var(--muted)}
+nav button[aria-current=page] {font-weight:600}
+nav button[aria-current=page] svg {color:var(--fg)}
+aside .foot {margin-top:auto;padding:10px 10px 0;border-top:1px solid var(--line)}
+aside .foot .row {margin-top:10px}
+main {width:min(100%,938px);margin:0 auto;padding:46px clamp(24px,5vw,76px) 70px;min-width:0}
+.intro {margin-bottom:28px}
+.intro p {margin-top:6px;font-size:13px}
+.box {border:1px solid var(--line);border-radius:13px;overflow:hidden}
+.now {padding:17px 19px;background:var(--soft);border:1px solid var(--line);border-radius:13px}
+.now h2 {margin:3px 0}
+.section {margin:29px 0 11px}
+.section span {color:var(--muted);font-weight:400;font-size:12px;margin-left:6px}
+.list>.item+.item,.line+.line {border-top:1px solid var(--line)}
+.item>.row,.line {padding:15px 17px}
+.item>button,.model {width:100%;text-align:left;white-space:normal;justify-content:flex-start;gap:12px;border-radius:0}
+.item>button:hover,.model:hover,.model:focus-visible {background:var(--soft)}
+.item>button:focus-visible,.model:focus-visible {outline-offset:-3px}
+.item b,.model b {font-size:14px}
+.tile {width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--soft);border:1px solid var(--line)}
+.tile svg {width:21px;height:21px}
+.tile.pool {color:var(--green);background:var(--tint);border-color:transparent}
+.tile.warn {color:var(--warn);background:var(--warning);border-color:transparent}
+.status {display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap}
+.ok {color:var(--green)}
+.needs {color:var(--warn)}
+.status:before {content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
+.pill {display:inline-flex;align-items:center;vertical-align:middle;font-size:11px;line-height:1.6;background:var(--tint);color:var(--green);border-radius:5px;padding:1px 6px;margin-left:6px;font-weight:500}
+.expand {padding:2px 16px 12px 65px;background:var(--soft)}
+.expand .pair {padding:9px 0;gap:6px}
+.expand .pair+.pair {border-top:1px solid var(--line)}
+.expand button,.compact {padding:4px 8px;font-size:12px}
+.actions {gap:7px;flex-wrap:wrap}
+.turn {transform:rotate(90deg)}
+.search {position:relative;max-width:206px;width:45%}
+.search svg {position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--muted);width:16px}
+input:not([type=checkbox]),select {background:var(--bg);width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font-size:13px;min-width:0}
+input[type=checkbox] {accent-color:var(--green);width:16px;height:16px;flex:none;margin:3px 0 0}
+.search input:not([type=checkbox]) {padding:6px 10px 6px 33px;font-size:12px}
+.field {display:block;margin:15px 0;font-size:13px;font-weight:550}
+.field input,.field select {margin-top:6px;font-weight:400}
+.grid {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.check {display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-top:12px}
+.note {padding:13px 14px;font-size:12px;border-radius:9px;background:var(--soft);color:var(--muted);margin:14px 0;line-height:1.85}
+.note.caution {background:var(--warning);color:var(--warn)}
+.note.success {background:var(--tint);color:var(--green)}
+.center {text-align:center;padding:20px}
+.trail {padding:11px 17px;border-top:1px solid var(--line);background:var(--soft)}
+dialog {border:none;background:var(--bg);color:var(--fg);width:min(462px,calc(100vw - 24px));padding:0;border-radius:16px;box-shadow:0 16px 60px #0003;max-height:90dvh}
+dialog::backdrop {background:#1114;backdrop-filter:blur(2px)}
+dialog .head {padding:16px 18px 12px 23px;border-bottom:1px solid var(--line)}
+dialog .body {padding:17px 23px 22px}
+dialog .group {font-size:12px;color:var(--muted);margin:16px 0 4px}
+dialog .end {display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line);padding-top:15px;margin-top:19px;flex-wrap:wrap}
+.model {padding:11px 9px;border-radius:9px}
+.model.selected {background:var(--tint)}
+.balance {padding:17px 20px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:15px;background:var(--soft)}
+.balance div+div {border-left:1px solid var(--line);padding-left:16px}
+.details .pair {padding:5px 0;font-size:13px}
+.details .pair span {color:var(--muted)}
+#toast {position:fixed;left:50%;bottom:25px;transform:translateX(-50%);background:var(--fg);color:var(--bg);z-index:10;padding:10px 17px;border-radius:10px;box-shadow:0 5px 24px #0001;font-size:13px;width:max-content;max-width:92vw}
+[hidden] {display:none!important}
+.nav-group+.nav-group {margin-top:21px;padding-top:21px;border-top:1px solid var(--line)}
+.nav-group button {width:100%;margin-top:2px}
+.nav-group small {letter-spacing:.02em;font-weight:550}
+.nav .nav-group button[aria-current=page] {background:var(--tint);color:var(--green)}
+.nav button[aria-current=page] svg {color:inherit}
+.supplier {--green:#265ba8;--tint:#eaf1fc;--on:#fff}
+.dark .supplier {--green:#94bcff;--tint:#1d304b;--on:#0d1f3b}
+#agent-status:not(:empty) {font-size:12px;border-right:1px solid var(--line);padding-right:12px}
+.subtle {font-size:12px;color:var(--green);display:flex;align-items:center;gap:8px;font-weight:500;margin-bottom:9px}
+.subtle svg {width:16px;height:16px}
+.nav-group button .status {margin-left:auto}
+.rule {border-left:3px solid var(--green);padding-left:13px;margin-top:20px}
+.rule p {margin-top:4px}
+.section h2 {font-size:15px}
+.blank {padding:24px 22px}
+.blank h2 {margin:4px 0 7px}
+.blank p {font-size:13px;line-height:1.8;margin-bottom:15px}
+.blank .details {margin-top:15px;border-top:1px solid var(--line);padding-top:12px}
+.split {display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
+@media(max-width:850px) {
+	.shell {grid-template-columns:176px minmax(0,1fr)}
+	main {padding:30px 22px 54px}
+	aside {padding-inline:8px}
+	.now {padding:14px}
+	.expand {padding-left:16px}
+	.item>.row,.line {padding:14px}
+}
+@media(max-width:680px) {
+	.shell {display:block}
+	aside {display:block;padding:7px 12px;border:0;border-bottom:1px solid var(--line)}
+	nav {flex-direction:row;flex-wrap:wrap}
+	nav button {padding:6px 9px;font-size:12px;gap:5px}
+	nav small,aside .foot,.optional {display:none}
+	.nav-group+.nav-group {margin:0;border-top:none;padding-top:0}
+	.nav-group {display:flex;gap:3px}
+	.nav-group button {width:auto}
+	.nav-group button .status {display:none}
+	#agent-status .status {font-size:11px}
+	#agent-status {gap:4px}
+	#agent-status:not(:empty) {padding-right:2px;border-right:none}
+	.intro {flex-wrap:wrap}
+	header {padding:0 13px;gap:6px;height:48px}
+	main {padding:24px 15px 52px}
+	h1 {font-size:21px}
+	.intro {margin-bottom:18px}
+	.section {margin-top:23px}
+	.now {padding:12px;gap:6px}
+	.now h2 {font-size:14px}
+	.now .tile {display:none}
+	.item>.row,.line,.trail {padding:12px 10px;gap:8px}
+	.tile {width:30px;height:30px;border-radius:8px}
+	.item b,.model b {font-size:13px}
+	.expand .pair {flex-wrap:wrap}
+	.balance {padding:14px 10px;gap:8px}
+	.balance div+div {padding-left:8px}
+	big {font-size:16px}
+	.actions {gap:4px}
+	dialog .body {padding:14px 16px 18px}
+	.pill {margin-left:3px}
+	.trail {flex-wrap:wrap}
+	.search {width:48%}
+}
+@media(prefers-reduced-motion:reduce){button {transition:none}}
+</style>
+</head>
+<body>
+<!--
+MIT License
+
+Copyright (c) 2023 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+<symbol id="i-key" viewBox="0 0 256 256"><path d="M216.57,39.43A80,80,0,0,0,83.91,120.78L28.69,176A15.86,15.86,0,0,0,24,187.31V216a16,16,0,0,0,16,16H72a8,8,0,0,0,8-8V208H96a8,8,0,0,0,8-8V184h16a8,8,0,0,0,5.66-2.34l9.56-9.57A79.73,79.73,0,0,0,160,176h.1A80,80,0,0,0,216.57,39.43ZM224,98.1c-1.09,34.09-29.75,61.86-63.89,61.9H160a63.7,63.7,0,0,1-23.65-4.51,8,8,0,0,0-8.84,1.68L116.69,168H96a8,8,0,0,0-8,8v16H72a8,8,0,0,0-8,8v16H40V187.31l58.83-58.82a8,8,0,0,0,1.68-8.84A63.72,63.72,0,0,1,96,95.92c0-34.14,27.81-62.8,61.9-63.89A64,64,0,0,1,224,98.1ZM192,76a12,12,0,1,1-12-12A12,12,0,0,1,192,76Z"/></symbol>
+<symbol id="i-hard-drives" viewBox="0 0 256 256"><path d="M208,136H48a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,64H48V152H208v48Zm0-160H48A16,16,0,0,0,32,56v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V56A16,16,0,0,0,208,40Zm0,64H48V56H208v48ZM192,80a12,12,0,1,1-12-12A12,12,0,0,1,192,80Zm0,96a12,12,0,1,1-12-12A12,12,0,0,1,192,176Z"/></symbol>
+<symbol id="i-receipt" viewBox="0 0 256 256"><path d="M72,104a8,8,0,0,1,8-8h96a8,8,0,0,1,0,16H80A8,8,0,0,1,72,104Zm8,40h96a8,8,0,0,0,0-16H80a8,8,0,0,0,0,16ZM232,56V208a8,8,0,0,1-11.58,7.15L192,200.94l-28.42,14.21a8,8,0,0,1-7.16,0L128,200.94,99.58,215.15a8,8,0,0,1-7.16,0L64,200.94,35.58,215.15A8,8,0,0,1,24,208V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56Zm-16,0H40V195.06l20.42-10.22a8,8,0,0,1,7.16,0L96,199.06l28.42-14.22a8,8,0,0,1,7.16,0L160,199.06l28.42-14.22a8,8,0,0,1,7.16,0L216,195.06Z"/></symbol>
+<symbol id="i-tree-structure" viewBox="0 0 256 256"><path d="M160,112h48a16,16,0,0,0,16-16V48a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16V64H128a24,24,0,0,0-24,24v32H72v-8A16,16,0,0,0,56,96H24A16,16,0,0,0,8,112v32a16,16,0,0,0,16,16H56a16,16,0,0,0,16-16v-8h32v32a24,24,0,0,0,24,24h16v16a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V160a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16v16H128a8,8,0,0,1-8-8V88a8,8,0,0,1,8-8h16V96A16,16,0,0,0,160,112ZM56,144H24V112H56v32Zm104,16h48v48H160Zm0-112h48V96H160Z"/></symbol>
+<symbol id="i-terminal-window" viewBox="0 0 256 256"><path d="M128,128a8,8,0,0,1-3,6.25l-40,32a8,8,0,1,1-10-12.5L107.19,128,75,102.25a8,8,0,1,1,10-12.5l40,32A8,8,0,0,1,128,128Zm48,24H136a8,8,0,0,0,0,16h40a8,8,0,0,0,0-16Zm56-96V200a16,16,0,0,1-16,16H40a16,16,0,0,1-16-16V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56ZM216,200V56H40V200H216Z"/></symbol>
+<symbol id="i-user-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM74.08,197.5a64,64,0,0,1,107.84,0,87.83,87.83,0,0,1-107.84,0ZM96,120a32,32,0,1,1,32,32A32,32,0,0,1,96,120Zm97.76,66.41a79.66,79.66,0,0,0-36.06-28.75,48,48,0,1,0-59.4,0,79.66,79.66,0,0,0-36.06,28.75,88,88,0,1,1,131.52,0Z"/></symbol>
+<symbol id="i-x" viewBox="0 0 256 256"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></symbol>
+<symbol id="i-check" viewBox="0 0 256 256"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="i-plus" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></symbol>
+<symbol id="i-caret-down" viewBox="0 0 256 256"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="i-caret-right" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></symbol>
+<symbol id="i-magnifying-glass" viewBox="0 0 256 256"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></symbol>
+<symbol id="i-warning-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z"/></symbol>
+<symbol id="i-cube" viewBox="0 0 256 256"><path d="M223.68,66.15,135.68,18h0a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32h0l80.34,44L128,120,47.66,76ZM40,90l80,43.78v85.79L40,175.82Zm96,129.57V133.82L216,90v85.78Z"/></symbol>
+<symbol id="i-cpu" viewBox="0 0 256 256"><path d="M152,96H104a8,8,0,0,0-8,8v48a8,8,0,0,0,8,8h48a8,8,0,0,0,8-8V104A8,8,0,0,0,152,96Zm-8,48H112V112h32Zm88,0H216V112h16a8,8,0,0,0,0-16H216V56a16,16,0,0,0-16-16H160V24a8,8,0,0,0-16,0V40H112V24a8,8,0,0,0-16,0V40H56A16,16,0,0,0,40,56V96H24a8,8,0,0,0,0,16H40v32H24a8,8,0,0,0,0,16H40v40a16,16,0,0,0,16,16H96v16a8,8,0,0,0,16,0V216h32v16a8,8,0,0,0,16,0V216h40a16,16,0,0,0,16-16V160h16a8,8,0,0,0,0-16Zm-32,56H56V56H200v95.87s0,.09,0,.13,0,.09,0,.13V200Z"/></symbol>
+<symbol id="i-sun" viewBox="0 0 256 256"><path d="M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z"/></symbol>
+<symbol id="i-moon" viewBox="0 0 256 256"><path d="M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z"/></symbol>
+<symbol id="i-arrows-clockwise" viewBox="0 0 256 256"><path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/></symbol>
+</svg>
+<header>
+	<div class="row"><img alt="" src="data:image/png;base64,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"><strong>Pizza</strong></div>
+	<span class="dim optional">/</span><span class="optional">设置</span>
+	<div class="fill"></div><div id="agent-status" class="row"></div><small class="optional">桌面端原型 · 示例数据</small>
+	<button class="icon" id="theme" aria-label="切换明暗主题" title="切换明暗主题"></button>
+	<button class="icon" id="reset" aria-label="重置演示" title="重置演示"></button>
+</header>
+<div class="shell">
+	<aside>
+		<nav class="nav" aria-label="设置"></nav>
+		<div class="foot"><div class="row"><span class="tile" id="person"></span><div><b>离线演示</b><small>本地 · sixgill</small></div></div></div>
+	</aside>
+	<main></main>
+</div>
+<dialog aria-labelledby="dialog-title"></dialog>
+<div id="toast" role="status" hidden></div>
+<script>
+"use strict"
+const $ = (s,root=document) => root.querySelector(s)
+const main=$('main'), modal=$('dialog')
+const icon = id => '<svg aria-hidden="true"><use href="#i-'+id+'"/></svg>'
+const tile = (id,style='') => '<span class="tile '+style+'">'+icon(id)+'</span>'
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#'+c.charCodeAt(0)+';')
+const money = n => (n/1000000).toFixed(4)
+const button = (label, action, style='outline') => '<button class="'+style+'" data-act="'+action+'">'+label+'</button>'
+const pair = (k,v) => '<div class="pair"><span>'+k+'</span><b>'+v+'</b></div>'
+const navs = [
+	[['providers','cube','使用模型'],['ledger','receipt','消费记录']],
+	[['node','hard-drives','提供模型'],['earnings','receipt','接单收益']]
+]
+const activePage = () => navs.flat().find(([id])=>id===location.hash.slice(1))?.[0] || 'providers'
+const pool = {id:'team',name:'研发组',icon:'tree-structure',auth:'团队调用',models:['Qwen3-Coder']}
+const sources = [
+	{id:'lab',name:'工作室推理服务',icon:'terminal-window',auth:'自定义端点',models:['Qwen3-Coder','Qwen3-32B'],verified:[0],latency:178},
+	{id:'openai',name:'OpenAI',icon:'key',auth:'环境变量',models:['GPT-4.1','GPT-4.1 mini']},
+	{id:'copilot',name:'GitHub Copilot',icon:'user-circle',auth:'账号登录',models:['GPT-4.1'],expired:true}
+]
+let current='lab.0', defaultKey='lab.0', opened='', page=activePage()
+let search='', timer, ticket=0, receipts=[], testToken=0
+const node = {state:'unset',concurrency:1,limit:20,active:0,output:8000,interrupted:0,orders:[]}
+const spent=()=>receipts.reduce((sum,r)=>sum+r.charged,0)
+const earned=()=>node.orders.reduce((sum,r)=>sum+r.paid,0)
+const balance=()=>62400000+earned()-spent()
+const dailyUsed=()=>node.orders.length+node.active+node.interrupted
+const online=()=>node.state==='online'
+const serving=()=>online()||node.state==='draining'
+const supplier=()=>page==='node'||page==='earnings'
+const stage=()=>({unset:'未配置',paused:'已暂停',online:'正在接单',draining:'正在收尾',limited:'已达上限'})[node.state]
+const find = id => id==='team' ? pool : sources.find(p=>p.id===id)
+const target = key => {const [id,i]=key.split('.');const src=find(id);return {src,model:src.models[+i],i:+i}}
+const team = () => current==='team.0'
+const stat = (text,style='') => '<span class="status '+style+'">'+text+'</span>'
+function notify(message){
+	clearTimeout(timer)
+	$('#toast').textContent=message
+	$('#toast').hidden=false
+	timer=setTimeout(()=>$('#toast').hidden=true,2900)
+}
+function openBox(title,content,focus){
+	$('#toast').hidden=true
+	modal.innerHTML='<div class="head bar"><h2 id="dialog-title">'+title+'</h2>'+button(icon('x'),'close','icon')+'</div><div class="body">'+content+'</div>'
+	$('[data-act=close]',modal).setAttribute('aria-label','关闭')
+	if(!modal.open) modal.showModal()
+	modal.scrollTop=0
+	if(focus) $(focus,modal).focus()
+}
+function done(msg){
+	clearTimeout(timer)
+	$('#toast').hidden=true
+	modal.close()
+	draw()
+	if(msg)notify(msg)
+}
+function navigateTo(id){
+	if(location.hash!=='#'+id)history.pushState({},'', '#'+id)
+	page=id
+	done()
+	window.scrollTo(0,0)
+}
+window.onhashchange=()=>{page=activePage();done()}
+function draw(){
+	main.classList.toggle('supplier',supplier())
+	modal.classList.toggle('supplier',supplier())
+	$('nav').innerHTML=navs.map((group,i)=>`<div class="nav-group ${i?'supplier':''}">
+		<small>${i?'提供方 · 本机服务':'调用方 · 我的会话'}</small>
+		${group.map(([id,ic,name])=>`<button data-act="page:${id}" ${id===page?'aria-current="page"':''}>
+			${icon(ic)}${name}${id==='node'&&serving()?stat(online()?'在线':'收尾','ok'):''}</button>`).join('')}
+	</div>`).join('')
+	$('#agent-status').className='row supplier'
+	$('#agent-status').innerHTML=serving()?stat(online()?'本机接单中':'本机收尾中','ok')+(online()?button('暂停接单','pause','compact outline'):button('查看节点','page:node','compact outline')):''
+	if(page==='providers')providers()
+	if(page==='node')nodePage()
+	if(page==='ledger')ledger()
+	if(page==='earnings')earnings()
+}
+function providers(){
+	const {src,model}=target(current)
+	main.innerHTML=`
+		<div class="subtle">${icon('cube')}我的会话 → 模型服务</div>
+		<div class="bar intro"><div><h1>使用模型</h1><p>为当前会话选择直连服务商，或按量使用团队模型。</p></div>${button(icon('plus')+'添加直连','add','primary')}</div>
+		<div class="row now">${tile(src.icon,team()?'pool':'')}
+			<div class="fill"><small>当前会话 · sixgill</small><h2>${esc(model)} <span class="pill">${team()?'团队调用 · 扣积分':'直连'}</span></h2>
+			<small>${esc(src.name)} · ${team()?'每次工具调用需审批':(current===defaultKey?'同时为默认模型':'仅当前会话')}</small></div>
+			${button('切换模型'+icon('caret-down'),'picker')}
+		</div>
+		<div class="bar section"><h2>我的直连服务商<span>${sources.length}</span></h2><div class="search">${icon('magnifying-glass')}<input id="filter" aria-label="查找服务商或模型" placeholder="查找服务商或模型" value="${esc(search)}"></div></div>
+		<div id="direct" class="box list"></div>
+		<div class="section bar"><h2>团队模型<span>按量扣积分</span></h2>${button('消费记录'+icon('caret-right'),'page:ledger','link compact')}</div>
+		<div class="box"><div class="row line">${tile(pool.icon,'pool')}
+			<div class="fill"><b>Qwen3-Coder</b><small>研发组 · 其他成员提供</small></div>
+			${team()?button('模拟调用','run','primary'):button('选择模型','choose:team.0')}
+		</div><div class="split trail"><small>每百万 token 输入 2 积分，输出 8 积分</small><small>可用 ${money(balance())} 积分</small></div></div>`
+	$('#filter').oninput=e=>{search=e.target.value; list()}
+	list()
+}
+function list(){
+	const filtered=[...sources].sort((a,b)=>Number(!!b.expired)-Number(!!a.expired)).filter(p=>[p.name,p.id,...p.models].join(' ').toLowerCase().includes(search.toLowerCase().trim()))
+	$('#direct').innerHTML=filtered.map(p=>{
+		const active=opened===p.id
+		const checked=p.verified?.length
+		return `<div class="item"><button class="row" aria-expanded="${active}" data-act="expand:${p.id}">
+			${tile(p.expired?'warning-circle':p.icon,p.expired?'warn':'')}
+			<div class="fill"><b>${esc(p.name)}</b><small>${p.auth} · ${p.models.length} 个模型</small></div>
+			${p.expired?stat('需重新登录','needs'):checked?stat(checked+' 项已验证','ok'):stat('尚未验证')}
+			<span class="dim ${active?'turn':''}">${icon('caret-right')}</span></button>
+			${active?'<div class="expand">'+(p.expired?'<div class="pair"><small>账号授权已过期，重新登录后即可使用。</small>'+button('重新登录','repair:'+p.id,'primary')+'</div>':p.models.map((m,i)=>{
+				const key=p.id+'.'+i
+				return '<div class="pair"><div class="fill">'+esc(m)+(current===key?'<span class="pill">当前</span>':'')+'<small>'+(p.verified?.includes(i)?'文本验证通过 · '+p.latency+' ms':'尚未测试')+'</small></div>'+button('测试','test:'+key)+button('选择','choose:'+key)+'</div>'
+			}).join(''))+'</div>':''}</div>`
+	}).join('')||'<div class="center"><p>没有匹配的服务商或模型。</p>'+button('添加直连','add','link')+'</div>'
+}
+function picker(){
+	openBox('切换模型',`<input id="model-search" aria-label="搜索模型" placeholder="搜索名称、服务商或模型 ID">
+		<div id="choices"></div><div class="end">${button('添加直连','add')}</div>`,'#model-search')
+	const input=$('#model-search')
+	function refresh(){
+		const q=input.value.trim().toLowerCase()
+		function group(title,entries){
+			const items=entries.filter(p=>!p.expired).flatMap(p=>p.models.map((m,i)=>{
+				if(![m,p.name,p.id,p.auth].join(' ').toLowerCase().includes(q))return ''
+				const k=p.id+'.'+i
+				const hint=p===pool?'研发组 · 每百万 token 输入 2 / 输出 8 积分':esc(p.name)+(defaultKey===k?' · 默认':'')
+				return button('<div class="fill"><b>'+esc(m)+'</b><small>'+hint+'</small></div>'+(current===k?icon('check'):''),'choose:'+k,'model'+(current===k?' selected':''))
+			})).join('')
+			return items?'<div class="group">'+title+'</div>'+items:''
+		}
+		$('#choices').innerHTML=(group('直连 · 由上游计费',sources)+group('团队调用 · 扣积分',[pool]))||'<p class="center">没有匹配的模型，可添加直连。</p>'
+	}
+	input.oninput=refresh
+	$('.body',modal).onkeydown=e=>{
+		const opts=Array.from(modal.querySelectorAll('#choices button'))
+		if(!opts.length || ![input,...opts].includes(e.target))return
+		const i=opts.indexOf(e.target)
+		if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+			e.preventDefault()
+			const n=i+(e.key==='ArrowDown'?1:-1)
+			if(n<0)input.focus()
+			else opts[Math.min(n,opts.length-1)].focus()
+		}
+		if(e.key==='Enter'&&i<0){e.preventDefault();opts[0].click()}
+	}
+	refresh()
+}
+function choose(k){
+	const {src,model}=target(k)
+	if(src!==pool){
+		openBox('使用直连模型',`<div class="row">${tile(src.icon)}<div class="fill"><b>${esc(model)}</b><small>${esc(src.name)} · ${src.auth}</small></div></div>
+			<div class="note">本次只切换 sixgill 当前会话，其他会话的选择保持不变。</div>
+			<label class="check"><input type="checkbox" id="as-default">同时设为新会话的默认模型</label>
+			<div class="end">${button('返回','picker')}${button('确认使用','use:'+k,'primary')}</div>`)
+		return
+	}
+	openBox('使用团队模型 · 扣积分',`<div class="row">${tile(src.icon,'pool')}<div><b>${model}</b><small>研发组 · 仅本次会话</small></div></div>
+		<div class="note caution">平台与供给节点可读取系统提示、发出的代码和工具结果。每次执行工具前都需要你批准。</div>
+		<div class="details">${pair('每百万输入 / 输出 token','2 / 8 积分')}${pair('每次调用上限','0.1000 积分')}${pair('整轮任务上限','0.5000 积分')}${pair('可用积分', money(balance()))}</div>
+		<label class="field">上下文范围<select id="history"><option value="fresh">新建空会话，不发送已有对话</option><option value="keep">沿用当前会话，发送已有上下文</option></select></label>
+		<label class="check"><input id="consent" type="checkbox"><span id="consent-text">了解数据范围和价格，同意使用团队节点。</span></label>
+		<div class="end">${button('返回','picker')}<button class="primary" id="allow" disabled data-act="use:team.0">确认使用</button></div>`)
+	$('#consent').onchange=()=>$('#allow').disabled=!$('#consent').checked
+	$('#history').onchange=e=>{
+		$('#consent').checked=false
+		$('#allow').disabled=true
+		$('#consent-text').textContent=e.target.value==='keep'?'同意按以上价格使用，并发送已有对话、代码及工具结果。':'了解数据范围和价格，同意使用团队节点。'
+	}
+}
+function add(){
+	openBox('添加直连',`<p>选择服务商后，再选择接入方式。演示不会保存凭证。</p><div class="group">可添加</div>
+		${!find('anthropic')?button(tile('cube')+'<div class="fill"><b>Anthropic</b><small>账号登录或 API Key</small></div>'+icon('caret-right'),'connect:anthropic','model'):''}
+		${button(tile('terminal-window')+'<div class="fill"><b>自定义端点</b><small>OpenAI 兼容或 Anthropic Messages</small></div>'+icon('caret-right'),'connect:custom','model')}
+		<div class="group">已添加的直连</div>${sources.map(p=>button(tile(p.icon)+'<div class="fill">'+esc(p.name)+'<small>'+p.auth+'</small></div>'+icon('caret-right'),'show:'+p.id,'model')).join('')}`)
+}
+function connect(kind){
+	if(kind==='anthropic'){
+		openBox('接入 Anthropic','<p>使用示例授权，流程不会跳转到外部服务。</p><div class="group">接入方式</div>'+button(tile('user-circle')+'账号登录','auth:账号登录','model')+button(tile('key')+'API Key','auth:API Key','model')+'<div class="end">'+button('返回','add')+'</div>')
+		return
+	}
+	openBox('添加自定义端点',`<p>以下为演示配置。使用虚拟密钥，无需输入真实凭证。</p>
+		<label class="field">显示名称<input id="name" value="实验室网关" maxlength="32"></label>
+		<label class="field">请求协议<select id="protocol"><option>Chat Completions</option><option>Responses</option><option>Anthropic Messages</option></select></label>
+		<label class="field">服务地址<input id="endpoint" value="https://lab.example.test/v1" maxlength="100"></label>
+		<label class="field">模型 ID<input id="model-id" value="Qwen3-Coder" maxlength="64"></label>
+		<div role="status" class="note" id="probe-result">测试只检查示例端点。保存后可单独验证模型。</div>
+		<div class="end">${button('返回','add')}${button('测试端点','probe')}${button('保存','save','primary')}</div>`)
+	$('.body',modal).oninput=()=>{$('#probe-result').textContent='配置已改变，可重新测试。';$('#probe-result').className='note'}
+}
+function testModel(k){
+	const {src,model}=target(k)
+	openBox('测试文本生成',`<p>${esc(src.name)} · ${esc(model)}</p><div class="note">正式使用时会发送一条简短的测试消息，可能产生费用。原型仅模拟返回结果。</div><div class="end">${button('取消','close')}${button('开始测试','verify:'+k,'primary')}</div>`)
+}
+function nodePage(){
+	const setup=node.state==='unset'
+	const busy=serving()
+	const limited=dailyUsed()>=node.limit
+	const price='每百万 token 输入 2 积分，输出 8 积分'
+	const instructions=`<div class="rule"><h3>接单须知</h3><p>你承担上游费用。仅指定模型能接单，买家工具在对方电脑执行。关闭最后一个普通窗口将停止接单，重开后需手动恢复。</p></div>`
+	main.innerHTML=`<div class="subtle">${icon('hard-drives')}其他成员 → 我的节点 → 专用推理服务</div>
+		<div class="bar intro"><div><h1>提供模型</h1><p>用这台电脑为团队处理推理请求，完成订单后获得积分。</p></div>
+			${button('接单收益'+icon('caret-right'),'page:earnings','link')}</div>
+		${setup?`<div class="box blank">
+			<div class="row">${tile('hard-drives','pool')}<div class="fill"><h2>本机尚未配置节点</h2></div>${stat('未接单')}</div>
+			<div class="details">${pair('谁能使用','研发组的其他成员')}${pair('使用什么凭证','单独授权的上游凭证')}${pair('如何计费','固定单价 · 平台收取 10%')}</div>
+			<p class="note">这里不会读取你的聊天模型、个人订阅或直连密钥。保存配置后本机仍处于暂停状态。</p>
+			${button('配置本机节点','configure','primary')}
+		</div>${instructions}`:
+		`<div class="row now">${tile('hard-drives','pool')}
+			<div class="fill"><b>本机节点</b>　${stat(stage(),busy?'ok':'')}
+				<small>进行中 ${node.active} / ${node.concurrency}　今日已接 ${dailyUsed()} / ${node.limit} 单</small></div>
+			${online()?button('暂停接单','pause'):node.state==='draining'?button('立即停止','stop'):limited?'':button('开始接单','enable','primary')}
+		</div>
+		${node.state==='draining'?'<p class="note caution">已停止接收新请求。现有订单完成后，本机将自动暂停。</p>':''}
+		${limited?'<p class="note">已用完今日接单额度。新订单需等待 UTC 零点重置或在暂停后修改限制。</p>':''}
+		<div class="section bar"><h2>授权范围</h2>${busy?'':button('修改限制','configure','compact outline')}</div>
+		<div class="box"><div class="row line">${tile('cpu')}<div class="fill"><b>Qwen3-Coder</b><small>团队专用推理服务 · 自托管 · 仅面向研发组</small></div>${stat('独立授权','ok')}</div>
+		<div class="line details">${pair('单笔输出上限',node.output.toLocaleString('en-US')+' token')}${pair('平台服务费','成交额的 10%')}</div>
+		<div class="split trail"><small>${price}</small>${busy?'':button('撤销授权','revoke','compact outline')}</div></div>
+		<div class="section bar"><h2>接单动态</h2>${online()&&!limited&&node.active<node.concurrency?button('模拟收到请求','incoming','outline compact'):''}</div>
+		<div class="box">
+			${node.active?`<div class="line split"><div><b>正在处理 ${node.active} 笔请求</b><small>由研发组的其他成员发起</small></div>${button('完成一单','finish','primary compact')}</div>`:
+			`<div class="line"><small>${online()?'等待其他成员发来请求。':'当前没有进行中的订单。'}</small></div>`}
+			<div class="line bar"><small>本机接单收益 · ${node.orders.length} 笔已结算</small><b class="ok">+${money(earned())} 积分</b></div>
+		</div>${instructions}`}`
+}
+function configure(){
+	const fresh=node.state==='unset'
+	openBox(fresh?'配置本机节点':'修改接单限制',`
+		<div class="row">${tile('cpu','pool')}<div><b>Qwen3-Coder</b><small>团队专用推理服务 · 示例上游</small></div></div>
+		<div class="note">只对研发组提供此模型。示例使用专用凭证，和「使用模型」中的直连配置独立。</div>
+		<div class="grid"><label class="field">最大并发<select id="cap">${[1,2,3,4].map(i=>'<option '+(node.concurrency===i?'selected':'')+'>'+i+'</option>').join('')}</select></label>
+			<label class="field">每日接单上限<input type="number" step="1" id="limit" min="1" max="1000" required value="${node.limit}"></label></div>
+		<label class="field">单笔最大输出<select id="out">${[4000,8000].map(n=>`<option value="${n}" ${node.output===n?'selected':''}>${n} token</option>`).join('')}</select></label>
+		<small>每日额度在 UTC 零点重置。保存后本机保持暂停。</small>
+		${fresh?'<label class="check"><input type="checkbox" id="grant"><span>我有权提供该上游，授权此设备使用专用凭证。</span></label>':''}
+		<div class="end">${button('取消','close')}<button class="primary" ${fresh?'disabled':''} id="store" data-act="save-node">保存配置</button></div>`)
+	if(fresh)$('#grant').onchange=()=>$('#store').disabled=!$('#grant').checked
+}
+function enable(){
+	openBox('开始接单',`<div class="row">${tile('hard-drives','pool')}<div><b>为研发组提供 Qwen3-Coder</b><small>团队专用推理服务 · 本机节点</small></div></div>
+		<div class="note caution">你将承担上游费用。平台收取成交额的 10%，其余积分计入你的可用余额。</div>
+		<div class="details">${pair('并发 / 每日上限',node.concurrency+' / '+node.limit+' 单')}${pair('单笔输出上限',node.output+' token')}${pair('每百万输入 / 输出 token','2 / 8 积分')}${pair('示例成交 0.0500 积分','实收 0.0450')}</div>
+		<small>可随时暂停接单。演示不会启动真实进程。</small>
+		<div class="end">${button('取消','close')}${button('确认开始接单','on','primary')}</div>`)
+}
+function earnings(){
+	main.innerHTML=`<div class="subtle">${icon('receipt')}提供方 · 本机服务</div>
+		<div class="bar intro"><div><h1>接单收益</h1><p>其他成员使用本机模型产生的订单。实收积分已计入可用余额。</p></div>${button('查看本机节点','page:node')}</div>
+		<section class="balance box"><div><small>订单成交额</small><big>${money(node.orders.length*50000)}</big></div><div><small>平台服务费</small><big>${money(node.orders.length*5000)}</big></div><div><small>实际入账</small><big class="ok">+${money(earned())}</big></div></section>
+		<div class="section bar"><h2>已结算订单<span>${node.orders.length}</span></h2><small>单位为积分</small></div>
+		<div class="list box">${node.orders.map(r=>`<div class="item"><button class="row" data-act="order:${r.id}">${tile('hard-drives','pool')}<div class="fill"><b>Qwen3-Coder</b><small>研发组 · 本机节点 · #S${r.id}</small></div><b class="ok">+${money(r.paid)}</b>${icon('caret-right')}</button></div>`).join('')||'<div class="center"><b>暂无接单收益</b><p>开始接单并完成其他成员的请求后，这里会出现入账记录。</p></div>'}</div>
+		<div class="note">实际入账为扣除平台服务费后的积分，尚未扣除你承担的上游成本。暂停接单或撤销授权后仍可查阅。</div>`
+}
+function order(id){
+	const r=node.orders.find(item=>item.id===id)
+	openBox('接单回执 #S'+id,`<div class="pair"><b>Qwen3-Coder</b>${stat('已入账','ok')}</div><div class="note">研发组其他成员的请求 · 本机节点</div>
+		<div class="details">${pair('输入 / 输出 token','15,000 / 2,500')}${pair('成交金额','0.0500')}${pair('平台服务费','−0.0050')}${pair('本次入账','+'+money(r.paid)+' 积分')}</div>
+		<div class="end">${button('关闭','close')}</div>`)
+}
+function run(){
+	if(!team())return picker()
+	if(balance()<100000){openBox('可用积分不足','<p>本次需要冻结 0.1000 积分，可手动切换成直连模型。</p><div class="end">'+button('切换模型','picker')+'</div>');return}
+	openBox('模拟一次模型调用',`<p>Qwen3-Coder · 团队调用</p>
+		<div class="note">本次预扣 0.1000 积分。每次模拟都会新增一笔示例调用，选一种结果查看结算。</div>
+		${[['check','正常完成','按上游报告的用量结算'],['x','主动停止','缺少最终用量，按停止前可计量的部分结算'],['warning-circle','节点掉线','按供给故障退回全部预扣']].map(([ic,label,hint],i)=>button(tile(ic)+'<div class="fill"><b>'+label+'</b><small>'+hint+'</small></div>'+icon('caret-right'),'settle:'+i,'model')).join('')}`)
+}
+function ledger(){
+	main.innerHTML=`<div class="subtle">${icon('receipt')}调用方 · 我的会话</div><div class="bar intro"><div><h1>消费记录</h1><p>我发起的团队调用，按请求记录扣款与退回。</p></div>${button(team()?'模拟调用':'选择团队模型',team()?'run':'choose:team.0','primary')}</div>
+		<section class="balance box"><div><small>可用积分</small><big>${money(balance())}</big></div><div><small>已冻结</small><big>0.0000</big></div><div><small>本次演示支出</small><big>${money(spent())}</big></div></section>
+		<div class="section bar"><h2>消费明细<span>${receipts.length}</span></h2><small>单位为积分</small></div>
+		<div class="list box">${receipts.map(r=>'<div class="item"><button class="row" data-act="receipt:'+r.id+'">'+tile('receipt')+'<div class="fill"><b>Qwen3-Coder</b><small>'+r.label+' · #C'+r.id+'</small></div><b>'+(r.charged?'−':'')+money(r.charged)+'</b>'+icon('caret-right')+'</button></div>').join('')||'<div class="center"><b>暂无消费</b><p>选用团队模型后，可以模拟完成、停止或节点掉线。</p></div>'}</div>
+		<div class="note">逐笔回执记录了用量来源、冻结、退回和成交金额。直连模型的预估费用不计入这里。</div>`
+}
+function receipt(id){
+	const r=receipts.find(item=>item.id===id)
+	openBox('消费回执 #C'+id,`<div class="pair"><b>Qwen3-Coder</b>${stat(r.label,r.mode===0?'ok':'')}</div>
+		<div class="note">${['上游返回了完整用量，按确认的费率结算。','缺少最终用量，采用网关截至取消时的估算。迟到输出不再计费。','节点掉线，退回本次全部冻结积分。'][r.mode]}</div>
+		<div class="details">${pair('计费输入 / 输出',r.tokens)}${pair('预扣积分','0.1000')}${pair('实际扣除',money(r.charged))}${pair('退回积分',money(100000-r.charged))}</div>
+		<div class="note">本次消费由其他成员的节点提供。可用余额 ${money(balance())} 积分。</div>
+		<div class="end">${button('再试一种结果','run')}${button('查看消费记录','page:ledger','primary')}</div>`)
+}
+document.addEventListener('click',e=>{
+	const el=e.target.closest('button[data-act]')
+	if(!el)return
+	const [action,a]=el.dataset.act.split(':')
+	switch(action){
+		case 'page':navigateTo(a);break
+		case 'close':modal.close();break
+		case 'picker':picker();break
+		case 'choose':choose(a);break
+		case 'use': {
+			if(a==='team.0'&&!$('#consent')?.checked)return
+			if($('#as-default')?.checked)defaultKey=a
+			const fresh=$('#history')?.value==='fresh'
+			current=a;opened='';search='';navigateTo('providers')
+			notify(team()?(fresh?'已在新会话选用团队模型，可模拟调用':'已为当前会话选用团队模型，可模拟调用'):'已切换直连模型')
+			break
+		}
+		case 'expand':opened=opened===a?'':a;list();$('[data-act="expand:'+a+'"]').focus({preventScroll:true});break
+		case 'test':testModel(a);break
+		case 'verify': {
+			const {src,i}=target(a)
+			const n=++testToken
+			el.disabled=true;el.textContent='测试中…'
+			setTimeout(()=>{
+				if(n!==testToken||!modal.open||!el.isConnected)return
+				src.verified=[...new Set([...(src.verified||[]),i])]
+				src.latency=src.latency||213
+				done('文本验证通过 · '+src.latency+' ms')
+			},480)
+			break
+		}
+		case 'repair':openBox('重新登录 GitHub Copilot','<p>正式登录将前往服务商的授权页。本次只模拟登录成功。</p><div class="end">'+button('取消','close')+button('模拟授权','reauth:'+a,'primary')+'</div>');break
+		case 'reauth':find(a).expired=false;done('已重新登录，可测试模型');break
+		case 'show':search='';opened=a;done();break
+		case 'add':add();break
+		case 'connect':connect(a);break
+		case 'auth':
+			sources.unshift({id:'anthropic',name:'Anthropic',icon:'cube',auth:a,models:['Claude Sonnet']})
+			search='';opened='anthropic';done('已添加示例连接，请选择模型');break
+		case 'probe':
+		case 'save':{
+			const [name,model,url]=['#name','#model-id','#endpoint'].map(selector=>$(selector).value.trim())
+			const notice=$('#probe-result')
+			if(!name||!model||!/^https?:\/\/[^\s/]+/i.test(url)){notice.className='note caution';notice.textContent='请填写名称、模型 ID 和完整服务地址。';return}
+			if(action==='probe'){notice.className='note success';notice.textContent='模拟端点响应正常 · '+$('#protocol').value+' · 尚未验证模型';return}
+			opened='custom'+sources.length;search=''
+			sources.unshift({id:opened,name,icon:'terminal-window',auth:'自定义端点',models:[model]})
+			done('已保存示例端点，可继续测试模型');break
+		}
+		case 'configure':if(!serving())configure();break
+		case 'save-node':{
+			if(serving()||($('#grant')&&!$('#grant').checked)||!$('#limit').reportValidity())return
+			node.concurrency=+$('#cap').value
+			node.limit=+$('#limit').value
+			node.output=+$('#out').value
+			node.state=dailyUsed()>=node.limit?'limited':'paused'
+			done('配置已保存，本机未接单');break
+		}
+		case 'enable':if(node.state==='paused'&&dailyUsed()<node.limit)enable();break
+		case 'on':if(node.state==='paused'){node.state='online';done('演示节点已上线，聊天模型保持不变')}break
+		case 'pause':
+			if(!online())break
+			node.state=node.active?'draining':'paused'
+			done(node.active?'已拒绝新单，等待在途请求完成':'本机已暂停接单');break
+		case 'incoming':
+			if(!online()||dailyUsed()>=node.limit||node.active>=node.concurrency)break
+			node.active++
+			if(dailyUsed()>=node.limit)node.state='draining'
+			done('收到一笔来自其他成员的模拟订单');break
+		case 'finish':{
+			if(!node.active)break
+			node.active--
+			node.orders.unshift({id:node.orders.length+1,paid:45000})
+			if(node.state==='draining'&&!node.active)node.state=dailyUsed()>=node.limit?'limited':'paused'
+			done('本单已结算，实收 0.0450 积分');break
+		}
+		case 'stop':
+			openBox('立即停止本机服务？','<p>将中断 '+node.active+' 笔进行中的订单，退回对方预扣，本机无法获得这些订单的收益。</p><div class="end">'+button('继续收尾','close')+button('确认停止','abort-node','primary')+'</div>');break
+		case 'abort-node':
+			node.interrupted+=node.active
+			node.active=0
+			node.state=dailyUsed()>=node.limit?'limited':'paused'
+			done('在途订单已中断，本机已停止接单');break
+		case 'revoke':
+			if(!serving())openBox('撤销本机供给授权？','<p>移除节点配置与专用凭证引用，保留接单收益记录。你的直连服务商和当前会话不受影响。</p><div class="end">'+button('取消','close')+button('确认撤销','ungrant','primary')+'</div>')
+			break
+		case 'ungrant':
+			if(serving())break
+			node.state='unset';node.concurrency=1;node.limit=20;node.output=8000
+			done('本机供给授权已撤销');break
+		case 'order':order(+a);break
+		case 'run':run();break
+		case 'settle':{
+			const mode=+a
+			const r={mode,id:++ticket,label:['正常完成','主动停止 · 估算','节点掉线 · 已退回'][mode],charged:[50000,38000,0][mode],tokens:['15,000 / 2,500','15,000 / 1,000','—'][mode]}
+			receipts.unshift(r);draw();receipt(r.id);break
+		}
+		case 'receipt':receipt(+a);break
+	}
+})
+function theme(dark){
+	document.documentElement.classList.toggle('dark',dark)
+	$('#theme').innerHTML=icon(dark?'sun':'moon')
+}
+theme(matchMedia('(prefers-color-scheme: dark)').matches)
+$('#theme').onclick=()=>theme(!document.documentElement.classList.contains('dark'))
+$('#reset').innerHTML=icon('arrows-clockwise')
+$('#reset').onclick=()=>location.reload()
+$('#person').innerHTML=icon('user-circle')
+draw()
+</script>
+</body>
+</html>

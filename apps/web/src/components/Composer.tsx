@@ -2,7 +2,7 @@ import { finishVoiceRecording, readyProvider, voiceStatus, warmVoice } from "@/l
 import { VoiceSettings } from "./VoiceSettings";
 import { COMPACTION_UI_TIMEOUT_MS } from "@tomsun28/pizza-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowUp, Square, Mic, Plus, ChevronDown, Check, X, Loader2, Shield, ShieldCheck, Paperclip, Sparkles, MessageSquarePlus, FolderOpen, Clock, Radio, Terminal, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, isTauri, samePath, pathBasename } from "@/lib/utils";
@@ -22,6 +22,8 @@ import { MentionMenu, type MentionCategory, type MentionItem } from "@/component
 import { SlashMenu } from "@/components/SlashMenu";
 import { Modal } from "@/components/ui";
 import { alertDialog } from "@/lib/confirm";
+import { choosePizza, inferenceRequest, pizzaModels } from "@/lib/inference";
+import type { InferenceState } from "@tomsun28/pizza-protocol";
 import {
 	DESKTOP_BUILTIN_COMMANDS,
 	filterSlashItems,
@@ -299,6 +301,9 @@ export function Composer({
 		};
 	}, []);
 	const [models, setModels] = useState<ModelInfo[]>([]);
+	const [pool, setPool] = useState<InferenceState>();
+	const [pizzaTab, setPizzaTab] = useState<boolean>();
+	const [catalogRetry, setCatalogRetry] = useState(0);
 	const [recording, setRecording] = useState(false);
 	const [transcribing, setTranscribing] = useState(false);
 	// Voice-input UX state: elapsed timer + input level + interim speech text
@@ -323,7 +328,8 @@ export function Composer({
 	const voiceDestination = useRef({ target: voiceTarget, onSend, enabled: false });
 	voiceDestination.current = { target: voiceTarget, onSend, enabled: sidecarReady && !sendDisabled && !isRunning && !missingLocalModel };
 	const [voiceError, setVoiceError] = useState<string | null>(null);
-	const [modelMenuOpen, setModelMenuOpen] = useState(false);
+	const route = useLocation();
+	const [modelMenuOpen, setModelMenuOpen] = useState(route.state?.pickModel === true);
 	const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
 	const { t } = useTranslation();
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -418,8 +424,13 @@ export function Composer({
 	// Only show models whose provider has valid auth. Models without auth
 	// (hasAuth === false) are hidden from the selector entirely — they can't
 	// be used until the user configures an API key in Settings.
-	const visibleModels = models.filter((m) => m.hasAuth !== false);
-	const offerSetup = missingLocalModel && visibleModels.length === 0;
+	const directModels = useMemo(() => models.filter(m => m.hasAuth !== false && m.api !== "pizza-inference"), [models]);
+	const hasPizzaTab = isTauri() && !isRemoteWorkspaceKey(workspace);
+	const usingPizza = state?.model?.api === "pizza-inference";
+	const pizzaOpen = hasPizzaTab && modelMenuOpen && (pizzaTab ?? usingPizza);
+	const visibleModels = useMemo(() => pizzaOpen ? pizzaModels(pool) : directModels, [pizzaOpen, pool, directModels]);
+	const offerSetup = missingLocalModel && directModels.length === 0;
+	const canPick = directModels.length > 0 || (hasPizzaTab && usingPizza);
 	const openSetup = useCallback(() => navigate("/settings?setup=true"), [navigate]);
 
 	// Model-selector search — the popup filters by name / provider:id as you
@@ -441,6 +452,17 @@ export function Composer({
 		);
 	}, [visibleModels, modelQuery]);
 
+	// Remote availability must never change a direct search or its keyboard target.
+	useEffect(() => {
+		if (!sidecarReady || !pizzaOpen) return;
+		let cancelled = false;
+		setPool(undefined);
+		void inferenceRequest({ op: "catalog" }).then(snapshot => {
+			if (!cancelled) setPool(snapshot);
+		}).catch(() => { if (!cancelled) setPool({ serving: false, busy: 0, error: "unavailable" }); });
+		return () => { cancelled = true; };
+	}, [sidecarReady, workspace, pizzaOpen, catalogRetry]);
+
 	// Focus the search box when the model menu opens; reset state on close.
 	useEffect(() => {
 		if (modelMenuOpen) {
@@ -448,8 +470,10 @@ export function Composer({
 			requestAnimationFrame(() => modelSearchRef.current?.focus());
 		} else {
 			setModelQuery("");
+			setPizzaTab(undefined);
+			setPool(undefined);
 		}
-	}, [modelMenuOpen]);
+	}, [modelMenuOpen, pizzaOpen]);
 
 	// Keep the keyboard-highlighted model in view while navigating.
 	useEffect(() => {
@@ -768,9 +792,19 @@ export function Composer({
 
 	const displayedModel = optimisticModel ?? state?.model ?? null;
 	const currentModelLabel = displayedModel?.name ?? displayedModel?.id ?? t("composer.model");
+	const modelSource = displayedModel?.api === "pizza-inference" ? "Pizza API" : displayedModel?.provider;
 
 	const handleModelSelect = useCallback(async (m: ModelInfo) => {
 		setModelMenuOpen(false);
+		if (m.api === "pizza-inference") {
+			try {
+				if (pool && await choosePizza(pool, m.id)) onRefreshState?.();
+			} catch (e) {
+				if (e instanceof Error && e.message === "Model selection superseded") return;
+				void alertDialog({ message: t("pool.selectFailed") });
+			}
+			return;
+		}
 		setOptimisticModel(m);
 		try {
 			await sendCommandAwait({ type: "set_model", provider: m.provider, modelId: m.id });
@@ -780,7 +814,7 @@ export function Composer({
 			// Revert on failure.
 			setOptimisticModel(null);
 		}
-	}, [onRefreshState]);
+	}, [onRefreshState, pool, t]);
 
 	const currentThinking = state?.thinkingLevel ?? "off";
 	const handleThinkingChange = useCallback(async (level: string) => {
@@ -922,11 +956,24 @@ ${insert}`;
 					}
 					// `/model <query>` — pick the best fuzzy match like the TUI.
 					const q = args.toLowerCase();
+					if (hasPizzaTab && (q === "pizza-api" || q.startsWith("pizza-api/"))) {
+						setModelQuery(args.slice("pizza-api/".length));
+						setPizzaTab(true);
+						setModelMenuOpen(true);
+						return;
+					}
+					setPizzaTab(false);
+					const sameId = directModels.filter(m => m.id.toLowerCase() === q);
+					if (sameId.length > 1) {
+						setModelQuery(args);
+						setModelMenuOpen(true);
+						return;
+					}
 					const match =
-						visibleModels.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
-						visibleModels.find((m) => m.id.toLowerCase() === q) ??
-						visibleModels.find((m) => `${m.provider}/${m.id}`.toLowerCase().includes(q)) ??
-						visibleModels.find((m) => m.id.toLowerCase().includes(q));
+						directModels.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
+						directModels.find((m) => m.id.toLowerCase() === q) ??
+						directModels.find((m) => `${m.provider}/${m.id}`.toLowerCase().includes(q)) ??
+						directModels.find((m) => m.id.toLowerCase().includes(q));
 					if (match) {
 						await handleModelSelect(match);
 					} else {
@@ -969,7 +1016,7 @@ ${insert}`;
 				}
 			}
 		},
-		[navigate, handleNewSession, visibleModels, handleModelSelect, offerSetup, openSetup, t],
+		[navigate, handleNewSession, directModels, hasPizzaTab, handleModelSelect, offerSetup, openSetup, t],
 	);
 
 	const handleSlashSelect = useCallback(
@@ -1594,6 +1641,10 @@ ${insert}`;
 		const outgoingImages = images.length > 0 ? images : undefined;
 		const outgoingFiles = files.length > 0 ? files : undefined;
 		if ((!message && !outgoingImages && !outgoingFiles) || !sidecarReady) return;
+		if (state?.model?.api === "pizza-inference" && (outgoingImages || outgoingFiles)) {
+			void alertDialog({ message: t("pool.noAttachments") });
+			return;
+		}
 		if (recording || transcribing) return; // the recording bar owns the input
 		onSend(message, outgoingImages, outgoingFiles);
 		setInput("");
@@ -2173,18 +2224,31 @@ ${insert}`;
 							<div className="relative" ref={modelMenuRef}>
 								<button
 									type="button"
-									disabled={!sidecarReady || (!offerSetup && visibleModels.length === 0)}
+									disabled={!sidecarReady || (!offerSetup && !canPick)}
 									onClick={offerSetup ? openSetup : () => setModelMenuOpen((o) => !o)}
 									className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
-									title={offerSetup ? t("composer.setupModel") : visibleModels.length === 0 ? t("composer.noModelsAvailable") : t("composer.selectModel")}
+									aria-expanded={offerSetup ? undefined : modelMenuOpen}
+									title={offerSetup ? t("composer.setupModel") : !canPick ? t("composer.noModelsAvailable") : modelSource ? `${currentModelLabel} · ${modelSource}` : t("composer.selectModel")}
 								>
 									{offerSetup ? <span className="text-accent">{t("composer.setupModel")}</span> : <>
 										<span className="max-w-[4.25rem] truncate @[390px]:max-w-24 @[460px]:max-w-[10rem]">{currentModelLabel}</span>
 										<ChevronDown className="h-3.5 w-3.5" />
 									</>}
 								</button>
-								{modelMenuOpen && visibleModels.length > 0 && (
-									<div className={cn("absolute bottom-full right-0 mb-2 w-64 rounded-xl border border-border bg-surface p-1 shadow-lg", Z.menu)}>
+								{modelMenuOpen && canPick && (
+									<div className={cn("absolute bottom-full right-0 mb-2 max-h-[min(27rem,65dvh)] w-64 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-lg", Z.menu)}>
+										{hasPizzaTab && <div className="mb-1 flex gap-1 rounded-lg bg-bg/60 p-0.5">
+											{[false, true].map(pizza => <button key={String(pizza)} type="button" aria-pressed={pizzaOpen === pizza}
+												onClick={() => {
+													if (pizzaOpen === pizza) return;
+													setModelQuery("");
+													setPool(undefined);
+													setPizzaTab(pizza);
+												}}
+												className={cn("flex-1 rounded-md px-2 py-1 text-xs", pizzaOpen === pizza ? "bg-surface-2 font-medium text-fg" : "text-muted hover:text-fg")}>
+												{pizza ? "Pizza API" : t("pool.directModels")}
+											</button>)}
+										</div>}
 										{/* Search — autofocused on open; ↑/↓+Enter pick from the filtered list */}
 										<div className="flex items-center gap-1.5 border-b border-border/60 px-2.5 pb-1.5">
 											<Search className="h-3.5 w-3.5 shrink-0 text-muted" />
@@ -2198,7 +2262,7 @@ ${insert}`;
 												onKeyDown={(e) => {
 													if (e.key === "ArrowDown") {
 														e.preventDefault();
-														setModelMenuIndex((i) => Math.min(i + 1, filteredModels.length - 1));
+														setModelMenuIndex((i) => Math.max(0, Math.min(i + 1, filteredModels.length - 1)));
 													} else if (e.key === "ArrowUp") {
 														e.preventDefault();
 														setModelMenuIndex((i) => Math.max(i - 1, 0));
@@ -2216,8 +2280,20 @@ ${insert}`;
 												className="w-full bg-transparent py-1 text-xs text-fg outline-none placeholder:text-muted"
 											/>
 										</div>
-										<div className="max-h-64 overflow-y-auto pt-1">
-											{filteredModels.length === 0 ? (
+										<div className={cn("max-h-64 overflow-y-auto pt-1", hasPizzaTab && (directModels.length >= 6 ? "min-h-64" : "min-h-24"))}>
+											{pizzaOpen && !visibleModels.length ? (
+												<div role="status" className="space-y-2 px-3 py-4 text-center text-xs leading-5 text-muted">
+													<p>{!pool ? t("account.loading") : pool.error ? t(`pool.error.${pool.error}`)
+														: !pool.catalog?.enabled ? t("pool.notEnabled")
+														: t(pool.catalog.models.some(m => m.availability === "lowBalance") ? "pool.lowBalance" : "pool.noCapacity")}</p>
+													{pool && <div className="flex justify-center gap-4">
+														<button type="button" className="text-accent" onClick={() => navigate("/settings?page=provider")}>{t("settings.tabs.provider")}</button>
+														<button type="button" className="hover:text-fg" onClick={() => setCatalogRetry(n => n + 1)}>{t("account.localRefresh")}</button>
+													</div>}
+												</div>
+											) : !visibleModels.length ? (
+												<button type="button" className="w-full p-4 text-xs text-accent" onClick={() => navigate("/settings?page=provider")}>{t("pool.addFirst")}</button>
+											) : filteredModels.length === 0 ? (
 												<div className="px-2.5 py-2 text-[11px] text-muted">{t("composer.noModelMatches")}</div>
 											) : (
 												filteredModels.map((m, i) => {
@@ -2244,7 +2320,7 @@ ${insert}`;
 															<span className="min-w-0 flex-1">
 																<span className="block truncate text-fg">{m.name}</span>
 																<span className="block truncate text-[10px] text-muted">
-																	{m.provider}
+																	{m.api === "pizza-inference" ? t("pool.picker") : m.provider}
 																</span>
 															</span>
 															{selected ? (

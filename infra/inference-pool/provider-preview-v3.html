@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>Pizza 桌面客户端 · 从直连模型开启对外服务</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--background,#fff);color:var(--foreground,#161616);-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit;color:inherit;border:0;background:none;outline-offset:3px}
+input,textarea,select{min-width:0}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-align:inherit;padding:0;transition:background-color .13s,color .13s}
+button:disabled{cursor:default}
+:focus-visible{outline:2px solid var(--ring,#449066);outline-offset:1px}
+svg{display:block;flex-shrink:0;width:17px;height:17px;fill:currentColor}
+#jump{display:flex;gap:3px;align-items:center;flex-wrap:wrap;padding:0 0 11px;font:500 13px/1.3 var(--font-sans,-apple-system),"PingFang SC",sans-serif}
+#jump button{color:var(--muted-foreground,#67676a);padding:7px 11px;border-radius:calc(var(--radius,12px)*.63);white-space:nowrap}
+#jump button:hover{background:var(--accent,#f1f1f2);color:var(--accent-foreground,#161616)}
+#jump button[aria-pressed=true]{background:var(--secondary,#ededee);color:var(--foreground,#161616);font-weight:630}
+#jump i{height:14px;border-left:1px solid var(--border,#dfdfe0);margin:0 5px}
+#desktop{--canvas:#fff;--panel:#f7f7f8;--picked:#e9e9eb;--edge:#e6e6e8;--ink:#171719;--gray:#6b6b71;--weak:#797981;--tint:#1a7f37;--soft:#edf7ee;--stamp:#fffaef;--supply:#285cb8;--supBg:#eef4ff;--orange:#ad520d;--shadow:0 14px 38px #13172815,0 3px 8px #13172808;--hover:rgba(45,45,51,.045);--side:clamp(176px,21%,232px);--font-num:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
+	position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;background:var(--canvas);color:var(--ink);color-scheme:light;border-radius:var(--radius,13px);border:1px solid var(--edge);font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums;height:694px}
+#desktop[data-dark=true]{--canvas:#1b1b1d;--panel:#222225;--picked:#333336;--edge:#36363a;--ink:#f1f1f2;--gray:#b1b1b9;--weak:#a4a4ab;--tint:#6ed58b;--soft:#183528;--stamp:#31271c;--supply:#89b2ff;--supBg:#1c304d;--orange:#efad6a;--hover:#ffffff0c;--shadow:0 15px 38px #0004,0 3px 8px #0003;color-scheme:dark}
+.row,.spread,.head,.actions,.subhead,.line,.segment,.note,.stat,.crumb,.brand,.titlebar,.search,.id,.nav,.control,.mode{display:flex;align-items:center;gap:9px;min-width:0}
+.grow{flex:1;min-width:0}
+.spread,.head,.subhead,.actions{justify-content:space-between}
+.actions{margin-top:21px;gap:8px;justify-content:flex-end}
+.wrap,.subhead,.head{flex-wrap:wrap}
+h1,h2,h3,p{margin:0}
+h1{font-size:22px;letter-spacing:-.5px;line-height:1.35;font-weight:650}
+h2{font-size:15px;letter-spacing:-.16px;font-weight:610}
+h3,b,strong{font-size:inherit;font-weight:595}
+small,.muted,.hint,.note,.crumb,.detail,.sub{color:var(--gray)}
+small,.detail,.hint,.note,.sub,.crumb{font-size:12px;line-height:1.5}
+small,.sub{display:block}
+.sub{margin-top:3px}
+.tiny{font-size:11px}
+.green{color:var(--tint)}
+.blue,.supply .link{color:var(--supply)}
+.num{font-family:var(--font-num);font-size:.96em;letter-spacing:-.25px}
+.nowrap{white-space:nowrap}
+.rule{height:1px;background:var(--edge);margin:17px 0}
+.titlebar{background:var(--panel);position:relative;height:43px;flex-shrink:0;padding:0 13px;gap:6px;border-bottom:1px solid var(--edge)}
+.lights{display:flex;gap:7px;align-items:center;margin:0 13px 0 2px}
+.lights i{width:11px;height:11px;border-radius:100%;box-shadow:inset 0 0 0 .5px #0001;background:#ff6058}
+.lights i:nth-child(2){background:#ffbe31}.lights i:last-child{background:#28c840}
+.appname{position:absolute;left:50%;transform:translateX(-50%);font-size:12px;font-weight:550;gap:6px}
+.appname svg{width:19px;height:19px}
+.icon{border-radius:6px;width:27px;height:27px;color:var(--gray);flex-shrink:0}
+.icon:hover:not(:disabled),.link:hover,.nav:not(:disabled):hover,.mode:hover,.btn:hover:not(:disabled),.choice:hover,.jump:hover{background:var(--hover)}
+.icon:disabled{opacity:.36}
+.mode{position:relative;gap:3px;font-size:11.5px;color:var(--gray);border:1px solid var(--edge);border-radius:7px;padding:4px 8px;background:var(--canvas)}
+.mode select{position:absolute;inset:0;width:100%;opacity:0}
+.mode:focus-within{outline:2px solid var(--tint)}
+.mode svg,.link svg,.crumb svg{width:14px;height:14px}
+.layout{display:flex;flex:1;min-height:0}
+aside{flex:0 0 var(--side);background:var(--panel);padding:13px 10px 12px;border-right:1px solid var(--edge);display:flex;flex-direction:column;overflow:auto;scrollbar-width:thin}
+nav{display:flex;flex-direction:column;gap:2px}
+.nav,.search{width:100%;justify-content:flex-start;min-height:32px;border-radius:8px;padding:6px 10px;font-size:13px;gap:9px}
+.nav svg{color:var(--gray)}
+.nav[aria-current=page]{background:var(--picked);font-weight:565}
+.nav[aria-current=page] svg,.nav:hover:not(:disabled) svg{color:inherit}
+.nav:disabled{color:var(--gray)}
+.group{font-size:11px;color:var(--weak);margin:12px 10px 4px;font-weight:525}
+.search{background:var(--canvas);border:1px solid var(--edge);color:var(--weak);padding:5px 9px;gap:7px;margin:8px 0 3px}
+.search svg{width:15px;height:15px}
+.search input{width:100%;font-size:12px;padding:0;color:var(--ink)}
+.search:focus-within,input.field:focus,select.field:focus{border-color:var(--gray);outline:0}
+.search input:focus,textarea:focus{outline:0}
+main{flex:1;overflow:auto;min-width:0;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;container-type:inline-size}
+.page{margin:auto;width:100%;max-width:878px;padding:30px clamp(20px,5.4cqw,46px) 36px}
+.head{margin-bottom:22px}
+.head p{margin-top:6px;font-size:13px}
+.subhead{margin-bottom:11px}
+.section{margin-top:27px}
+.btn,.link,.segment button{border-radius:8px;min-height:32px;white-space:nowrap;font-size:12px;font-weight:510;padding:6px 12px;line-height:1.4}
+.btn{border:1px solid var(--edge);background:var(--canvas);box-shadow:0 1px 1px #00000004}
+.btn svg{width:15px;height:15px}
+.btn.primary{background:var(--tint);border-color:transparent;color:white}
+.supply .btn.primary{background:var(--supply)}
+[data-dark=true] .btn.primary{color:#101714}
+.btn.primary:not(:disabled):hover{background:var(--tint);filter:brightness(1.08)}
+.supply .btn.primary:not(:disabled):hover{background:var(--supply)}
+.btn:disabled{opacity:.5}
+.link{padding:4px 6px;min-height:26px;color:var(--tint);gap:4px}
+.link.quiet{color:var(--gray)}
+.box,.segment{border-radius:13px;overflow:hidden}
+.box{border:1px solid var(--edge);background:var(--canvas)}
+.pad{padding:19px 20px}
+.line{width:100%;text-align:left;gap:14px;min-height:72px;padding:14px 19px;justify-content:flex-start}
+.line+.line,.box .sectionbar,.box .tail{border-top:1px solid var(--edge)}
+.line:hover:not(:disabled):is(button),tr[data-act]:hover{background:var(--hover)}
+.line .label,.label{font-size:14px;font-weight:565}
+.line>.trailing,.trailing,.caret{color:var(--weak)}
+.caret{width:15px;height:15px}
+.brand{display:inline-grid;place-items:center;background:var(--canvas);border:1px solid var(--edge);border-radius:11px;width:39px;height:39px;flex-shrink:0;box-shadow:0 1px 2px #00000004}
+.brand svg{width:23px;height:23px}
+.brand.claude{color:#d97757}
+.brand.openrouter{color:#627699}
+.brand.pizza{background:var(--stamp);border-color:color-mix(in srgb,#b37618 18%,transparent)}
+.brand.pizza svg{width:75%;height:75%;transform:translateY(-2%)}
+.brand.node{color:var(--supply);background:var(--supBg);border-color:transparent}
+.brand.lg{width:48px;height:48px;border-radius:13px}
+.brand.sm{width:26px;height:26px;border-radius:7px}
+.brand.sm svg{width:17px;height:17px}
+.brand.tiny{width:19px;height:19px;border-radius:4px;border:none;background:none;box-shadow:none}
+.brand.tiny svg{width:17px;height:17px}
+.stat{font-size:12px;gap:6px;white-space:nowrap;color:var(--tint);font-weight:480;flex-shrink:0}
+.dot{width:6px;height:6px;display:inline-block;border-radius:50%;background:currentColor;flex-shrink:0}
+.stat.off{color:var(--gray)}
+.stat.on,.serving{color:var(--supply)}
+.tag{display:inline-flex;align-items:center;font-size:11px;font-weight:500;line-height:1.65;padding:1px 7px;background:var(--panel);color:var(--gray);border-radius:5px;white-space:nowrap}
+.tag.green{color:var(--tint);background:var(--soft)}
+.tag.blue{color:var(--supply);background:var(--supBg)}
+.offer{display:flex;align-items:center;gap:14px;padding:22px 21px}
+.offer h2{font-size:17px}
+.offer .money{text-align:right;font-size:19px;font-weight:600;letter-spacing:-.52px}
+.offer .money small{font-weight:400;letter-spacing:0}
+.tail{display:flex;padding:6px 0;background:color-mix(in srgb,var(--panel) 65%,var(--canvas))}
+.tail button{flex:1;align-items:center;justify-content:flex-start;min-width:0;padding:6px 14px;border-radius:7px;margin:0 6px;font-size:12.5px}
+.tail button>svg:first-child{color:var(--gray)}
+.tail button:hover{background:var(--hover)}
+.tail i{border-left:1px solid var(--edge);margin:5px 0}
+.note{gap:6px;align-items:flex-start;margin-top:12px;line-height:1.65}
+.note svg{margin-top:2px;width:15px;height:15px}
+.hint{margin-top:13px;line-height:1.65}
+.crumb{gap:4px;margin-bottom:12px}
+.crumb button:hover{text-decoration:underline}
+.segment{border-radius:8px;background:var(--picked);padding:3px;gap:1px;width:fit-content}
+.segment button{color:var(--gray);padding:4px 12px;font-weight:490;border-radius:6px;min-height:25px;gap:5px}
+.segment button svg{width:14px;height:14px}
+.segment [aria-pressed=true]{background:var(--canvas);box-shadow:0 1px 3px #0001;color:var(--ink);font-weight:560}
+.segment button:hover{color:var(--ink)}
+.supply.page{padding-bottom:20px}
+.supply .head{margin-bottom:16px}
+.supply .section{margin-top:19px}
+.supply .pair{padding:9px 0}
+.supply .offer{padding-block:17px}
+.supply .tabs button[aria-pressed=true]:after{background:var(--supply)}
+.tabs{display:flex;gap:25px;border-bottom:1px solid var(--edge);margin-bottom:20px;font-size:13px}
+.tabs button{position:relative;padding:1px 1px 11px;color:var(--gray);font-weight:510}
+.tabs button[aria-pressed=true]{color:var(--ink);font-weight:600}
+.tabs button[aria-pressed=true]:after{position:absolute;content:"";height:2px;background:var(--tint);bottom:-1px;inset-inline:0}
+.metrics{display:grid;grid-template-columns:1.22fr 1fr 1fr;gap:12px}
+.metrics b{display:block;font-size:clamp(18px,3.7cqw,24px);letter-spacing:-.5px;margin-top:4px;line-height:1.28}
+.metrics.divided{padding:18px 20px}
+.metrics.divided>div+div{padding-left:17px;border-left:1px solid var(--edge)}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:12.5px}
+th,td{padding:12px 15px;white-space:nowrap;line-height:1.5}
+th{font-size:12px;color:var(--gray);background:var(--panel);font-weight:470}
+th:first-child,td:first-child{text-align:left;padding-left:19px}
+tr:last-child td{border-bottom:none}
+td{border-top:1px solid var(--edge)}
+td.name{text-align:left}
+td strong{font-size:13px;font-weight:550}
+td small{font-size:11.5px;margin-top:1px}
+td.arrow,th.arrow{width:20px;padding:0 15px 0 0;color:var(--weak)}
+tr[data-act]{cursor:pointer}
+tr:focus-visible{outline-offset:-2px}
+.block{margin-top:16px}
+.pair{display:flex;justify-content:space-between;align-items:center;gap:9px;padding:11px 0;flex-wrap:wrap}
+.pair+.pair{border-top:1px solid var(--edge)}
+.pair span:first-child{color:var(--gray)}
+.avatar{background:#f5e4c8;color:#6d472a;width:34px;height:34px;border-radius:100%;display:grid;place-items:center;font-weight:560;flex-shrink:0}
+.chart{display:flex;position:relative;gap:3px;margin:9px 0 24px;height:100px;border-block:1px solid var(--edge)}
+.chart:before{position:absolute;content:"";border-bottom:1px dashed var(--edge);inset:50% 0 auto}
+.chart button{flex:1;position:relative;align-items:flex-end;height:100%;min-width:0}
+.chart button span{width:72%;max-width:40px;border-radius:3px 3px 0 0;background:var(--tint);opacity:.4}
+.chart button.sel span{opacity:1}
+.chart button small{font-size:10.5px;position:absolute;top:calc(100% + 5px)}
+.chart button:first-child small{left:0}.chart button:last-child small{right:0}
+.bar{display:flex;height:8px;gap:2px;border-radius:5px;overflow:hidden;margin-top:12px}
+.legend{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;margin-top:11px;font-size:11.5px;color:var(--gray)}
+.legend .dot{margin-right:5px}
+.empty{padding:30px 15px;text-align:center}
+.empty>svg{width:34px;height:34px;color:var(--weak);margin:0 auto 11px}
+.empty h2{margin-bottom:5px}
+.empty .btn{margin-top:16px}
+#veil{z-index:10;position:absolute;inset:0;display:grid;place-items:center;padding:20px;background:#14171f40;backdrop-filter:blur(2px)}
+#veil[hidden],[hidden]{display:none!important}
+.pop{width:min(420px,100%);max-height:100%;overflow:auto;padding:21px;box-shadow:var(--shadow);background:var(--canvas);border:1px solid var(--edge);border-radius:16px}
+.pop h2{font-size:17px}
+.pop p{font-size:13px;line-height:1.65;margin-top:10px;color:var(--gray)}
+.pop .line{padding:11px 9px;min-height:55px}
+.pop .brand{width:34px;height:34px}
+.pop .search{margin:15px 0 10px;padding:8px 10px}
+.pop .subhead{margin:0}
+.field{border-radius:7px;border:1px solid var(--edge);padding:8px 10px;width:100%;margin:6px 0 13px;font-size:13px;background:var(--canvas)}
+input[type=checkbox]{accent-color:var(--supply);width:16px;height:16px;margin:2px 0 0;flex-shrink:0;cursor:pointer}
+.control{align-items:flex-start;font-size:12.5px;line-height:1.65}
+#toast{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);border-radius:10px;padding:10px 14px;background:var(--ink);color:var(--canvas);width:max-content;max-width:92%;font-size:12.5px;box-shadow:var(--shadow);z-index:12;pointer-events:none}
+
+.conversation{height:100%;display:flex;flex-direction:column}
+.chatbar{display:flex;height:51px;align-items:center;gap:8px;padding:0 22px;border-bottom:1px solid var(--edge)}
+.transcript{flex:1;min-height:0;padding:20px 25px;overflow:auto}
+.welcome{text-align:center;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:9px}
+.conversation:has(.picker) .welcome{visibility:hidden}
+.composer:has(+.picker) textarea::placeholder{color:transparent}
+.welcome svg{width:54px;height:54px}
+.ask{margin:0 auto 12px;background:var(--panel);padding:10px 13px;border-radius:14px 14px 4px 14px;max-width:85%;width:fit-content;margin-right:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.answer{margin:0 auto 25px;max-width:720px}
+.dock{position:relative;width:calc(100% - 40px);max-width:748px;margin:0 auto 18px}
+.composer{padding:12px;border:1px solid var(--edge);border-radius:18px;box-shadow:0 2px 8px #00000008}
+textarea{resize:none;width:100%;height:64px;padding:3px 4px}
+.composer:focus-within{border-color:var(--weak)}
+.send{background:var(--tint);color:var(--canvas);width:31px;height:31px;border-radius:100%;flex-shrink:0}
+.trigger{white-space:nowrap;text-overflow:ellipsis;min-width:0;padding:6px 9px;font-size:12px;border-radius:10px}
+.trigger:hover,.trigger[aria-expanded=true]{background:var(--panel)}
+.trigger>span:first-child{overflow:hidden;text-overflow:ellipsis}
+.picker{position:absolute;bottom:81px;right:46px;width:min(356px,calc(100% - 24px));box-shadow:var(--shadow);padding:7px;background:var(--canvas);border:1px solid var(--edge);border-radius:15px;z-index:3}
+.picker .search{margin:0 0 4px;border:0;border-bottom:1px solid var(--edge);padding:7px 9px 11px;border-radius:0}
+.choice{width:100%;text-align:left;justify-content:flex-start;padding:8px 10px;gap:11px;border-radius:9px;min-height:55px}
+.choice[aria-pressed=true]{background:var(--soft)}
+.choice strong{font-size:13px;font-weight:550}
+.choice small{font-size:11.5px}
+.choice .brand{width:30px;height:30px}
+.choice .brand svg{width:19px;height:19px}
+.picker .results{max-height:338px;overflow:auto;scrollbar-width:thin}
+.picker .manage{width:100%;border-top:1px solid var(--edge);margin-top:4px;display:flex;justify-content:flex-start;align-items:center;gap:7px;color:var(--gray);font-size:12px;padding:9px 9px 5px}
+.picker .manage:hover{color:var(--ink)}
+@container(max-width:570px){
+	.page{padding:24px 19px 30px}
+	h1{font-size:20px}
+	.head{margin-bottom:18px}
+	.pad,.metrics.divided{padding:15px}
+	.line,.offer{gap:11px;padding:14px}
+	.offer{padding-block:17px}
+	.tail button{padding-inline:8px;margin-inline:4px}
+	.metrics.divided>div+div{padding-left:10px}
+	.metrics{gap:7px}
+	th,td{padding:10px 9px;font-size:12px}
+	th:first-child,td:first-child{padding-left:12px}
+	td.arrow,th.arrow{padding-right:7px;width:16px}
+	.segment button{padding-inline:9px}
+	.slim-hide{display:none}
+	.chart{height:85px}
+	.trigger{font-size:11.5px}
+	.brand.lg{width:42px;height:42px}
+	.picker{right:9px}
+}
+@container(max-width:445px){
+	.page{padding:22px 13px}
+	.offer{flex-wrap:wrap;padding:14px 12px;gap:10px}
+	.offer h2{font-size:15px}
+	.offer .money,.offer>.action{width:100%;display:flex;align-items:center;justify-content:space-between;font-size:15px;text-align:left;margin-top:4px;padding-top:9px;border-top:1px solid var(--edge)}
+	.offer>.action .btn{width:100%}
+	.brand{width:32px;height:32px;border-radius:9px}
+	.brand svg{width:20px;height:20px}
+	.line,.pad{padding:12px;gap:9px}
+	.line .label{font-size:13px}
+	.wide,.optional{display:none!important}
+	.metrics b{font-size:15px}
+	.metrics small,.stat,.note,.hint,small,.sub{font-size:11px}
+	.metrics.divided{padding:13px 10px}
+	.metrics.divided>div+div{padding-left:7px}
+	.tail button{padding-inline:6px;font-size:12px}
+	.tail button svg:first-child{width:15px}
+	th,td{font-size:11.5px;padding:11px 6px}
+	td strong{font-size:12px}
+	.dock{width:calc(100% - 18px)}
+	.picker{width:100%;right:0}
+	.chatbar{padding-inline:11px}
+	.segment button{font-size:11.5px;padding-inline:7px}
+	.section{margin-top:20px}
+	.legend{font-size:10.5px}
+	.choice{gap:8px}
+	.chart button small{font-size:10px}
+}
+@container(min-width:446px){.narrow{display:none!important}}
+@media(max-width:830px){
+	#desktop{--side:163px}
+	aside{padding-inline:8px}
+	.nav{padding-inline:8px;gap:8px}
+	#jump button{padding:7px 8px;font-size:12.5px}
+}
+@media(max-width:960px){.week{font-size:10.5px;white-space:nowrap}.avatarNav .avatar{height:27px;width:27px}.avatarNav{gap:5px;padding-inline:3px}}
+@media(max-width:670px){
+	#desktop{--side:143px}
+	.avatarNav.nav{padding-inline:0;gap:4px}
+	.avatarNav .week{font-size:10px;letter-spacing:-.2px}
+	.avatarNav .avatar{width:24px;height:24px}
+	.nav{gap:6px;padding-inline:6px;font-size:12px}
+	.group{margin-left:6px}
+	#jump{gap:1px}
+	#jump i{margin:0 3px}
+	#jump button{font-size:12px;padding:7px 6px}
+	.appname span{display:none}
+}
+@media(max-width:560px){
+	#desktop{--side:48px;height:672px}
+	#jump{gap:2px}
+	#jump button{flex:1;padding-inline:3px;font-size:11.5px}
+	#jump i,.lights,.appname,.navtext,aside .search,.nav .dot,.nav .avatar{display:none}
+	aside{padding:8px 5px}
+	.nav{justify-content:center;padding:7px;height:37px}
+	.nav svg{width:19px;height:19px}
+	.group{font-size:0;border-bottom:1px solid var(--edge);margin:9px 3px}
+	.titlebar{padding:0 7px;gap:3px}
+	.pop{padding:15px}
+	#veil{padding:10px}
+}
+@media(max-width:354px){#jump button{font-size:10.5px;padding-inline:1px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#jump .previewLabel{font-size:11.5px;color:var(--muted-foreground,#74747b);padding-inline:4px 8px}
+@media(max-width:630px){#jump .previewLabel{display:none}}
+@container(max-width:375px){
+  .dock .composer{padding:10px 8px}
+  .trigger{padding-inline:3px}
+  .choice .tiny{font-size:10px}
+  .picker .brand{width:26px;height:26px}
+  .picker .choice{padding-inline:4px;gap:6px}
+  .metrics small{font-size:10px}
+  td,th{padding-inline:4px}
+  td strong{font-size:11px}
+  .offer .stat{font-size:10px}
+  .composer .icon{display:none}
+  .dock .row{gap:5px}
+  .metrics.divided b{font-size:14px}
+}
+@container(max-width:324px){
+  .picker .tiny,.line .stat,.picker .manage .tiny,.offer .stat{display:none}
+  th:first-child,td:first-child{padding-left:5px}
+  th,td,td strong{font-size:10.5px}
+  .metrics b{font-size:13px}
+  .metrics.divided{padding:9px 5px}
+  .metrics.divided>div+div{padding-left:4px}
+  .metrics.divided b{font-size:12.5px}
+  .chart button small{font-size:9px}
+  .navtext{display:none}
+  .subhead h2{font-size:13px}
+  .tail button{font-size:11px}
+  .tail button svg:first-child{display:none}
+}
+@media(min-width:561px){.userIcon{display:none}}
+
+/* The blue controls apply only to providing models. Green is the chat side. */
+#desktop{height:756px;--supply:#245cc6;--supBg:#edf4ff}
+#desktop[data-dark=true]{--supply:#90baff;--supBg:#1a3054}
+#jump{padding-top:3px}
+#jump .peer{margin-left:auto;gap:5px;color:var(--foreground,#222);border:1px solid var(--border,#dedee2)}
+#jump .peer svg{width:14px;height:14px}
+.brand.deepseek{color:#3866f6}
+.brand.deepseek svg{width:76%;height:76%}
+.brand.googlegemini{color:#4b85ee}
+.supply .head{margin-bottom:22px}
+.supply .head .btn{color:var(--supply)}
+.supply .tabs{margin-bottom:20px}
+.supply .subhead{gap:8px;margin-bottom:12px}
+.supply .section{margin-top:23px}
+.supply .subhead .link{min-height:22px;padding-block:0}
+.mlist{margin-top:12px}
+.mline{display:flex;align-items:center;padding:0 18px;gap:14px;min-height:70px}
+.mline+.mline{border-top:1px solid var(--edge)}
+.mline.live{background:color-mix(in srgb,var(--supBg) 40%,var(--canvas))}
+.mline .present{min-width:0;flex:1;gap:13px;text-align:left;justify-content:flex-start;align-self:stretch;padding:13px 0}
+.mline button.present:hover .label,.modelEntry button:hover .label{color:var(--supply)}
+.mline .label,.modelEntry .label{letter-spacing:-.18px}
+.mline .sub{margin-top:2px}
+.mline .stat{font-size:11.5px}
+.mline .settings{margin-left:4px}
+.cap{display:flex;flex-direction:column;gap:3px;text-align:right;color:var(--gray);font-size:12px;line-height:1.5}
+.cap .blue{font-size:12px;font-weight:540}
+.switch{width:36px;min-width:36px;height:21px;border-radius:18px;position:relative;background:#c8cbd0;box-shadow:inset 0 0 0 .6px #00000009}
+.switch:after{content:"";position:absolute;border-radius:100%;width:17px;height:17px;background:white;top:2px;left:2px;box-shadow:0 1px 3px #0002}
+.switch[aria-checked=true]{background:var(--supply)}
+.switch[aria-checked=true]:after{left:17px}
+.switch:hover{filter:brightness(.95)}
+.switch[disabled]{opacity:.48}
+[data-dark=true] .switch:not([aria-checked=true]){background:#53535a}
+.tools{gap:7px}
+.tools .search{width:148px;padding:4px 8px;margin:0;min-height:29px;background:var(--canvas)}
+.filter{border:1px solid var(--edge);border-radius:7px;padding:3px 7px;min-height:29px;max-width:135px;font-size:12px;color:var(--gray);background:var(--canvas)}
+.supply .metrics.divided{background:var(--panel);border-radius:11px;padding-block:15px}
+.supply .metrics b{font-size:20px}
+#veil{grid-template-rows:minmax(0,1fr)}
+.pop{width:min(464px,100%);padding:23px}
+#desktop .pop .pair{padding-block:9px}
+.pop .switchrow{display:flex;align-items:center;gap:11px;padding:13px 0}
+.pop .switchrow+.switchrow{border-top:1px solid var(--edge)}
+.pop .field{margin-bottom:0}
+.pop .btn.danger{color:#bc3234}
+.pop .price{border-radius:10px;background:var(--panel);padding:4px 13px;margin-top:13px}
+.pop .price .pair{font-size:12.5px;}
+.pop .rateGrid{display:grid;grid-template-columns:1.55fr 1fr 1fr;gap:11px 5px;text-align:right;font-size:12.5px;padding:13px 0}
+.rateGrid>*:nth-child(3n+1){text-align:left}
+.rateGrid b{font-variant-numeric:tabular-nums}
+.subtle{padding:11px 12px;border-radius:9px;background:var(--panel);font-size:12px;line-height:1.65;color:var(--gray)}
+.costWarn{font-size:12.5px;line-height:1.65;color:var(--orange);background:color-mix(in srgb,var(--orange) 7%,var(--canvas));border-radius:9px;padding:11px 13px}
+.costWarn svg{width:15px;height:15px;margin-top:2px}
+.costWarn .row{align-items:flex-start;gap:7px}
+.approval{align-items:flex-start;gap:8px;margin-top:15px;font-size:12px;line-height:1.6;cursor:pointer}
+.modelEntry{display:flex;gap:11px;align-items:center;padding:14px 0;flex-wrap:wrap}
+.modelEntry+.modelEntry{border-top:1px solid var(--edge)}
+.modelEntry .btn{padding-inline:10px}
+.modelEntry .right{display:flex;align-items:center;gap:10px}
+.formrow{margin:16px 0}
+.formrow label{display:flex;align-items:center;justify-content:space-between;font-size:14px}
+.formrow select{width:120px;color:var(--ink)}
+.settingsHint{color:var(--weak);font-size:11.5px}
+.summaryItem{padding:12px 13px;border-radius:9px;background:var(--panel);margin-top:18px}
+.crisp{font-weight:600}
+.pop .actions{flex-wrap:wrap}
+.pop .control:has(input:disabled){opacity:.55}
+.detailList .line{min-height:65px;padding:11px 17px;gap:11px}
+.detailList .label{font-size:13px}
+.detailList .brand{width:32px;height:32px}
+.detailList .brand svg{width:21px;height:21px}
+.picker .results{max-height:300px}
+#desktop .notice{color:var(--orange)}
+.peerTitle{display:flex;align-items:center;gap:11px}
+.pill{display:inline-flex;font-size:11px;border:1px solid var(--edge);border-radius:6px;padding:2px 7px;color:var(--gray);white-space:nowrap}
+#desktop .peerBill{background:var(--soft);padding:13px;border-radius:10px;margin:14px 0}
+.modelOnly{display:block;font-size:12px;color:var(--gray);margin-top:3px}
+.relayPath{padding:4px 0}
+.relayPath div{position:relative;padding:9px 0 9px 30px;font-size:13px}
+.relayPath div:before{content:"";position:absolute;left:6px;top:14px;width:8px;height:8px;border-radius:100%;background:var(--supply)}
+.relayPath div:not(:last-child):after{position:absolute;content:"";left:9px;top:24px;bottom:-11px;border-left:1px solid var(--edge)}
+@container(max-width:580px){
+	.mline{padding:0 13px;gap:10px;min-height:65px}
+	.mline .present{gap:10px}
+	.mline .label{font-size:13px}
+	.mline .stat{font-size:11px}
+	.mline .brand{height:34px;width:34px}
+	.tools .search{width:114px}
+	.supply .head{margin-bottom:18px}
+	.supply .metrics b{font-size:17px}
+	.supply .section{margin-top:20px}
+	.hideMid{display:none}
+}
+@container(max-width:480px){
+	.supply .head p{max-width:100%;font-size:12px}
+	.supply .head{display:grid;grid-template-columns:1fr auto;align-items:center;gap:7px}
+	.supply .head>div{display:contents}
+	.supply .head h1{grid-column:1;grid-row:1}
+	.supply .head button{grid-column:2;grid-row:1}
+	.supply .head p{grid-row:2;grid-column:1/-1;margin:0}
+	.supply .subhead{row-gap:8px}
+	.mline .cap{display:none}
+	.mline{gap:7px;padding-inline:10px}
+	.mline .present{padding-block:12px;gap:8px}
+	.mline .sub,.mline .stat{font-size:11px}
+	.mline .stat{gap:4px}
+	.tools .search{width:112px}
+	.supply .metrics.divided{padding-inline:11px}
+	.supply .metrics b{font-size:15px}
+	.detailList .line{padding-inline:11px;gap:9px}
+	.detailList .label{font-size:12px}
+	.detailList .brand{display:none}
+	.detailList .line .num{font-size:12px}
+}
+@container(max-width:369px){
+	.mline .label{font-size:12.5px}
+	.mline .brand{height:29px;width:29px;border-radius:8px}
+	.mline .stat{display:none}
+	.tools .search{width:89px}
+	.filter{max-width:80px}
+	.supply .subhead h2{font-size:13px}
+	.supply .metrics b{font-size:14px}
+	.supply .metrics small{font-size:10px}
+}
+@media(max-width:560px){
+	.pop{padding:17px}
+	#desktop{height:733px}
+	#jump .peer{flex:initial;padding-inline:7px}
+	#jump .peer svg,#jump i{display:none}
+	#jump button{font-size:11.5px;padding-inline:4px}
+	#jump{gap:2px}
+	#desktop .note{font-size:11.5px}
+	.pop .actions{gap:6px}
+	.pop .actions .btn{padding-inline:9px}
+}
+@media (max-width:401px){
+	#jump button,#jump .peer{font-size:11px;padding-inline:3px}
+	.pop .rateGrid{font-size:11.5px}
+	.pop .modelEntry .right .btn{padding-inline:7px}
+	.pop .modelEntry .label{font-size:13px}
+}
+
+.pop>.subhead:first-child{margin-bottom:18px}
+.approval input{margin-top:3px;accent-color:var(--supply)}
+#desktop .pop .subtle .blue{color:var(--supply)}
+
+@media(max-width:340px){#jump button,#jump .peer{font-size:10.5px;padding-inline:2px}}
+.pop .connections{justify-content:space-between;flex-wrap:wrap}
+.pop .connections .link{padding-inline:0}
+.pop .rateGrid small{font-size:11.5px}
+.pop .modelEntry .right{margin-left:auto}
+.pop .modelEntry .right .link{padding-inline:5px}
+.pop .modelEntry .right .link:hover{background:var(--hover)}
+@media(max-width:445px){.pop .modelEntry .right{gap:7px}.pop .modelEntry .right .link{padding-inline:0}}
+@media(max-width:360px){.pop .modelEntry .right{width:100%;justify-content:space-between}}
+.chooseSource .picker{width:100%;position:static;box-shadow:none}
+.chooseSource .picker .results{max-height:395px}
+</style>
+</head>
+<body>
+<div id="jump" aria-label="设计预览"></div>
+<div id="desktop">
+	<div id="workspace" style="display:contents">
+		<div class="titlebar"></div>
+		<div class="layout">
+			<aside></aside>
+			<main></main>
+		</div>
+	</div>
+	<div id="veil" hidden><div class="pop" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div></div>
+	<div id="toast" role="status" hidden></div>
+</div>
+<!--
+MIT License
+
+Copyright (c) 2023 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Brand marks from Simple Icons (CC0).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="s-chart-donut" viewBox="0 0 256 256"><path d="M128,24a8,8,0,0,0-8,8V88a8,8,0,0,0,8,8,32,32,0,1,1-27.72,16,8,8,0,0,0-2.93-10.93l-48.5-28A8,8,0,0,0,37.92,76,104,104,0,1,0,128,24ZM48.09,91.1,83,111.26A48.09,48.09,0,0,0,80,128c0,1.53.08,3,.22,4.52L41.28,143A88.16,88.16,0,0,1,48.09,91.1Zm-2.67,67.31,39-10.44A48.1,48.1,0,0,0,120,175.32v40.31A88.2,88.2,0,0,1,45.42,158.41ZM136,215.63V175.32a48,48,0,0,0,0-94.65V40.36a88,88,0,0,1,0,175.27Z"/></symbol>
+<symbol id="s-arrow-left" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></symbol>
+
+<symbol id="s-arrow-up" viewBox="0 0 256 256"><path d="M205.66,117.66a8,8,0,0,1-11.32,0L136,59.31V216a8,8,0,0,1-16,0V59.31L61.66,117.66a8,8,0,0,1-11.32-11.32l72-72a8,8,0,0,1,11.32,0l72,72A8,8,0,0,1,205.66,117.66Z"/></symbol>
+<symbol id="s-arrow-up-right" viewBox="0 0 256 256"><path d="M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z"/></symbol>
+<symbol id="s-arrow-down-left" viewBox="0 0 256 256"><path d="M197.66,69.66,83.31,184H168a8,8,0,0,1,0,16H64a8,8,0,0,1-8-8V88a8,8,0,0,1,16,0v84.69L186.34,58.34a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="s-arrows-counter-clockwise" viewBox="0 0 256 256"><path d="M88,104H40a8,8,0,0,1-8-8V48a8,8,0,0,1,16,0V76.69L62.63,62.06A95.43,95.43,0,0,1,130,33.94h.53a95.36,95.36,0,0,1,67.07,27.33,8,8,0,0,1-11.18,11.44,79.52,79.52,0,0,0-55.89-22.77h-.45A79.56,79.56,0,0,0,73.94,73.37L59.31,88H88a8,8,0,0,1,0,16Zm128,48H168a8,8,0,0,0,0,16h28.69l-14.63,14.63a79.56,79.56,0,0,1-56.13,23.43h-.45a79.52,79.52,0,0,1-55.89-22.77,8,8,0,1,0-11.18,11.44,95.36,95.36,0,0,0,67.07,27.33H126a95.43,95.43,0,0,0,67.36-28.12L208,179.31V208a8,8,0,0,0,16,0V160A8,8,0,0,0,216,152Z"/></symbol>
+<symbol id="s-plus" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></symbol>
+<symbol id="s-user-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM74.08,197.5a64,64,0,0,1,107.84,0,87.83,87.83,0,0,1-107.84,0ZM96,120a32,32,0,1,1,32,32A32,32,0,0,1,96,120Zm97.76,66.41a79.66,79.66,0,0,0-36.06-28.75,48,48,0,1,0-59.4,0,79.66,79.66,0,0,0-36.06,28.75,88,88,0,1,1,131.52,0Z"/></symbol>
+<symbol id="s-sliders-horizontal" viewBox="0 0 256 256"><path d="M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z"/></symbol>
+<symbol id="s-info" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z"/></symbol>
+<symbol id="s-microphone" viewBox="0 0 256 256"><path d="M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z"/></symbol>
+<symbol id="s-paw-print" viewBox="0 0 256 256"><path d="M212,80a28,28,0,1,0,28,28A28,28,0,0,0,212,80Zm0,40a12,12,0,1,1,12-12A12,12,0,0,1,212,120ZM72,108a28,28,0,1,0-28,28A28,28,0,0,0,72,108ZM44,120a12,12,0,1,1,12-12A12,12,0,0,1,44,120ZM92,88A28,28,0,1,0,64,60,28,28,0,0,0,92,88Zm0-40A12,12,0,1,1,80,60,12,12,0,0,1,92,48Zm72,40a28,28,0,1,0-28-28A28,28,0,0,0,164,88Zm0-40a12,12,0,1,1-12,12A12,12,0,0,1,164,48Zm23.12,100.86a35.3,35.3,0,0,1-16.87-21.14,44,44,0,0,0-84.5,0A35.25,35.25,0,0,1,69,148.82,40,40,0,0,0,88,224a39.48,39.48,0,0,0,15.52-3.13,64.09,64.09,0,0,1,48.87,0,40,40,0,0,0,34.73-72ZM168,208a24,24,0,0,1-9.45-1.93,80.14,80.14,0,0,0-61.19,0,24,24,0,0,1-20.71-43.26,51.22,51.22,0,0,0,24.46-30.67,28,28,0,0,1,53.78,0,51.27,51.27,0,0,0,24.53,30.71A24,24,0,0,1,168,208Z"/></symbol>
+<symbol id="s-clock" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm64-88a8,8,0,0,1-8,8H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48A8,8,0,0,1,192,128Z"/></symbol>
+<symbol id="s-hard-drive" viewBox="0 0 256 256"><path d="M224,64H32A16,16,0,0,0,16,80v96a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V80A16,16,0,0,0,224,64Zm0,112H32V80H224v96Zm-24-48a12,12,0,1,1-12-12A12,12,0,0,1,200,128Z"/></symbol>
+<symbol id="s-key" viewBox="0 0 256 256"><path d="M216.57,39.43A80,80,0,0,0,83.91,120.78L28.69,176A15.86,15.86,0,0,0,24,187.31V216a16,16,0,0,0,16,16H72a8,8,0,0,0,8-8V208H96a8,8,0,0,0,8-8V184h16a8,8,0,0,0,5.66-2.34l9.56-9.57A79.73,79.73,0,0,0,160,176h.1A80,80,0,0,0,216.57,39.43ZM224,98.1c-1.09,34.09-29.75,61.86-63.89,61.9H160a63.7,63.7,0,0,1-23.65-4.51,8,8,0,0,0-8.84,1.68L116.69,168H96a8,8,0,0,0-8,8v16H72a8,8,0,0,0-8,8v16H40V187.31l58.83-58.82a8,8,0,0,0,1.68-8.84A63.72,63.72,0,0,1,96,95.92c0-34.14,27.81-62.8,61.9-63.89A64,64,0,0,1,224,98.1ZM192,76a12,12,0,1,1-12-12A12,12,0,0,1,192,76Z"/></symbol>
+<symbol id="s-squares-four" viewBox="0 0 256 256"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></symbol>
+<symbol id="s-hard-drives" viewBox="0 0 256 256"><path d="M208,136H48a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,64H48V152H208v48Zm0-160H48A16,16,0,0,0,32,56v48a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V56A16,16,0,0,0,208,40Zm0,64H48V56H208v48ZM192,80a12,12,0,1,1-12-12A12,12,0,0,1,192,80Zm0,96a12,12,0,1,1-12-12A12,12,0,0,1,192,176Z"/></symbol>
+<symbol id="s-coins" viewBox="0 0 256 256"><path d="M184,89.57V84c0-25.08-37.83-44-88-44S8,58.92,8,84v40c0,20.89,26.25,37.49,64,42.46V172c0,25.08,37.83,44,88,44s88-18.92,88-44V132C248,111.3,222.58,94.68,184,89.57ZM232,132c0,13.22-30.79,28-72,28-3.73,0-7.43-.13-11.08-.37C170.49,151.77,184,139,184,124V105.74C213.87,110.19,232,122.27,232,132ZM72,150.25V126.46A183.74,183.74,0,0,0,96,128a183.74,183.74,0,0,0,24-1.54v23.79A163,163,0,0,1,96,152,163,163,0,0,1,72,150.25Zm96-40.32V124c0,8.39-12.41,17.4-32,22.87V123.5C148.91,120.37,159.84,115.71,168,109.93ZM96,56c41.21,0,72,14.78,72,28s-30.79,28-72,28S24,97.22,24,84,54.79,56,96,56ZM24,124V109.93c8.16,5.78,19.09,10.44,32,13.57v23.37C36.41,141.4,24,132.39,24,124Zm64,48v-4.17c2.63.1,5.29.17,8,.17,3.88,0,7.67-.13,11.39-.35A121.92,121.92,0,0,0,120,171.41v23.46C100.41,189.4,88,180.39,88,172Zm48,26.25V174.4a179.48,179.48,0,0,0,24,1.6,183.74,183.74,0,0,0,24-1.54v23.79a165.45,165.45,0,0,1-48,0Zm64-3.38V171.5c12.91-3.13,23.84-7.79,32-13.57V172C232,180.39,219.59,189.4,200,194.87Z"/></symbol>
+<symbol id="s-magnifying-glass" viewBox="0 0 256 256"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></symbol>
+<symbol id="s-caret-down" viewBox="0 0 256 256"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="s-caret-right" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></symbol>
+<symbol id="s-caret-left" viewBox="0 0 256 256"><path d="M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z"/></symbol>
+
+<symbol id="s-check" viewBox="0 0 256 256"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></symbol>
+<symbol id="s-x" viewBox="0 0 256 256"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></symbol>
+<symbol id="s-sun" viewBox="0 0 256 256"><path d="M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z"/></symbol>
+<symbol id="s-moon" viewBox="0 0 256 256"><path d="M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z"/></symbol>
+
+<symbol id="s-laptop" viewBox="0 0 256 256"><path d="M232,168h-8V72a24,24,0,0,0-24-24H56A24,24,0,0,0,32,72v96H24a8,8,0,0,0-8,8v16a24,24,0,0,0,24,24H216a24,24,0,0,0,24-24V176A8,8,0,0,0,232,168ZM48,72a8,8,0,0,1,8-8H200a8,8,0,0,1,8,8v96H48ZM224,192a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8v-8H224ZM152,88a8,8,0,0,1-8,8H112a8,8,0,0,1,0-16h32A8,8,0,0,1,152,88Z"/></symbol>
+<symbol id="s-cloud" viewBox="0 0 256 256"><path d="M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Zm0,160H72a48,48,0,0,1,0-96c1.1,0,2.2,0,3.29.11A88,88,0,0,0,72,128a8,8,0,0,0,16,0,72,72,0,1,1,72,72Z"/></symbol>
+<symbol id="s-chart-bar" viewBox="0 0 256 256"><path d="M224,200h-8V40a8,8,0,0,0-8-8H152a8,8,0,0,0-8,8V80H96a8,8,0,0,0-8,8v40H48a8,8,0,0,0-8,8v64H32a8,8,0,0,0,0,16H224a8,8,0,0,0,0-16ZM160,48h40V200H160ZM104,96h40V200H104ZM56,144H88v56H56Z"/></symbol>
+
+<symbol id="s-receipt" viewBox="0 0 256 256"><path d="M72,104a8,8,0,0,1,8-8h96a8,8,0,0,1,0,16H80A8,8,0,0,1,72,104Zm8,40h96a8,8,0,0,0,0-16H80a8,8,0,0,0,0,16ZM232,56V208a8,8,0,0,1-11.58,7.15L192,200.94l-28.42,14.21a8,8,0,0,1-7.16,0L128,200.94,99.58,215.15a8,8,0,0,1-7.16,0L64,200.94,35.58,215.15A8,8,0,0,1,24,208V56A16,16,0,0,1,40,40H216A16,16,0,0,1,232,56Zm-16,0H40V195.06l20.42-10.22a8,8,0,0,1,7.16,0L96,199.06l28.42-14.22a8,8,0,0,1,7.16,0L160,199.06l28.42-14.22a8,8,0,0,1,7.16,0L216,195.06Z"/></symbol>
+<symbol id="s-cube" viewBox="0 0 256 256"><path d="M223.68,66.15,135.68,18h0a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32h0l80.34,44L128,120,47.66,76ZM40,90l80,43.78v85.79L40,175.82Zm96,129.57V133.82L216,90v85.78Z"/></symbol>
+
+
+<symbol id="s-gear-six" viewBox="0 0 256 256"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A112.1,112.1,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.62a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.08,8.08,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8.08,8.08,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z"/></symbol>
+
+<symbol id="s-pencil-simple" viewBox="0 0 256 256"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></symbol>
+<symbol id="s-play" viewBox="0 0 256 256"><path d="M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z"/></symbol>
+<symbol id="s-pause" viewBox="0 0 256 256"><path d="M200,32H160a16,16,0,0,0-16,16V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,200,32Zm0,176H160V48h40ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Zm0,176H56V48H96Z"/></symbol>
+<symbol id="s-broadcast" viewBox="0 0 256 256"><path d="M128,88a40,40,0,1,0,40,40A40,40,0,0,0,128,88Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,152Zm73.71,7.14a80,80,0,0,1-14.08,22.2,8,8,0,0,1-11.92-10.67,63.95,63.95,0,0,0,0-85.33,8,8,0,1,1,11.92-10.67,80.08,80.08,0,0,1,14.08,84.47ZM69,103.09a64,64,0,0,0,11.26,67.58,8,8,0,0,1-11.92,10.67,79.93,79.93,0,0,1,0-106.67A8,8,0,1,1,80.29,85.34,63.77,63.77,0,0,0,69,103.09ZM248,128a119.58,119.58,0,0,1-34.29,84,8,8,0,1,1-11.42-11.2,103.9,103.9,0,0,0,0-145.56A8,8,0,1,1,213.71,44,119.58,119.58,0,0,1,248,128ZM53.71,200.78A8,8,0,1,1,42.29,212a119.87,119.87,0,0,1,0-168,8,8,0,1,1,11.42,11.2,103.9,103.9,0,0,0,0,145.56Z"/></symbol>
+
+
+
+
+
+
+
+
+<symbol id="s-folder-simple" viewBox="0 0 256 256"><path d="M216,72H130.67L102.93,51.2a16.12,16.12,0,0,0-9.6-3.2H40A16,16,0,0,0,24,64V200a16,16,0,0,0,16,16H216.89A15.13,15.13,0,0,0,232,200.89V88A16,16,0,0,0,216,72Zm0,128H40V64H93.33L123.2,86.4A8,8,0,0,0,128,88h88Z"/></symbol>
+
+<symbol id="s-chat-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24Zm0,192a87.87,87.87,0,0,1-44.06-11.81,8,8,0,0,0-6.54-.67L40,216,52.47,178.6a8,8,0,0,0-.66-6.54A88,88,0,1,1,128,216Z"/></symbol>
+
+
+
+
+<symbol id="s-plugs-connected" viewBox="0 0 256 256"><path d="M237.66,18.34a8,8,0,0,0-11.32,0l-52.4,52.41-5.37-5.38a32.05,32.05,0,0,0-45.26,0L100,88.69l-6.34-6.35A8,8,0,0,0,82.34,93.66L88.69,100,65.37,123.31a32,32,0,0,0,0,45.26l5.38,5.37-52.41,52.4a8,8,0,0,0,11.32,11.32l52.4-52.41,5.37,5.38a32,32,0,0,0,45.26,0L156,167.31l6.34,6.35a8,8,0,0,0,11.32-11.32L167.31,156l23.32-23.31a32,32,0,0,0,0-45.26l-5.38-5.37,52.41-52.4A8,8,0,0,0,237.66,18.34Zm-116.29,161a16,16,0,0,1-22.62,0L76.69,157.25a16,16,0,0,1,0-22.62L100,111.31,144.69,156Zm57.94-57.94L156,144.69,111.31,100l23.32-23.31a16,16,0,0,1,22.62,0l22.06,22A16,16,0,0,1,179.31,121.37ZM88.57,35A8,8,0,0,1,103.43,29l8,20A8,8,0,0,1,96.57,55ZM24.57,93A8,8,0,0,1,35,88.57l20,8A8,8,0,0,1,49,111.43l-20-8A8,8,0,0,1,24.57,93ZM231.43,163a8,8,0,0,1-10.4,4.46l-20-8A8,8,0,1,1,207,144.57l20,8A8,8,0,0,1,231.43,163Zm-64,58.06A8,8,0,0,1,152.57,227l-8-20A8,8,0,0,1,159.43,201Z"/></symbol>
+
+
+
+
+
+
+
+<symbol id="s-pencil-simple-line" viewBox="0 0 256 256"><path d="M227.32,73.37,182.63,28.69a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H216a8,8,0,0,0,0-16H115.32l112-112A16,16,0,0,0,227.32,73.37ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.69,147.32,64l24-24L216,84.69Z"/></symbol>
+
+
+
+
+
+
+
+
+
+
+
+<symbol id="s-claude" viewBox="0 0 24 24"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></symbol>
+<symbol id="s-openai" viewBox="0 0 24 24"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
+<symbol id="s-openrouter" viewBox="0 0 24 24"><path d="M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z"/></symbol>
+<symbol id="s-googlegemini" viewBox="0 0 24 24"><path d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></symbol>
+
+
+
+<symbol id="s-deepseek" viewBox="0 0 32 32"><path d="M30.9 7.56c-1.71-.41-3.44.19-4.45 1.33-.36-1.42-1.65-2.87-3.55-3.25-.64-.12-.88.17-.66.74.62 1.64.52 2.96.33 4.17-.22 1.37.31 2.88 1.34 3.75-.68.98-2 1.43-3.2.61-1.06-.74-2.05-2-2.93-2.92a7.35 7.35 0 0 0-6.34-2.4C8.28 8.3 5.7 8.62 3.49 10.48.81 12.73.24 16.94 2.44 20.56c2.34 3.89 6.21 6.15 10.68 6.31 2.18.09 4.45-.37 6.42-1.4.92.58 2.54.83 3.97.56.79-.15.91-.59.35-1.03-.6-.47-1.12-1.04-1.47-1.59 2.56-2.16 3.81-5.21 3.83-8.21 2.58-.46 3.3-2.25 3.75-4.03.36-1.26.63-1.72 1.34-2.67.29-.41.11-.76-.41-.94Z"/><path fill="var(--canvas)" d="M4.49 12.28c2.44-2.12 5.68-1.36 7.91 1.19 1.82 2.07 3.98 5.84 7.31 7.39-1.06 1.15-4.02 1.21-5.71.52-1.97-.78-3.18-2.5-4.85-3.48-.47-.27-.9-.01-.69.46.71 1.55 2.8 3.49 5.31 4.89-4.94-.36-8.84-2.46-10.36-5.61-.88-1.76-.61-3.9 1.08-5.36Z"/><path fill="var(--canvas)" d="M15.97 13.17q1.44.02 2.24 1.39.35.63-.33.66c-.91 0-1.9-.85-2.09-1.68-.06-.26.01-.37.18-.37Z"/></symbol>
+<symbol id="s-pizza" viewBox="0 0 96 96">
+<path fill="#FA6411" d="M8.5 30.5C3.8 25 9.6 18.4 16 15.3C34 6.4 62 6.4 80 15.3C86.4 18.4 92.2 25 87.5 30.5C85 33 83 32.8 79.4 31C63 23.1 33 23.1 16.6 31C13 32.8 11 33 8.5 30.5Z"/>
+<path fill="#FFC612" d="M17.2 33.2Q48 20.4 78.8 33.2Q82 34.8 80 39L52 92Q48 98 44 92L16 39Q14 34.8 17.2 33.2Z"/>
+<g fill="#B6201D"><circle cx="37" cy="42" r="10.5"/><circle cx="54.5" cy="61" r="11.5"/></g>
+</symbol></svg>
+<script>
+"use strict"
+
+const $ = (q,root=document)=>root.querySelector(q)
+const all = (q,root=document)=>Array.from(root.querySelectorAll(q))
+const main=$('main'),app=$('#desktop'),aside=$('aside'),veil=$('#veil')
+const clean=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const svg=(name,style='')=>`<svg aria-hidden="true" class="${style}"><use href="#s-${name}"/></svg>`
+const brand=(id,style='')=>`<span class="brand ${id} ${style}">${svg(id==='node'?'hard-drives':id)}</span>`
+const button=(text,act,style='btn',glyph='')=>`<button class="${style}" data-act="${act}">${glyph?svg(glyph):''}${text}</button>`
+const icon=(name,act,label,disabled=false)=>`<button class="icon" data-act="${act}" title="${label}" aria-label="${label}" ${disabled?'disabled':''}>${svg(name)}</button>`
+const stat=(label,style='')=>`<span class="stat ${style}"><i class="dot"></i>${label}</span>`
+const back=label=>`<div class="crumb">${button('使用模型','go-providers','')}${svg('caret-right')}${label}</div>`
+const note=txt=>`<p class="note">${svg('info')}<span>${txt}</span></p>`
+const title=(name,action='',desc='')=>`<div class="head"><div><h1>${name}</h1>${desc?'<p class="muted">'+desc+'</p>':''}</div>${action}</div>`
+const group=(name,right='')=>`<div class="subhead"><h2>${name}</h2>${right}</div>`
+const search=(hint,kind)=>`<label class="search">${svg('magnifying-glass')}<input type="search" data-search="${kind}" autocomplete="off" aria-label="${hint}" placeholder="${hint}"></label>`
+const pair=(a,b)=>`<div class="pair"><span>${a}</span><b>${b}</b></div>`
+const metrics=(items,extra='')=>`<div class="metrics ${extra}">${items.map(([key,value,cls])=>`<div><small>${key}</small><b class="${cls||''}">${value}</b></div>`).join('')}</div>`
+const tabs=(list,sel,act,style='segment')=>`<div class="${style}">${list.map(([id,name,ico])=>`<button data-act="${act}-${id}" aria-pressed="${sel===id}">${ico?svg(ico):''}${name}</button>`).join('')}</div>`
+
+
+const end=svg('caret-right','caret')
+const num=v=>v.toLocaleString('zh-CN',{maximumFractionDigits:3})
+const sum=(rows,key)=>rows.reduce((n,v)=>n+v[key],0)
+const pts=n=>num(n/1000)
+const money=n=>pts(n)+' 点'
+const date=age=>age===0?'今天':age===1?'昨天':age+' 天前'
+const models=[
+	{label:'DeepSeek V4.1 Flash',brand:'deepseek',id:'deepseek-flash'},
+	{label:'DeepSeek V4 Pro',brand:'deepseek',id:'deepseek-v4-pro'},
+	{label:'GPT-5',brand:'openai',id:'gpt-5'},
+	{label:'Claude Sonnet 4.5',brand:'claude',id:'claude-sonnet-4-5'},
+	{label:'Qwen3-Coder',brand:'openrouter',id:'qwen/qwen3-coder'},
+	{label:'Gemini 2.5 Pro',brand:'googlegemini',id:'gemini-2.5-pro'},
+	{label:'Dev Model',brand:'cube',id:'demo-text'}
+]
+const vendors={
+	pizza:{name:'Pizza API',mode:'按量扣点',items:[0,1,2,4]},
+	deepseek:{name:'DeepSeek',items:[0,1],suffix:'7K2m'},
+	claude:{name:'Claude',items:[3],personal:true},
+	openai:{name:'OpenAI',items:[2],suffix:'A7Kw'},
+	openrouter:{name:'OpenRouter',items:[4],suffix:'e9F2'},
+	googlegemini:{name:'Google Gemini',items:[5],suffix:'9G4b'},
+	cube:{name:'自定义服务商',items:[6],suffix:'X31i'}
+}
+for(const [id,p] of Object.entries(vendors)){
+	if(id==='pizza')continue
+	p.auth=p.personal?'账号登录':'API Key'
+	p.mode=p.personal?'个人订阅':'API Key'
+}
+const provider=m=>vendors[models[m].brand]
+const credential=id=>vendors[id].personal?'个人订阅 · 已登录':'API Key · •••• '+vendors[id].suffix
+const screens=[['providers','使用模型'],['node','提供模型'],['chat','聊天选模'],['usage','账户与用量']]
+const workflow=[
+	['通用',
+		['general','常规','sliders-horizontal'],
+		['usage','账户与用量','user-circle','账号与用量 模型用量'],
+		['providers','使用模型','cube','Provider 服务商 Pizza API 消费记录 账单'],
+		['node','提供模型','hard-drives','服务管理 对外提供 我的收益 接单'],
+		['voice','语音输入','microphone'],['pet','形象','paw-print'],['schedule','定时任务','clock'],
+		['store','存储','hard-drive'],['info','关于','info']],
+	['集成',['custom','自定义','squares-four']]
+]
+let dark=matchMedia('(prefers-color-scheme: dark)').matches
+
+const defaults=Object.fromEntries(Object.entries(vendors).map(([key,p])=>[key,p.suffix]))
+let demo,activated,direct,usage,receipts,now,orders,feed,draft,picker,active,queue,pos,serial,settings,unhealthy,filter,query,toastTimer,previous
+const capDefault=()=>({on:false,limit:1})
+const today=m=>orders.filter(r=>r.age===0&&(m===undefined||r.m===m))
+const allDirect=()=>direct.flatMap(id=>vendors[id].items).sort((a,b)=>a-b)
+const eligible=m=>!provider(m).personal&&vendors.pizza.items.includes(m)
+const available=m=>direct.includes(models[m].brand)&&!unhealthy.has(models[m].brand)&&eligible(m)
+const online=m=>available(m)&&settings[m].on
+const live=()=>allDirect().filter(online)
+const balance=()=>10000000-sum(receipts,'amount')
+const sel=()=>models[now.m]
+const viaLabel=()=>vendors[now.via].name
+const section=()=>({pizza:'providers',billing:'providers',income:'node'})[active]||active
+function record(age,time,via,m,input,output){
+	const item={age,time,m,via,input,output,tokens:input+output,id:'PZ-'+(++serial),amount:via==='pizza'?input+4*output:0}
+	usage.unshift(item)
+	if(via==='pizza')receipts.unshift(item)
+	return item
+}
+function settle(age,time,m,input,output){
+	const amount=input+4*output,fee=Math.floor(amount/10)
+	const result={age,time,m,input,output,tokens:input+output,amount,fee,net:amount-fee,id:'PZ-'+(++serial)}
+	orders.unshift(result)
+	return result
+}
+function init(scene='ready',to='node'){
+	demo=scene;activated=demo!=='none';serial=17001
+	direct=demo==='none'?[]:['deepseek','claude','openai'];usage=[];receipts=[];orders=[];feed=[];draft=''
+	now={via:'deepseek',m:0};unhealthy=new Set();filter='all';query=''
+	settings=models.map(capDefault);for(const [key,p] of Object.entries(vendors))p.suffix=defaults[key]
+	if(activated){
+		record(3,'19:20','deepseek',0,13400,3500)
+		record(2,'17:04','claude',3,11200,1690)
+		record(1,'20:16','pizza',0,2500,680)
+		record(0,'09:15','deepseek',1,1030,660)
+		record(0,'11:36','pizza',2,1332,475)
+	}
+	if(scene==='ready'){
+		settings[0].on=true
+		settle(3,'17:30',2,8120,1360)
+		settle(1,'18:48',0,2650,405)
+		settle(0,'09:21',0,4140,655)
+		settle(0,'12:03',0,2040,400)
+		settle(0,'14:20',0,1300,205)
+	}
+	queue=[to];pos=0;active=to;picker=active==='chat';closeModal();render()
+}
+function goto(page,pick=false){
+	if(page==='billing'&&!activated)page='pizza'
+	if(page!==active){
+		queue=queue.slice(0,pos+1);queue.push(page);pos++
+	}
+	filter="all";query="";active=page;picker=pick;closeModal();render()
+}
+function toast(msg){
+	clearTimeout(toastTimer)
+	const t=$('#toast');t.textContent=msg;t.hidden=false
+	toastTimer=setTimeout(()=>t.hidden=true,2200)
+}
+function closeModal(){
+	veil.hidden=true;$('#workspace').inert=false;$('#jump').inert=false
+	$('.pop').innerHTML=''
+	if(previous?.isConnected)previous.focus({preventScroll:true})
+	previous=null
+}
+function modal(name,content,role=false){
+	$('#toast').hidden=true
+	if(veil.hidden)previous=document.activeElement
+	$('.pop').className='pop'+(role?' supply':'')
+	$('.pop').innerHTML=`<div class="subhead"><h2 id="modalTitle">${name}</h2>${icon('x','close','关闭')}</div>${content}`
+	$('#workspace').inert=true;$('#jump').inert=true;veil.hidden=false
+	$('.pop').scrollTop=0
+	const focus=$('.pop input[type=search],.pop [autofocus]')||$('.pop button')
+	focus.focus({preventScroll:true})
+}
+function actions(label,act,disabled=false){
+	return `<div class="actions">${button('取消','close')}<button class="btn primary" data-act="${act}" ${disabled?'disabled':''}>${label}</button></div>`
+}
+function navigation(){
+	return workflow.map(([name,...items])=>`<div class="group">${name}</div>${items.map(([id,text,s,aliases=''])=>{
+		const linked=!!screens.find(a=>a[0]===id)
+		return `<button class="nav" title="${text}${linked?'':' · 保留现有页面'}" aria-label="${text}" ${linked?'data-act="go-'+id+'"':'disabled'} ${section()===id?'aria-current="page"':''} data-key="${text} ${aliases}">${svg(s)}<span class="navtext">${text}</span>${id==='node'&&live().length?'<i class="dot serving" style="margin-left:auto"></i>':''}</button>`
+	}).join('')}`).join('')
+}
+
+function render(keep=false){
+	const y=keep?main.scrollTop:0
+	app.dataset.dark=dark;$('#toast').hidden=true
+	$('#jump').innerHTML='<span class="previewLabel">交互预览</span>'+screens.map(([id,name])=>`<button data-act="jump-${id}" aria-pressed="${section()===id}">${name}</button>`).join('')+button('模拟他人调用','peer','peer','arrow-down-left')
+	$('.titlebar').innerHTML=`<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>${icon('caret-left','back','后退',pos===0)}${icon('caret-right','forward','前进',pos===queue.length-1)}
+	<div class="row appname">${svg('pizza')}<span>Pizza</span></div><div class="grow"></div>
+	<label class="mode"><span>演示 · ${({ready:'已有数据',first:'首次提供',none:'尚未接入'})[demo]}</span>${svg('caret-down')}<select id="scenario" aria-label="切换演示场景">${[['ready','已有数据'],['first','首次提供'],['none','尚未接入']].map(([id,label])=>`<option value="${id}" ${demo===id?'selected':''}>${label}</option>`).join('')}</select></label>
+	${icon(dark?'sun':'moon','theme','切换明暗主题')}${icon('arrows-counter-clockwise','reset','重置演示')}`
+	aside.innerHTML=active==='chat'?chatNav():`${button('<span class="navtext">返回应用</span>','go-chat','nav','arrow-left')}${search('搜索设置…','nav')}<nav aria-label="设置">${navigation()}</nav>`
+	main.innerHTML=active==='chat'?chat():`<div class="page ${section()==='node'?'supply':''}">${({providers,usage:dashboard,billing:pizza,pizza,node,income:node})[active]()}</div>`
+	main.scrollTop=y
+	if(active==='chat'&&$('.transcript'))$('.transcript').scrollTop=$('.transcript').scrollHeight
+	if(active==='node'&&$('#offers')){$('[data-search="offers"]').value=query;narrow()}
+}
+
+function providers(){
+	return title('使用模型',button('添加服务商','add','btn primary','plus'),'管理聊天时使用的模型来源。')+
+	`<div class="box">
+		<div class="offer">
+			${brand('pizza','lg')}
+			<div class="grow"><div class="row"><h2>Pizza API</h2>${activated?stat('已开通'):''}</div>
+			<div class="sub">使用 Pizza 账号，按用量扣除测试点</div></div>
+			${activated?`<div class="money"><small>可用测试点</small>${pts(balance())}</div>`:`<div class="action">${button('了解详情','go-pizza')}</div>`}
+		</div>
+		${activated?`<div class="tail">
+			${button('模型与定价<span class="grow"></span>'+end,'go-pizza','','cube')}<i></i>
+			${button('消费记录<span class="grow"></span>'+end,'go-billing','','receipt')}
+		</div>`:''}
+	</div>
+	<div class="section">${group('直连服务商',`<small>已接入 ${direct.length} 个</small>`)}
+	<div class="box">${direct.length?direct.map(id=>{
+		const p=vendors[id]
+		return button(`${brand(id)}<div class="grow"><div class="label">${p.name}</div><div class="sub">${credential(id)}</div></div>
+			<small class="optional">${p.items.length} 个模型</small>${unhealthy.has(id)?stat('需重连','off'):stat('已连接')}${end}`,'vendor-'+id,'line')
+	}).join(''):blank('还没有直连服务商','接入后可以自己聊天，也可以单独授权符合条件的模型。',button('添加服务商','add','btn','plus'))}</div>
+	${note('直连使用你的订阅或 API Key，由对应服务商计费。')}</div>
+	<div class="block">${button('在聊天中切换模型 '+svg('arrow-up-right'),'jump-chat','link')}</div>`
+}
+function addList(){
+	modal('添加直连服务商',search('搜索服务商','add')+`<div class="results">${Object.keys(vendors).filter(key=>key!=='pizza'&&!direct.includes(key)).map(id=>
+		`<button class="line" data-act="connect-${id}" data-key="${vendors[id].name} ${vendors[id].mode}">${brand(id)}<span class="grow">${vendors[id].name}</span><small>${vendors[id].auth}</small>${end}</button>`
+	).join('')}<div class="empty" hidden>暂无匹配项</div></div><div class="hint">这里仅配置你用于聊天的直连账号。提供模型需要单独授权。</div>`)
+	if(!$('.pop [data-key]'))$('.pop .empty').hidden=false
+}
+
+function blank(name,desc,cta='',glyph='cube'){
+	return `<div class="empty">${svg(glyph)}<h2>${name}</h2><small>${desc}</small>${cta}</div>`
+}
+function connect(id){
+	const p=vendors[id]
+	modal('接入 '+p.name,`<div class="row">${brand(id)}<div class="grow"><b>${p.name}</b><div class="sub">${p.auth} · ${p.items.length} 个模型</div></div></div>
+	<div class="price">${p.items.map(m=>pair(models[m].label,'仅自己使用')).join('')}</div>
+	${note('演示使用模拟凭证，无需输入密钥。接入后默认不对外提供模型。')}
+	${actions('模拟接入','link-'+id)}`)
+}
+function vendor(id){
+	const p=vendors[id],bad=unhealthy.has(id)
+	modal(p.name,`<div class="row">${brand(id)}<div class="grow"><div class="label">${credential(id)}</div><div class="sub">直连 · 由 ${p.name} 计费</div></div>${bad?stat('需重连','off'):stat('已连接')}</div>
+	<div class="rule"></div>${group('已接入的模型',`<small>${p.items.length} 个</small>`)}
+	${p.items.map(m=>`<div class="modelEntry"><div class="grow"><b class="label">${models[m].label}</b>
+		<div class="row wrap"><small>${models[m].id}</small>${online(m)?stat('提供中','on'):!eligible(m)?'<small>仅自用</small>':''}</div></div><div class="right">${!bad?button('测试连接','test-'+m,'link'):''}
+		${!bad?button('去聊天','select-'+id+'-'+m):''}</div></div>`).join('')}
+	${bad?'<div class="costWarn">凭证已失效，相关模型已停止接单。重新连接后，仍需逐个开启。</div>':p.items.some(eligible)?`<div class="spread subtle block wrap">自己聊天和对外提供可分别设置。${button('去提供模型 '+svg('arrow-up-right'),'offers-'+id,'link blue')}</div>`:note('本次演示仅开放指定 API 模型对外提供。')}
+	<div class="actions connections">${button('查看模型用量','go-usage','link quiet')}${bad?button('模拟重连','restore-'+id,'btn primary'):button('管理连接','manage-'+id)}</div>`)
+}
+function disconnect(id){
+	modal('断开 '+vendors[id].name+'？',`<p>这组凭证下的模型将停止接单，也无法继续用于直连聊天。历史用量和收益记录会保留。</p>${actions('确认断开','unlink-'+id)}`)
+}
+function suspend(id,remove=false){
+	vendors[id].items.forEach(m=>settings[m].on=false)
+	if(remove){
+		direct=direct.filter(v=>v!==id)
+		unhealthy.delete(id)
+	}else unhealthy.add(id)
+	closeModal();render();toast('已停止通过 '+vendors[id].name+' 接单')
+}
+
+function manage(id){
+	const p=vendors[id]
+	modal('管理 '+p.name+' 连接',`<div class="row">${brand(id)}<div class="grow"><b>${credential(id)}</b><small>${p.items.length} 个已接入的模型</small></div>${stat('已连接')}</div>
+	<p>更换凭证或断开连接后，使用这组凭证的模型将停止接单。新凭证只用于你自己的聊天，需逐个重新开启对外服务。</p>
+	<div class="box block">${button((p.personal?'模拟切换账号':'模拟更换密钥')+'<span class="grow"></span>'+end,'rotate-'+id,'line','key')}
+	${button('模拟凭证失效<span class="grow"></span>'+end,'expire-'+id,'line','plugs-connected')}</div>
+	<div class="actions connections">${button('断开连接','remove-'+id,'btn danger')}${button('返回','vendor-'+id)}</div>`)
+}
+function rotate(id){
+	const p=vendors[id]
+	p.items.forEach(m=>settings[m].on=false)
+	if(!p.personal)p.suffix=p.suffix==='G8Vq'?defaults[id]:'G8Vq'
+	render();vendor(id);toast('凭证已更新，对外提供已关闭')
+}
+
+
+function node(){
+	const stop=live().length?button('暂停全部','pause','btn','pause'):''
+	const head=title('提供模型',active==='node'?stop:'',active==='node'?'选择已接入的直连模型，供其他用户通过 Pizza API 调用。':'别人调用你提供的模型后，已结算的测试点会记在这里。')
+		+tabs([['node','服务管理'],['income','我的收益']],active,'go','tabs')
+	if(active==='income')return head+income()
+	if(!direct.length)return head+`<div class="box">${blank('先接入一个服务商','在「使用模型」中接入 DeepSeek 等服务商，再回来选择要提供的模型。',button('去使用模型','go-providers','btn primary','plus'),'plugs-connected')}</div>${note('Pizza API 购买的模型不能再次对外提供。')}`
+	const count=live().length,done=today()
+	return head+group('已接入的模型',`<div class="row tools">${search('搜索模型','offers')}
+		<select id="filter" aria-label="筛选提供状态" class="filter">${[['all','全部模型'],['on','提供中'],['off','未开启'],['self','仅自用']].map(([k,t])=>`<option value="${k}" ${filter===k?'selected':''}>${t}</option>`).join('')}</select></div>`)
+		+`<div class="box mlist" id="offers"></div>
+		${note('开启后，本机需保持在线。上游费用由你的直连账号承担，暂停不影响自己聊天。')}
+		<div class="section">${group('今日接单',button('我的收益 '+end,'go-income','link'))}
+			${metrics([['正在提供',count+' 个模型',count?'blue':''],['已完成',done.length+' 次'],['已入账',money(sum(done,'net'))]],'divided')}
+		</div>`
+}
+function narrow(){
+	const q=query.toLowerCase().trim()
+	const ids=allDirect().filter(m=>{
+		const status=online(m)?'on':!eligible(m)?'self':'off'
+		return (filter==='all'||filter===status)&&[models[m].label,models[m].id,provider(m).name].join(' ').toLowerCase().includes(q)
+	})
+	$('#offers').innerHTML=ids.length?ids.map(modelRow).join(''):blank('没有匹配的模型','试试其他模型名或服务商。',button('清除筛选','clear'))
+}
+function modelRow(m){
+	const {label,brand:id}=models[m],p=provider(m),ok=available(m),on=online(m),bad=unhealthy.has(id)
+	const reason=bad?'需重连':!eligible(m)?'仅自用':''
+	const state=on?stat('提供中','on'):reason?`<span class="pill ${bad?'notice':''}">${reason}</span>`:''
+	const act=bad?'vendor-'+id:!ok?'reason-'+m:'config-'+m
+	const cap=on?`<div class="cap"><span>最大并发 ${settings[m].limit}</span></div>`:''
+	return `<div class="mline ${on?'live':''}">
+		<button class="present" data-act="${act}">${brand(id)}<div class="grow">
+			<div class="row wrap"><span class="label">${label}</span>${state}</div>
+			<div class="sub">${p.name} · ${p.mode}</div></div></button>
+		${cap}${icon(ok?'gear-six':'info',act,ok?'设置 '+label:bad?'管理连接':'查看仅自用原因')}
+		<button type="button" class="switch" role="switch" data-act="toggle-${m}" aria-label="对外提供 ${label}" aria-checked="${on}" ${ok?'':'disabled'}></button>
+	</div>`
+}
+function reason(m){
+	modal('为什么仅自用？',`<p>${models[m].label} 使用的是${provider(m).personal?'个人订阅。本次试用暂不开放个人订阅转供。':'尚未纳入 Pizza API 试用范围的模型。'}</p>
+		${note('支持转供的 API 模型也需要你先取得相应授权。Pizza API 的模型不能重复提供。')}<div class="actions">${button('知道了','close','btn primary')}</div>`,true)
+}
+const formSelect=(id,label,values,value,unit)=>`<label>${label}<select id="${id}" class="field">${values.map(n=>`<option value="${n}" ${value===n?'selected':''}>${n} ${unit}</option>`).join('')}</select></label>`
+function config(m){
+	if(!available(m))return
+	const {label,brand:id}=models[m],p=provider(m),on=online(m),s=settings[m]
+	modal(on?'服务设置':'开启对外提供',`<div class="row">${brand(id)}<div class="grow"><b class="label">${label}</b><div class="sub">${p.name} · ${credential(id)}</div></div>${on?stat('提供中','on'):''}</div>
+	<p class="hint">其他用户通过 Pizza API 调用，本机使用已接入的 ${p.name} 密钥转发请求。密钥保留在本机。</p>
+	<div class="price"><div class="rateGrid">
+		<small>测试点 / 千 Token</small><small>输入</small><small>输出</small>
+		<span>调用方支付</span><b>1 点</b><b>4 点</b>
+		<span>入账 <small style="display:inline">已扣 10% 服务费</small></span><b class="blue">0.9 点</b><b class="blue">3.6 点</b>
+	</div></div>
+	<div class="formrow">${formSelect('limit','最大并发',[1,2,3,4],s.limit,'个请求')}</div>
+	<div class="costWarn"><div class="row">${svg('info')}<span>${p.name} 向你收取 API 费用。并发只限制同时处理的请求数，建议在服务商处设置预算。测试点不可提现。</span></div></div>
+	${on?'':`<label class="control approval"><input id="permission" type="checkbox">我确认有权通过此账号向其他用户提供 ${label}，并同意承担上游费用。</label>`}
+	${actions(on?'保存设置':'确认开启','save-'+m,!on)}`,true)
+}
+function save(m){
+	if(!available(m)||(!online(m)&&!$('#permission')?.checked))return
+	const limit=Number($('#limit').value)
+	const on=online(m)
+	settings[m]={on:true,limit}
+	if(filter==='off')filter='all'
+	closeModal();render(true);toast(models[m].label+(on?' 设置已保存':' 已对外提供'))
+}
+function pause(ids){
+	for(const m of ids)settings[m].on=false
+	closeModal();render(true);toast((ids.length===1?models[ids[0]].label:'全部模型')+' 已暂停接单')
+}
+
+
+const timeNow=()=>new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
+const tokenInfo=r=>num(r.input)+' 输入 · '+num(r.output)+' 输出'
+function lines(items,kind){
+	const credit=kind==='income',calls=kind==='usage'
+	return `<div class="box detailList">${items.map(r=>{
+		const item=models[r.m],label=calls?vendors[r.via].name:tokenInfo(r)
+		const val=calls?num(r.tokens)+' Token':(credit?'+':'−')+money(credit?r.net:r.amount)
+		return button(`${brand(calls?r.via:item.brand)}<div class="grow"><div class="label">${item.label}</div>
+			<div class="sub">${date(r.age)} ${r.time} · ${label}</div></div><b class="num nowrap ${credit?'blue':''}">${val}</b>${end}`,'detail-'+kind+'-'+r.id.slice(3),'line')
+	}).join('')}</div>`
+}
+function detail(kind,id){
+	const credit=kind==='income',r=(credit?orders:usage).find(item=>item.id==='PZ-'+id)
+	if(!r)return
+	const item=models[r.m]
+	const bill=credit?pair('调用方支付',money(r.amount))+pair('平台服务费 10%','−'+money(r.fee))+pair('我的入账',money(r.net)):r.via==='pizza'?pair('Pizza API 扣除',money(r.amount)):pair('计费方',vendors[r.via].name)
+	modal(credit?'收益详情':kind==='usage'?'用量详情':'消费详情',`<div class="row">${brand(credit?item.brand:r.via)}<div class="grow"><b>${item.label}</b><small>${credit?provider(r.m).name+' · 对外提供':vendors[r.via].name} · ${date(r.age)} ${r.time}</small></div></div>
+	<div class="price">${pair('请求编号',r.id)+pair('Token 用量',tokenInfo(r))+bill}</div>
+	${note(credit?'入账未扣除你支付给 '+provider(r.m).name+' 的上游费用。测试点不可提现。':r.via==='pizza'?'仅统计你通过 Pizza API 发起的调用。':'直连费用请查看服务商账单。')}
+	<div class="actions">${button('完成','close','btn primary')}</div>`,credit)
+}
+function income(){
+	const net=sum(orders,'net')
+	return metrics([['累计入账',money(net),'blue'],['今日入账',money(sum(today(),'net'))],['累计完成',orders.length+' 次']],'divided')
+		+note('已扣除 10% 平台服务费。你支付给上游的费用另计，测试点不可提现。')
+		+`<div class="section">${group('收益明细',orders.length?'<small>单位为测试点</small>':'')}
+		${orders.length?lines(orders,'income'):blank('还没有收益','先开启一个模型，其他用户完成调用后会在这里显示。',button('管理模型','go-node'),'coins')}</div>`
+}
+function peer(){
+	const choices=live()
+	if(!choices.length){
+		modal('模拟他人调用',blank('当前没有模型对外提供','开启一个模型后，再模拟另一位用户通过 Pizza API 发起请求。',button('去提供模型','go-node','btn primary'),'broadcast'),true)
+		return
+	}
+	modal('模拟他人调用',`<div class="row">${brand('pizza')}<div class="grow"><b>Pizza API</b><small>另一位用户的聊天</small></div><span class="pill">调用方视角</span></div>
+	<p>本次仅展示你正在提供的模型。对方通过 Pizza API 选择模型，看不到你的账号或密钥。</p>
+	<label class="block" style="display:block">选择模型<select class="field" id="peerModel">${choices.map(m=>`<option value="${m}">${models[m].label}</option>`).join('')}</select></label>
+	<div class="price">${pair('输入 1,000 Token','1 点')+pair('输出 250 Token','1 点')+pair('从对方账户扣除','2 测试点')}</div>
+	${note('仅模拟这次请求，不会访问真实接口，也不扣你的 Pizza API 余额。')}
+	${actions('模拟发送','request')}`)
+}
+function simulate(){
+	const m=Number($('#peerModel').value)
+	if(!online(m)){peer();return}
+	const r=settle(0,timeNow(),m,1000,250)
+	render(true)
+	modal('已完成一次调用',`<div class="row">${brand(models[m].brand)}<div class="grow"><b>${models[m].label}</b><small>${r.id} · ${tokenInfo(r)}</small></div></div>
+	<div class="price">${pair('对方的 Pizza API 消费',money(r.amount))+pair('平台服务费','−'+money(r.fee))+pair('我的收益 · 入账','+'+money(r.net))}</div>
+	<p>你的直连账号承担 ${provider(m).name} 费用。此次接单只记入你的收益，不计入你的聊天用量或消费记录。</p>
+	<div class="actions">${button('完成','close')}${button('查看我的收益','go-income','btn primary')}</div>`,true)
+}
+function pizza(){
+	const header=back('Pizza API')+title('Pizza API',activated?`<div class="money">可用测试点 <b>${pts(balance())}</b></div>`:'','使用 Pizza 账号，按调用量扣除测试点。')
+	const nav=activated?tabs([['pizza','模型与定价'],['billing','消费记录']],active,'go','tabs'):''
+	if(active==='billing'&&activated)return header+nav+group('消费记录',`<small>共扣除 ${money(sum(receipts,'amount'))}</small>`)
+		+(receipts.length?lines(receipts,'billing'):blank('还没有消费记录','通过 Pizza API 发起聊天后，在这里查看扣点。',button('去聊天','jump-chat'),'receipt'))
+		+note('这里只记录你通过 Pizza API 发起的调用。直连使用请到「账户与用量」查看。')
+	return header+nav+group('模型与定价','<small>测试点 / 千 Token</small>')+
+		`<div class="box">${vendors.pizza.items.map(m=>`<div class="line">${brand(models[m].brand)}<div class="grow"><div class="label">${models[m].label}</div><small>输入 1 点 · 输出 4 点</small></div>${activated?button('去聊天','select-pizza-'+m):''}</div>`).join('')}</div>
+		${note('示例定价。请求内容可能由其他用户的设备及其上游服务商处理，请勿发送敏感内容。')}
+		${activated?'':button('模拟开通 Pizza API','activate','btn primary block')}`
+}
+function dashboard(){
+	const directUsage=usage.filter(r=>r.via!=='pizza')
+	return title('账户与用量','','林一 · lin@example.com')+group('模型用量','<small>近 7 天 · Token</small>')
+		+`<div class="box">${metrics([['合计',num(sum(usage,'tokens'))],['直连服务商',num(sum(directUsage,'tokens'))],['Pizza API',num(sum(receipts,'tokens'))]],'divided')}</div>
+		${note('仅统计自己聊天产生的用量。对外提供的调用请到「提供模型」查看收益。')}
+		<div class="section">${group('调用明细',activated?button('Pizza API 消费记录 '+end,'go-billing','link'):'')}
+		${usage.length?lines(usage,'usage'):blank('暂无调用','接入模型后就可以在聊天中使用。',button('去使用模型','go-providers'),'chart-bar')}</div>`
+}
+
+function chatNav(){
+	return `${button('<span class="navtext">新对话</span>','fresh','nav','pencil-simple-line')}
+	<div class="group">工作区</div><div class="nav">${svg('folder-simple')}<span class="navtext">sixgill</span></div>
+	<div class="nav" aria-current="page">${svg('chat-circle')}<span class="navtext">${feed.length?'模型体验':'新对话'}</span></div>
+	<div class="grow"></div>
+	${live().length?button('<span class="navtext serving">正在提供模型</span>','go-node','nav','broadcast'):''}
+	${button('<span class="navtext">设置</span>','go-providers','nav','gear-six')}
+	<button class="nav avatarNav" data-act="go-usage" style="margin-top:7px" title="账户与用量"><span class="navtext"><span class="avatar">林</span></span><span class="navtext"><b>林一</b><small class="week">7 天 · ${num(sum(usage.filter(r=>r.age<7),'tokens'))} Token</small></span><span class="userIcon">${svg('user-circle')}</span></button>`
+}
+function modelMenu(){
+	const list=models.flatMap((item,m)=>[...direct.filter(id=>!unhealthy.has(id)),...(activated?['pizza']:[])].filter(via=>vendors[via].items.includes(m)).map(via=>({item,m,via})))
+	if(!list.length)return ''
+	return `<div class="picker">${search('搜索模型或服务商','model')}<div class="results">${list.map(({item,m,via})=>{
+		const p=vendors[via],chosen=now.via===via&&now.m===m
+		return `<button data-act="select-${via}-${m}" data-key="${item.label} ${p.name} ${p.mode}" class="choice" aria-pressed="${chosen}">${brand(via)}
+			<div class="grow"><strong>${item.label}</strong><small>${p.name} · ${p.mode}</small></div>
+			${chosen?svg('check','green'):via==='pizza'?'<span class="tiny muted">1 / 4 点</span>':''}</button>`
+	}).join('')}<div class="empty" hidden>未找到模型</div></div>
+	<button class="manage" data-act="go-providers">${svg('gear-six')}管理模型来源<span class="grow"></span>${activated?'<span class="tiny">输入 / 输出 · 每千 Token</span>':end}</button></div>`
+}
+const connected=via=>via==='pizza'?activated:direct.includes(via)&&!unhealthy.has(via)
+function chat(){
+	if(![...direct,'pizza'].some(connected))return `<div class="page">${blank('先连接一种模型来源','开通 Pizza API 或接入自己的服务商。',button('去使用模型','go-providers','btn primary'))}</div>`
+	if(!connected(now.via)){
+		picker=true
+		return `<div class="page">${title('选择聊天模型','','请选择这次聊天使用的模型和计费来源。')}<div class="chooseSource">${modelMenu()}</div></div>`
+	}
+	return `<div class="conversation"><div class="chatbar"><b>${feed.length?'模型体验':'新对话'}</b><span class="grow"></span>${button('模型用量','go-usage','link quiet','chart-bar')}${icon('gear-six','go-providers','管理模型来源')}</div>
+	<div class="transcript">${feed.length?feed.map(msg=>`<div class="answer"><div class="ask">${clean(msg.text)}</div><div class="row">${brand(msg.via,'sm')}<strong>${models[msg.m].label}</strong><small>${vendors[msg.via].name}</small></div>
+		<p class="block">已完成本次模拟推理。${msg.via==='pizza'?'本次由 Pizza API 结算。':'这次调用由你的直连服务商处理。'}</p>
+		<div class="row wrap block"><small>${num(msg.tokens)} Token · ${msg.via==='pizza'?'实扣 '+money(msg.amount):'由直连服务商计费'}</small>${msg.via==='pizza'?button('查看消费记录','go-billing','link'):button('查看模型用量','go-usage','link')}</div></div>`).join(''):
+		`<div class="welcome">${svg('pizza')}<h1>有什么可以帮你？</h1><small>${now.via==='pizza'?'将通过 Pizza API 按量扣点':'当前使用 '+viaLabel()+' · '+vendors[now.via].mode}</small></div>`}</div>
+	<div class="dock">
+		<div class="composer"><textarea placeholder="输入消息，或直接点击发送体验模拟调用…" aria-label="输入示例消息">${clean(draft)}</textarea>
+		<div class="row">${icon('chart-donut','context','上下文与用量')}<div class="grow"></div>
+		<button class="trigger" data-act="picker" aria-expanded="${picker}"><span>${sel().label}</span>· <b class="nowrap ${now.via==='pizza'?'green':''}">${viaLabel()}</b>${svg('caret-down','caret')}</button>
+		<button class="send" data-act="send" title="模拟发送" aria-label="模拟发送">${svg('arrow-up')}</button></div></div>
+		${picker?modelMenu():''}
+		<div class="sub" style="text-align:center;margin-top:9px;font-size:11px">本地演示 · 不发送消息或产生真实费用</div></div></div>`
+}
+
+function choose(via,m,confirmed=false){
+	if(!connected(via))return
+	if(via==='pizza'&&!confirmed){
+		modal('通过 Pizza API 使用模型',`<div class="row">${brand('pizza')}<div class="grow"><b>${models[m].label}</b><small>输入 1 点 · 输出 4 点 / 千 Token</small></div></div>
+		<p>后续消息通过 Pizza API 发送，可能由其他用户的设备及其上游服务商处理。请勿发送敏感信息。</p>${note('切换本身不扣点。本次演示只模拟发送新消息，不发送对话历史。')}
+		${actions('切换到 Pizza API','accept-'+m)}`)
+		return
+	}
+	now={via,m};goto('chat')
+}
+function send(){
+	if(!connected(now.via))return
+	if(now.via==='pizza'&&balance()<2000){toast('剩余测试点不足');return}
+	const item=record(0,timeNow(),now.via,now.m,1000,250)
+	feed.push({...item,text:draft.trim()||'帮我概括一下这个项目。'})
+	picker=false;draft='';render()
+}
+
+function dispatch(act){
+	const [command,id,arg]=act.split('-')
+	switch(command){
+		case 'jump':case 'go':goto(id,command==='jump'&&id==='chat');break
+		case 'back':case 'forward':
+			pos=Math.max(0,Math.min(pos+(command==='back'?-1:1),queue.length-1));active=queue[pos];picker=false;closeModal();render();break
+		case 'reset':init(demo,active==='billing'&&!activated?'providers':active);break
+		case 'theme':dark=!dark;render(true);break
+		case 'close':closeModal();break
+		case 'vendor':vendor(id);break
+		case 'add':addList();break
+		case 'connect':connect(id);break
+		case 'link':
+			if(!direct.includes(id))direct.push(id)
+			if(direct.length===1&&!activated)now={via:id,m:vendors[id].items[0]}
+			closeModal();render();vendor(id);break
+		case 'test':toast(models[+id].label+' 模拟连接成功');break
+		case 'manage':manage(id);break
+		case 'rotate':rotate(id);break
+		case 'remove':disconnect(id);break
+		case 'unlink':suspend(id,true);break
+		case 'expire':suspend(id);break
+		case 'restore':unhealthy.delete(id);closeModal();render();vendor(id);break
+		case 'offers':goto('node');query=vendors[id].name;render();break
+		case 'clear':filter='all';query='';render();break
+		case 'toggle':if(online(+id))pause([+id]);else config(+id);break
+		case 'config':config(+id);break
+		case 'reason':reason(+id);break
+		case 'save':save(+id);break
+		case 'pause':pause(live());break
+		case 'activate':activated=true;render();toast('已模拟开通');break
+		case 'detail':detail(id,arg);break
+		case 'peer':peer();break
+		case 'request':simulate();break
+		case 'picker':picker=!picker;render();$('.picker input')?.focus({preventScroll:true});break
+		case 'select':choose(id,+arg);break
+		case 'accept':choose('pizza',+id,true);break
+		case 'send':send();break
+		case 'fresh':picker=false;feed=[];draft='';render();break
+		case 'context':modal('当前对话用量',`<div class="block">${pair('总 Token',num(sum(feed,'tokens')))}${pair('模型调用',feed.length+' 次')}${pair('Pizza API 扣除',money(sum(feed,'amount')))}</div>${note('直连服务商的费用以对应服务商账单为准。')}`);break
+	}
+}
+document.addEventListener('click',e=>{
+	if(e.target===veil){closeModal();return}
+	const target=e.target.closest('[data-act]')
+	if(target&&!target.disabled){dispatch(target.dataset.act);return}
+	if(active==='chat'&&picker&&connected(now.via)&&veil.hidden&&!e.target.closest('.picker,.mode')){
+		picker=false;$('.picker')?.remove();$('.trigger').setAttribute('aria-expanded','false')
+	}
+})
+document.addEventListener('change',e=>{
+	if(e.target.id==='scenario')init(e.target.value,active==='billing'?'pizza':active)
+	if(e.target.id==='permission')$('.pop [data-act^="save-"]').disabled=!e.target.checked
+	if(e.target.id==='filter'){filter=e.target.value;narrow()}
+})
+document.addEventListener('input',e=>{
+	if(e.target.matches('textarea'))draft=e.target.value
+	const scope=e.target.dataset.search
+	if(!scope)return
+	if(scope==='offers'){query=e.target.value;narrow();return}
+	if(scope==='nav'){
+		const node=$('[aria-label="提供模型"]',aside)
+		if(node)node.dataset.act=e.target.value.includes('收益')?'go-income':'go-node'
+	}
+	const root=scope==='nav'?aside:e.target.closest('.pop,.picker')
+	const value=e.target.value.toLowerCase().trim()
+	all('[data-key]',root).forEach(row=>row.hidden=!row.dataset.key.toLowerCase().includes(value))
+	const empty=$('.empty',root)
+	if(empty)empty.hidden=!!$('[data-key]:not([hidden])',root)
+})
+document.addEventListener('keydown',e=>{
+	if(e.isComposing)return
+	if(e.key==='Escape'){
+		if(!veil.hidden)closeModal()
+		else if(picker){picker=false;render();$('.trigger')?.focus()}
+		return
+	}
+	if(e.key==='Enter'&&e.target.matches('tr[data-act]')){e.preventDefault();dispatch(e.target.dataset.act);return}
+	if(e.key==='Enter'&&!e.shiftKey&&e.target.matches('textarea')){e.preventDefault();send();return}
+	const parent=e.target.closest('.picker,.pop')
+	if(!parent)return
+	const opts=all('[data-key]:not([hidden])',parent)
+	if(opts.length&&['ArrowDown','ArrowUp'].includes(e.key)){
+		e.preventDefault()
+		const i=opts.indexOf(e.target)
+		opts[i<0?(e.key==='ArrowDown'?0:opts.length-1):(i+(e.key==='ArrowDown'?1:-1)+opts.length)%opts.length].focus()
+	}
+	if(opts.length&&e.key==='Enter'&&e.target.matches('input[type=search]')){
+		e.preventDefault()
+		if(opts.length===1)opts[0].click();else opts[0].focus()
+	}
+})
+const start=location.hash.slice(1)
+init('ready',(start==='income'||screens.some(row=>row[0]===start))?start:'node')
+</script>
+</body>
+</html>

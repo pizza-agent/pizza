@@ -77,6 +77,7 @@ import type {
 import { handleMobile, type MobileMain } from "../../src/core/account/mobile-session.js";
 import { mobileApprovals, mobileDirectory, mobileSessions } from "./mobile.js";
 import { AccountError, CloudAccount } from "../../src/core/account/cloud-account.js";
+import { InferencePool, PIZZA_PROVIDER } from "../../src/core/account/inference-pool.js";
 import { APP_NAME, getAgentDir, getThemesDir } from "../../src/config.js";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
 
@@ -1259,6 +1260,13 @@ export async function runRpcModeWithFacade(
 	const historyTreeCache = new Map<string, ReturnType<typeof buildHistoryTreeNodes>>();
 
 	const account = new CloudAccount(getAgentDir(), options?.sessionStorageAgentDir);
+	// Only an operator-launched desktop preview may use a second local login.
+	// The renderer cannot supply a peer ID, path or token.
+	const paired = isMain && process.env.PIZZA_CODEX_TEST_PROFILE ? new CloudAccount(process.env.PIZZA_CODEX_TEST_PROFILE) : undefined;
+	const inference = new InferencePool(getAgentDir(), () => account.inferenceSession(), facade.modelRegistry, undefined,
+		paired && (seller => paired.codexProfile(seller)));
+	let modelSelection = 0;
+	signalCleanupHandlers.push(() => inference.stop());
 	const mobileSession: MobileMain = {
 		session: () => {
 			const sessionId = displayedSession().getDescriptor().session_id;
@@ -1320,6 +1328,28 @@ export async function runRpcModeWithFacade(
 	)) : undefined;
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
 		const id = command.id;
+		if (command.type === "prompt" || command.type === "steer" || command.type === "follow_up") {
+			const pizza = facade.model.provider === PIZZA_PROVIDER
+				&& facade.modelRegistry?.find(facade.model.provider, facade.model.model_id)?.api === "pizza-inference";
+			if (pizza) {
+				if (!inference.selectionActive) return error(id, command.type, "Pizza account changed. Select a model again.");
+				if (command.images?.length || command.files?.length) return error(id, command.type, "Pizza API preview only accepts text");
+				const sessionId = displayedSession().getDescriptor().session_id;
+				if (command.type !== "prompt" || command.pizzaChat?.sessionId !== sessionId || command.pizzaChat.modelId !== facade.model.model_id) {
+					return error(id, command.type, "Pizza API requires an explicit desktop send in the selected chat");
+				}
+				if (foregroundSession || foregroundPrompts.size || facade.isRunning) return error(id, command.type, "Wait for the current turn to finish");
+				const selection = modelSelection;
+				await inference.prepareChat(sessionId);
+				if (selection !== modelSelection || displayedSession().getDescriptor().session_id !== sessionId ||
+					foregroundSession || foregroundPrompts.size || facade.isRunning) return error(id, command.type, "Chat changed or busy");
+				trackForegroundPrompt(inference.withChat(command.message, () =>
+					facade.prompt(command.message, undefined, undefined, { sessionId })
+						.catch((e: unknown) => output(error(id, "prompt", e instanceof Error ? e.message : String(e)))), sessionId));
+				return success(id, "prompt");
+			}
+			if (command.type === "prompt" && command.pizzaChat) return error(id, command.type, "Model changed. Select a model again.");
+		}
 
 		switch (command.type) {
 			case "mobile_alerts": {
@@ -1335,8 +1365,12 @@ export async function runRpcModeWithFacade(
 				}
 				return success(id, command.type, handleMobile(mobileSession, command.request, () => {}));
 			}
+			case "inference_pool":
+				if (!isMain) return error(id, command.type, "Desktop Main only");
+				return success(id, command.type, await inference.request(command.request));
 			case "account":
 				try {
+					if (command.request.op === "logout" || command.request.op === "delete") { inference.stop(); inference.deselect(); }
 					return success(id, "account", await account.request(command.request));
 				} catch (e) {
 					return error(id, "account", e instanceof AccountError ? e.message : "unavailable");
@@ -1427,14 +1461,19 @@ export async function runRpcModeWithFacade(
 				facade.abort(displayedSession().getDescriptor().session_id);
 				return success(id, "abort");
 
-			case "get_state":
+			case "get_state": {
 				recoverUnresolvedFacadeModel(facade, options);
+				const state = getFacadeSessionState(facade, displayedSession(), ptyServer?.port);
+				// Local workspaces share Main's login. Do not silently route the
+				// next turn to a direct provider after sign-out or account changes.
+				if (state.model?.api === "pizza-inference" && !inference.selectionActive) state.model = undefined;
 				return success(id, "get_state", {
-					...getFacadeSessionState(facade, displayedSession(), ptyServer?.port),
+					...state,
 					radarWorkspaceId: radar ? descriptor.workspace_id : undefined,
 					processWorkspaceId: processes ? schedulerWorkspaceId : undefined,
 					activeProcessCount: processes?.activeCount,
 				});
+			}
 
 			case "main_profile":
 				ensureMainFiles();
@@ -1506,7 +1545,9 @@ export async function runRpcModeWithFacade(
 				}
 				if (!isMainGreetingPending(main.mainDir)) return greet("already_greeted");
 				if (facade.isRunning || foregroundSession || foregroundPrompts.size > 0) return greet("busy");
-				if (!facade.modelRegistry?.find(facade.model.provider, facade.model.model_id)) return greet("no_model");
+				const model = facade.modelRegistry?.find(facade.model.provider, facade.model.model_id);
+				if (!model) return greet("no_model");
+				if (model.api === "pizza-inference") return greet("interactions_unavailable");
 				if (!facade.extensionRunner?.getAllRegisteredCliCommands().some((c) => c.name === "_interact")) {
 					return greet("interactions_unavailable");
 				}
@@ -1535,11 +1576,25 @@ export async function runRpcModeWithFacade(
 				return success(id, "pet_action", petService.perform(command.op));
 
 			case "set_model": {
+				const selection = ++modelSelection;
+				if (command.provider === PIZZA_PROVIDER && command.pizzaAccount && facade.modelRegistry) {
+					if (facade.isRunning) return error(id, command.type, "Wait for the current turn to finish");
+					// A slow cloud check must never win over a newer direct selection.
+					const model = await inference.select(facade.modelRegistry, command.pizzaAccount, command.modelId,
+						() => selection === modelSelection && !facade.isRunning, command.pizzaRoute, displayedSession().getDescriptor().session_id);
+					if (selection !== modelSelection) return error(id, command.type, "Model selection superseded");
+					if (facade.isRunning) return error(id, command.type, "Wait for the current turn to finish");
+					// An opt-in for this desktop workspace must not become a global CLI default.
+					facade.runtime.setModel(model.provider, model.id, model.contextWindow);
+					options?.setLlmClient?.();
+					return success(id, command.type, { ...model, audioInput: false });
+				}
 				const models = facade.modelRegistry?.getAvailable() ?? [];
 				const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
-				if (!model) {
+				if (!model || model.api === "pizza-inference") {
 					return error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
 				}
+				if (facade.model.provider === PIZZA_PROVIDER) inference.deselect(displayedSession().getDescriptor().session_id);
 				facade.setModel(model);
 				return success(id, "set_model", { ...model, audioInput: supportsAudioInput(model) });
 			}
@@ -1553,6 +1608,7 @@ export async function runRpcModeWithFacade(
 				const registry = facade.modelRegistry;
 				const all = registry?.getAll() ?? [];
 				const models = all
+					.filter(m => m.api !== "pizza-inference")
 					.map((m) => ({
 						id: m.id,
 						name: m.name,
@@ -1570,7 +1626,7 @@ export async function runRpcModeWithFacade(
 			case "test_model": {
 				const registry = facade.modelRegistry;
 				const model = registry?.find(command.provider, command.modelId);
-				if (!model) {
+				if (!model || model.api === "pizza-inference") {
 					return error(id, "test_model", `Model not found: ${command.provider}/${command.modelId}`);
 				}
 				const result = await testModel(registry!, model);
@@ -1578,6 +1634,7 @@ export async function runRpcModeWithFacade(
 			}
 
 			case "cycle_model": {
+				modelSelection++;
 				const models = facade.modelRegistry?.getAvailable() ?? [];
 				if (models.length === 0) {
 					return success(id, "cycle_model", null);
@@ -2329,6 +2386,7 @@ export async function runRpcModeWithFacade(
 			if (registry?.authStorage) {
 				registry.authStorage.reload();
 				registry.refresh();
+				inference.checkSources();
 			}
 			// If the facade's current model no longer resolves — either the
 			// placeholder (provider="none", set at startup when no API key was

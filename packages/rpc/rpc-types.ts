@@ -73,6 +73,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "mobile_session"; success: true; data: import("../protocol/mobile.js").MobileReply }
 	| { id?: string; type: "response"; command: "mobile_alerts"; success: true }
 	| { id?: string; type: "response"; command: "account"; success: true; data: AccountSnapshot }
+	| { id?: string; type: "response"; command: "inference_pool"; success: true; data: import("../protocol/inference.js").InferenceState }
 	| { id?: string; type: "response"; command: "mcp_command"; success: true; data: { text: string } }
 	// Prompting (async - events follow)
 	| { id?: string; type: "response"; command: "delegation_reply"; success: true }

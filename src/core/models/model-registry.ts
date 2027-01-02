@@ -964,6 +964,9 @@ export class ModelRegistry {
 	 * Get API key for a model.
 	 */
 	hasConfiguredAuth(model: Model<Api>): boolean {
+		// The desktop selects this session-bound route explicitly. Never use
+		// it for automatic recovery, cycling or a background model fallback.
+		if (model.api === "pizza-inference") return false;
 		return (
 			this.authStorage.hasAuth(model.provider) ||
 			this.providerRequestConfigs.get(model.provider)?.apiKey !== undefined

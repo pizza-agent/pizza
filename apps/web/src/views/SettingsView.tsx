@@ -1,29 +1,23 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Card, Badge, Button, MiniSwitch } from "@/components/ui";
-import { normalizeAuthLoginAnswer } from "@/lib/auth-login";
+import { Card, Badge, Button, MiniSwitch, Modal } from "@/components/ui";
+import { CustomProviderForm, ProviderSetup } from "./ProviderSetup";
 import { confirmDialog } from "@/lib/confirm";
-import { Z } from "@/lib/z-index";
-import { Mic, CircleUserRound } from "lucide-react";
+import { Box, ArrowUpRight, HardDriveUpload, Mic, CircleUserRound } from "lucide-react";
+import { usePool, useServingModels } from "@/lib/inference";
+import { ProviderMark } from "@/components/ProviderMark";
+import { PizzaAccess, ProvideModels } from "./ModelService";
 import { AccountPage } from "@/views/AccountPage";
 import { VoiceSettings } from "@/components/VoiceSettings";
 import { cn, isTauri, hasMacTrafficLights, isRemoteWorkspaceKey } from "@/lib/utils";
-import { PixelSelect, PixelCombobox } from "@pxlkit/ui-kit";
+import { PixelSelect } from "@pxlkit/ui-kit";
 import {
 	openExternal,
+	sendCommandAwait,
 	listProviders,
 	setProviderApiKey,
-	type AuthLoginEvent,
-	type AuthLoginOption,
-	listAuthLoginOptions,
-	oauthLogin,
-	oauthLoginAnswer,
-	oauthLoginCancel,
-	onAuthLoginEvent,
 	removeProviderApiKey,
-	saveCustomProvider,
-	testCustomProvider,
 	removeCustomProvider,
 	checkAppUpdate,
 	type AppUpdateInfo,
@@ -38,8 +32,6 @@ import {
 	runExtensionMenuItem,
 	type ExtensionMenuWire,
 	type ApprovalPolicy,
-	type CustomProviderInput,
-	type CustomProviderTestResult,
 	type ProviderInfo,
 	getAvailableModels,
 	testModel,
@@ -63,39 +55,6 @@ import {
 function providerLabel(provider: { id: string; name?: string }): string {
 	return provider.name ?? provider.id;
 }
-
-function slugifyProviderStem(value: string): string {
-	const slug = value
-		.trim()
-		.toLowerCase()
-		.replace(/[^a-z0-9_.-]+/g, "-")
-		.replace(/^-+|-+$/g, "");
-	return slug || "provider";
-}
-
-function randomProviderSuffix(): string {
-	const bytes = new Uint8Array(3);
-	if (globalThis.crypto?.getRandomValues) {
-		globalThis.crypto.getRandomValues(bytes);
-		return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-	}
-	return Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0");
-}
-
-function generateCustomProviderId(name: string, existingIds: Set<string>): string {
-	const stem = slugifyProviderStem(name);
-	for (let attempt = 0; attempt < 12; attempt++) {
-		const id = `custom-${stem}-${randomProviderSuffix()}`;
-		if (!existingIds.has(id)) return id;
-	}
-	return `custom-${stem}-${Date.now().toString(36)}`;
-}
-
-type CustomProviderTestState =
-	| { status: "idle" }
-	| { status: "running"; model: string }
-	| { status: "success"; result: CustomProviderTestResult }
-	| { status: "error"; result?: CustomProviderTestResult; error?: string };
 
 /** Codex-style settings group: small heading + bordered card of rows. */
 function SettingsSection({ title, description, children }: { title?: string; description?: string; children: ReactNode }) {
@@ -620,186 +579,6 @@ function AboutPage() {
 	);
 }
 
-/**
- * Model provider sign-in dialog — drives the CLI OAuth flow
- * (`pizza auth login --mode jsonl`) via bridge events.
- */
-function AccountLoginDialog({
-	provider,
-	providerName,
-	onDone,
-	onCancel,
-}: {
-	provider: string;
-	providerName: string;
-	onDone: (ok: boolean, message?: string) => void;
-	onCancel: () => void;
-}) {
-	const { t } = useTranslation();
-	const [status, setStatus] = useState("");
-	const [authUrl, setAuthUrl] = useState("");
-	const [instructions, setInstructions] = useState("");
-	const [deviceCode, setDeviceCode] = useState("");
-	const [copied, setCopied] = useState(false);
-	const [prompt, setPrompt] = useState<AuthLoginEvent | null>(null);
-	const [answer, setAnswer] = useState("");
-	const [busy, setBusy] = useState(true);
-
-	useEffect(() => {
-		let active = true;
-		const dispose = onAuthLoginEvent((event) => {
-			if (!active) return;
-			if (event.type === "prompt") {
-				setPrompt(event);
-				setAnswer("");
-				setBusy(false);
-			} else if (event.type === "event") {
-				const e = event.event;
-				if (e.type === "auth_url" && e.url) {
-					setAuthUrl(e.url);
-					setDeviceCode("");
-					if (e.instructions) setInstructions(e.instructions);
-					void openExternal(e.url);
-				} else if (e.type === "device_code" && e.verificationUri) {
-					setAuthUrl(e.verificationUri);
-					setDeviceCode(e.userCode ?? "");
-					setInstructions("");
-					void openExternal(e.verificationUri);
-				} else if (e.message) {
-					setStatus(e.message);
-				}
-			} else if (event.type === "done") {
-				setBusy(false);
-				onDone(event.ok, event.error);
-			}
-		});
-		void oauthLogin(provider).catch((e) => {
-			if (!active) return;
-			setBusy(false);
-			onDone(false, e instanceof Error ? e.message : String(e));
-		});
-		return () => {
-			active = false;
-			dispose();
-			void oauthLoginCancel().catch(() => {});
-		};
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [provider]);
-
-	const submitAnswer = useCallback(async (override?: string) => {
-		if (!prompt || prompt.type !== "prompt") return;
-		// Select-option clicks pass the value explicitly — reading `answer`
-		// state here would race with setState and submit the previous (often
-		// empty) value, instantly killing flows whose first prompt is a
-		// select (e.g. openai-codex "Browser vs device code").
-		const value = normalizeAuthLoginAnswer(prompt.prompt.type, override ?? answer);
-		if (value === null) return;
-		setBusy(true);
-		setPrompt(null);
-		try {
-			await oauthLoginAnswer(value);
-		} catch (e) {
-			setBusy(false);
-			onDone(false, e instanceof Error ? e.message : String(e));
-		}
-	}, [answer, prompt, onDone]);
-
-	return (
-		<div className={cn("fixed inset-0 flex items-center justify-center bg-black/50 p-4", Z.modal)}>
-			<Card className="w-full max-w-lg">
-				<div className="mb-3 text-sm font-medium text-fg">
-					{t("settings.provider.accountLoginTitle", { name: providerName })}
-				</div>
-				{authUrl && (
-					<div className="mb-3 flex flex-col items-start gap-2">
-						<a href={authUrl} target="_blank" rel="noreferrer" className="break-all text-xs text-link underline">
-							{authUrl}
-						</a>
-						<Button size="sm" tone="neutral" onClick={() => void openExternal(authUrl)}>
-							{t("interaction.openAuth")}
-						</Button>
-						{deviceCode && (
-							<div className="space-y-2 rounded-lg border border-border bg-surface p-4">
-								<p className="text-sm text-muted">{t("settings.provider.loginDeviceCodeHint")}</p>
-								<p
-									className="select-all font-mono text-2xl font-semibold tracking-widest text-fg"
-									aria-label={t("settings.provider.loginDeviceCode")}
-								>
-									{deviceCode}
-								</p>
-								<Button
-									size="sm"
-									tone="neutral"
-									onClick={() => {
-										void navigator.clipboard.writeText(deviceCode).then(() => {
-											setCopied(true);
-											window.setTimeout(() => setCopied(false), 1500);
-										}).catch(() => {});
-									}}
-								>
-									{copied ? t("common.copied") : t("common.copy")}
-								</Button>
-							</div>
-						)}
-						{instructions && <p className="text-xs text-muted">{instructions}</p>}
-					</div>
-				)}
-				{status && <p className="mb-3 text-xs text-muted">{status}</p>}
-				{prompt?.type === "prompt" ? (
-					<div className="space-y-2">
-						{prompt.prompt.message && (
-							<p className="text-xs text-muted">{prompt.prompt.message}</p>
-						)}
-						{prompt.prompt.options ? (
-							<div className="space-y-1">
-								{prompt.prompt.options.map((o) => (
-									<button
-										key={o.id}
-										onClick={() => void submitAnswer(o.id)}
-										className="block w-full rounded-md border border-border bg-surface px-3 py-1.5 text-left text-xs text-fg hover:border-accent"
-									>
-										{o.label}
-									</button>
-								))}
-							</div>
-						) : (
-							<div className="flex items-center gap-2">
-								<input
-									autoFocus
-									value={answer}
-									onChange={(e) => setAnswer(e.target.value)}
-									placeholder={prompt.prompt.placeholder ?? prompt.prompt.message}
-									className="flex-1 rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-									onKeyDown={(e) => e.key === "Enter" && void submitAnswer()}
-								/>
-								<Button size="sm" onClick={() => void submitAnswer()} disabled={busy}>
-									{t("common.continue")}
-								</Button>
-							</div>
-						)}
-					</div>
-				) : (
-					<p className="font-mono text-[10px] text-muted">
-						{busy ? t("settings.provider.loginWaiting") : t("settings.provider.loginIdle")}
-					</p>
-				)}
-				<div className="mt-4 flex justify-end gap-2">
-					<Button
-						size="sm"
-						tone="neutral"
-						onClick={() => {
-							void oauthLoginCancel().catch(() => {});
-							onCancel();
-						}}
-					>
-						{t("common.cancel")}
-					</Button>
-				</div>
-			</Card>
-		</div>
-	);
-}
-
 type ModelTestState = { status: "running" } | { status: "done"; result: ModelTestResult };
 
 function formatContextWindow(size: number | undefined): string {
@@ -821,7 +600,13 @@ function ProviderRow({
 	expanded,
 	onToggle,
 	onRefresh,
+	inDialog,
+	onSelected,
+	provided,
 }: {
+	provided?: Set<string>;
+	inDialog?: boolean;
+	onSelected?: () => void;
 	provider: ProviderInfo;
 	models: ModelInfo[];
 	modelsAvailable: boolean;
@@ -830,6 +615,14 @@ function ProviderRow({
 	onRefresh: (expandId?: string) => void;
 }) {
 	const { t } = useTranslation();
+	const navigate = useNavigate();
+	const selectForChat = async (modelId: string) => {
+		try {
+			await sendCommandAwait({ type: "set_model", provider: provider.id, modelId });
+			onSelected?.();
+			navigate("/", { replace: true });
+		} catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+	};
 	const [editing, setEditing] = useState(false);
 	const [keyValue, setKeyValue] = useState("");
 	const [showKey, setShowKey] = useState(false);
@@ -927,7 +720,7 @@ function ProviderRow({
 		<div className="border-b border-border/60 py-3 last:border-0">
 			<div className="flex items-center justify-between">
 				<div className="flex min-w-0 items-center gap-2">
-					<Key className={cn("h-4 w-4 shrink-0", provider.has_api_key ? "text-success" : "text-muted")} />
+					{inDialog ? <ProviderMark id={provider.id} name={label} /> : <Key className={cn("h-4 w-4 shrink-0", provider.has_api_key ? "text-success" : "text-muted")} />}
 					<span className="text-sm font-medium text-fg">{label}</span>
 					{provider.has_api_key ? (
 						<Badge tone={provider.auth_type === "oauth" ? "accent" : "success"}>
@@ -943,7 +736,7 @@ function ProviderRow({
 								: t("settings.provider.protocolOpenAI")}
 						</Badge>
 					)}
-					{models.length > 0 && (
+					{!inDialog && models.length > 0 && (
 						<button
 							onClick={onToggle}
 							className="flex items-center gap-0.5 font-mono text-[10px] text-muted transition-colors hover:text-fg"
@@ -960,6 +753,9 @@ function ProviderRow({
 							{provider.has_api_key ? t("settings.provider.update") : t("settings.provider.configure")}
 						</Button>
 					)}
+					{provider.auth_type === "oauth" && provider.has_api_key && (
+						<Button size="sm" onClick={() => void handleRemove()}>{t("settings.provider.signOut")}</Button>
+					)}
 					{provider.has_api_key && provider.auth_type !== "oauth" && !editing && (
 						<button
 							onClick={handleRemove}
@@ -971,7 +767,9 @@ function ProviderRow({
 					)}
 				</div>
 			</div>
-			{expanded && (
+			{editing && !!provided?.size && <p className="mt-3 text-xs text-warning">{t("pool.changeKey")}</p>}
+			{!editing && error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
+			{expanded && !editing && (
 				<div className="mt-2 rounded-lg border border-border/60 bg-bg/60 px-3 py-2">
 					<div className="mb-1 flex items-center justify-between border-b border-border/40 pb-1.5">
 						<span className="text-[11px] text-muted">
@@ -1004,9 +802,11 @@ function ProviderRow({
 									<div key={m.id} className="py-1.5">
 										<div className="flex items-center justify-between gap-3">
 											<div className="flex min-w-0 items-center gap-2">
-												<span className="truncate font-mono text-xs text-fg" title={m.name !== m.id ? m.name : undefined}>
-													{m.id}
+												<span className="min-w-0">
+													<span className="block truncate text-xs font-medium text-fg" title={m.name}>{inDialog ? m.name || m.id : m.id}</span>
+													{inDialog && m.name !== m.id && <span className="block truncate font-mono text-[10px] text-muted">{m.id}</span>}
 												</span>
+												{provided?.has(m.id) && <span className="shrink-0 text-[11px] text-blue-600 dark:text-blue-400">● {t("pool.online")}</span>}
 												{m.reasoning && (
 													<span className="shrink-0 rounded border border-border px-1 py-px text-[9px] text-muted">
 														{t("settings.provider.reasoning")}
@@ -1030,6 +830,8 @@ function ProviderRow({
 												{done && !done.ok && (
 													<span className="font-mono text-[10px] text-danger">✗ {t("settings.provider.testFailedShort")}</span>
 												)}
+												{inDialog && m.hasAuth !== false && <button className="text-xs font-medium text-green-700 hover:underline dark:text-green-400"
+													onClick={() => void selectForChat(m.id)}>{t("pool.chat")}</button>}
 												{m.hasAuth !== false && (
 													<Button size="sm" tone="neutral" onClick={() => runTest(m.id)} disabled={anyRunning}>
 														{running ? t("settings.provider.testing") : t("settings.provider.testModelBtn")}
@@ -1095,336 +897,26 @@ function ProviderRow({
 	);
 }
 
-function CustomProviderForm({
-	initial,
-	existingIds,
-	onSaved,
-	onCancel,
-}: {
-	/** When set, the form edits this provider: fixed id, key optional. */
-	initial?: ProviderInfo;
-	existingIds: Set<string>;
-	onSaved: (providerId: string) => void;
-	onCancel: () => void;
-}) {
-	const { t } = useTranslation();
-	const editing = initial !== undefined;
-	const [keyValue, setKeyValue] = useState("");
-	const [showKey, setShowKey] = useState(false);
-	const [saving, setSaving] = useState(false);
-	const [error, setError] = useState("");
-	const [customName, setCustomName] = useState(editing ? initial.name ?? "" : "");
-	const [customProtocol, setCustomProtocol] = useState<"openai" | "anthropic">(
-		editing && initial.protocol === "anthropic" ? "anthropic" : "openai",
-	);
-	const [customBaseUrl, setCustomBaseUrl] = useState(editing ? initial.base_url ?? "" : "");
-	const [customModels, setCustomModels] = useState(editing ? (initial.models ?? []).join("\n") : "");
-	const [testState, setTestState] = useState<CustomProviderTestState>({ status: "idle" });
-
-	const protocolOptions = [
-		{ value: "openai", label: t("settings.provider.protocolOpenAI") },
-		{ value: "anthropic", label: t("settings.provider.protocolAnthropic") },
-	];
-
-	const buildCustomProviderInput = useCallback((): CustomProviderInput | null => {
-		const name = customName.trim();
-		const models = customModels
-			.split(/[\n,]/)
-			.map((value) => value.trim())
-			.filter(Boolean)
-			.map((id) => ({ id, name: id }));
-		if (!name) {
-			setError(t("settings.provider.customNameEmpty"));
-			return null;
-		}
-		if (!customBaseUrl.trim()) {
-			setError(t("settings.provider.baseUrlEmpty"));
-			return null;
-		}
-		// Editing keeps the stored credential when the key field is left
-		// blank — the key is only mandatory for a brand-new provider.
-		if (!editing && !keyValue.trim()) {
-			setError(t("settings.provider.keyEmpty"));
-			return null;
-		}
-		if (models.length === 0) {
-			setError(t("settings.provider.modelsEmpty"));
-			return null;
-		}
-		setError("");
-		return {
-			id: editing ? initial.id : generateCustomProviderId(name, existingIds),
-			name,
-			protocol: customProtocol,
-			base_url: customBaseUrl.trim(),
-			api_key: keyValue.trim(),
-			models,
-		};
-	}, [customName, customModels, customBaseUrl, keyValue, t, existingIds, customProtocol, editing, initial]);
-
-	const handleTest = useCallback(async () => {
-		const input = buildCustomProviderInput();
-		if (!input) return;
-		setTestState({ status: "running", model: input.models[0]?.id ?? "" });
-		try {
-			const result = await testCustomProvider(input);
-			setTestState(result.ok ? { status: "success", result } : { status: "error", result });
-		} catch (e) {
-			setTestState({ status: "error", error: e instanceof Error ? e.message : String(e) });
-		}
-	}, [buildCustomProviderInput]);
-
-	const handleSave = useCallback(async () => {
-		const input = buildCustomProviderInput();
-		if (!input) return;
-		setSaving(true);
-		setError("");
-		try {
-			await saveCustomProvider(input);
-			onSaved(input.id);
-		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
-		} finally {
-			setSaving(false);
-		}
-	}, [buildCustomProviderInput, onSaved]);
-
-	return (
-		<div className="mt-3 space-y-2">
-			<input
-				value={customName}
-				onChange={(e) => { setCustomName(e.target.value); setTestState({ status: "idle" }); }}
-				placeholder={t("settings.provider.customNamePlaceholder")}
-				autoFocus={!editing}
-				className="w-full rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-			/>
-			<div className="grid gap-2 md:grid-cols-[180px_1fr]">
-				<PixelSelect
-					value={customProtocol}
-					options={protocolOptions}
-					onChange={(v) => { setCustomProtocol(v as "openai" | "anthropic"); setTestState({ status: "idle" }); }}
-					size="sm"
-					tone="cyan"
-				/>
-				<input
-					value={customBaseUrl}
-					onChange={(e) => { setCustomBaseUrl(e.target.value); setTestState({ status: "idle" }); }}
-					placeholder={customProtocol === "anthropic" ? t("settings.provider.anthropicBaseUrlPlaceholder") : t("settings.provider.openAIBaseUrlPlaceholder")}
-					className="rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-				/>
-			</div>
-			<div className="flex items-center gap-2">
-				<input
-					type={showKey ? "text" : "password"}
-					value={keyValue}
-					onChange={(e) => { setKeyValue(e.target.value); setTestState({ status: "idle" }); }}
-					placeholder={
-						editing
-							? t("settings.provider.editKeyPlaceholder")
-							: t("settings.provider.enterKey", { label: customName || t("settings.provider.customProvider") })
-					}
-					className="flex-1 rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-					onKeyDown={(e) => e.key === "Enter" && handleSave()}
-				/>
-				<button
-					onClick={() => setShowKey(!showKey)}
-					className="text-muted hover:text-fg transition-colors"
-					title={showKey ? t("settings.provider.hide") : t("settings.provider.show")}
-				>
-					{showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-				</button>
-			</div>
-			<textarea
-				value={customModels}
-				onChange={(e) => { setCustomModels(e.target.value); setTestState({ status: "idle" }); }}
-				placeholder={t("settings.provider.modelsPlaceholder")}
-				rows={3}
-				className="w-full resize-y rounded-md border border-border bg-surface px-3 py-2 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-			/>
-			{error && <p className="text-xs text-danger">{error}</p>}
-			{testState.status !== "idle" && (
-				<div className="select-text rounded-md border border-border bg-[#0f1725] px-3 py-2 font-mono text-xs leading-6">
-					<div className="text-sky-300">{t("settings.provider.testStart", { name: customName.trim() || t("settings.provider.customProvider") })}</div>
-					<div className="text-slate-300">{t("settings.provider.testAuthType")}</div>
-					<div className={testState.status === "error" ? "text-danger" : "text-success"}>
-						{testState.status === "running"
-							? t("settings.provider.testConnecting")
-							: testState.status === "success"
-								? t("settings.provider.testConnected")
-								: t("settings.provider.testFailed")}
-					</div>
-					<div className="text-cyan-300">
-						{t("settings.provider.testModel", {
-							model: testState.status === "running" ? testState.model : testState.result?.model ?? "",
-						})}
-					</div>
-					<div className="text-slate-400">{t("settings.provider.testMessage")}</div>
-					{testState.status !== "running" && testState.result?.response && (
-						<>
-							<div className="text-yellow-300">{t("settings.provider.testResponse")}</div>
-							<div className="whitespace-pre-wrap text-green-200">{testState.result.response}</div>
-						</>
-					)}
-					<div className="mt-2 border-t border-slate-600 pt-2">
-						<span className={testState.status === "success" ? "text-success" : testState.status === "running" ? "text-slate-300" : "text-danger"}>
-							{testState.status === "running"
-								? t("settings.provider.testRunning")
-								: testState.status === "success"
-									? t("settings.provider.testDone")
-									: testState.result?.message ?? testState.error ?? t("settings.provider.testFailed")}
-						</span>
-						{testState.status !== "running" && testState.result?.duration_ms !== undefined && (
-							<span className="ml-2 text-slate-400">
-								{t("settings.provider.testDuration", { ms: testState.result.duration_ms })}
-							</span>
-						)}
-					</div>
-				</div>
-			)}
-			<div className="flex items-center gap-2">
-				<Button size="sm" tone="neutral" onClick={handleTest} disabled={testState.status === "running" || saving}>
-					{testState.status === "running" ? t("settings.provider.testing") : t("settings.provider.testConnection")}
-				</Button>
-				<Button size="sm" onClick={handleSave} disabled={saving}>
-					{saving ? t("settings.provider.saving") : t("settings.provider.save")}
-				</Button>
-				<Button size="sm" tone="neutral" onClick={onCancel}>{t("settings.provider.cancel")}</Button>
-			</div>
-		</div>
-	);
-}
-
-function AddProviderInline({
-	available,
-	existingIds,
-	onSaved,
-	onCancel,
-}: {
-	available: ProviderInfo[];
-	existingIds: Set<string>;
-	onSaved: (providerId: string) => void;
-	onCancel: () => void;
-}) {
-	const { t } = useTranslation();
-	const [mode, setMode] = useState<"builtin" | "custom">("builtin");
-	const [selected, setSelected] = useState("");
-	const [keyValue, setKeyValue] = useState("");
-	const [showKey, setShowKey] = useState(false);
-	const [saving, setSaving] = useState(false);
-	const [error, setError] = useState("");
-
-	const providerOptions = available.map((p) => ({
-		value: p.id,
-		label: providerLabel(p),
-	}));
-
-	const selectedProvider = available.find((p) => p.id === selected);
-	const label = selectedProvider ? providerLabel(selectedProvider) : "";
-
-	const handleSave = useCallback(async () => {
-		if (!selected) {
-			setError(t("settings.provider.selectProvider"));
-			return;
-		}
-		if (!keyValue.trim()) {
-			setError(t("settings.provider.keyEmpty"));
-			return;
-		}
-		setSaving(true);
-		setError("");
-		try {
-			await setProviderApiKey(selected, keyValue.trim());
-			onSaved(selected);
-		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
-		} finally {
-			setSaving(false);
-		}
-	}, [selected, keyValue, onSaved, t]);
-
-	return (
-		<div className="border-b border-border/60 py-3">
-			<div className="mb-2 flex items-center justify-between gap-3">
-				<div className="text-xs font-medium text-fg">{t("settings.provider.addNew")}</div>
-				<div className="flex items-center gap-1">
-					<Button size="sm" tone={mode === "builtin" ? "accent" : "neutral"} onClick={() => { setMode("builtin"); setError(""); }}>
-						{t("settings.provider.builtinProvider")}
-					</Button>
-					<Button size="sm" tone={mode === "custom" ? "accent" : "neutral"} onClick={() => { setMode("custom"); setError(""); }}>
-						{t("settings.provider.customProvider")}
-					</Button>
-				</div>
-			</div>
-
-			{mode === "builtin" ? (
-				<>
-					<div className="flex items-center gap-2">
-						<div className="flex-1">
-							<PixelCombobox
-								value={selected}
-								options={providerOptions}
-								onChange={(v) => { setSelected(v); setError(""); }}
-								placeholder={t("settings.provider.selectProviderPlaceholder")}
-								size="sm"
-								emptyMessage={t("settings.provider.noMatch")}
-							/>
-						</div>
-						{!selected && (
-							<Button size="sm" tone="neutral" onClick={onCancel}>{t("settings.provider.cancel")}</Button>
-						)}
-					</div>
-					{selected && (
-						<div className="mt-3 space-y-2">
-							<div className="flex items-center gap-2">
-								<input
-									type={showKey ? "text" : "password"}
-									value={keyValue}
-									onChange={(e) => setKeyValue(e.target.value)}
-									placeholder={t("settings.provider.enterKey", { label })}
-									autoFocus
-									className="flex-1 rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
-									onKeyDown={(e) => e.key === "Enter" && handleSave()}
-								/>
-								<button
-									onClick={() => setShowKey(!showKey)}
-									className="text-muted hover:text-fg transition-colors"
-									title={showKey ? t("settings.provider.hide") : t("settings.provider.show")}
-								>
-									{showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-								</button>
-							</div>
-							{error && <p className="text-xs text-danger">{error}</p>}
-							<div className="flex items-center gap-2">
-								<Button size="sm" onClick={handleSave} disabled={saving}>
-									{saving ? t("settings.provider.saving") : t("settings.provider.save")}
-								</Button>
-								<Button size="sm" tone="neutral" onClick={onCancel}>{t("settings.provider.cancel")}</Button>
-							</div>
-						</div>
-					)}
-				</>
-			) : (
-				<CustomProviderForm existingIds={existingIds} onSaved={onSaved} onCancel={onCancel} />
-			)}
-		</div>
-	);
-}
-
 function ProviderTab({
 	isSetupMode = false,
+	usingPizza = false,
 	onConfigured,
+	onSelected,
 }: {
+	usingPizza?: boolean;
+	onSelected?: () => void;
 	isSetupMode?: boolean;
 	onConfigured?: () => void | Promise<void>;
 }) {
 	const { t } = useTranslation();
+	const desktop = isTauri() && !isSetupMode;
+	const navigate = useNavigate();
+	const poolStatus = usePool(false, usingPizza);
+	const [detail, setDetail] = useState<string | null>(null);
 	const [providers, setProviders] = useState<ProviderInfo[]>([]);
-	const [accountOptions, setAccountOptions] = useState<AuthLoginOption[]>([]);
+	const [adding, setAdding] = useState(false);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState("");
-	const [showAddInline, setShowAddInline] = useState(isSetupMode);
-	const [loginProvider, setLoginProvider] = useState<{ id: string; name: string } | null>(null);
-	const [authCategory, setAuthCategory] = useState<"account" | "apiKey" | null>(null);
 	// Models merged from the sidecar's live registry, keyed per provider for
 	// the expandable rows. `modelsLoaded` distinguishes "provider really has no
 	// models" from "sidecar data unavailable (not ready yet)".
@@ -1433,6 +925,13 @@ function ProviderTab({
 	const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
 	const refresh = useCallback(async () => {
+		// The native provider list and the sidecar registry are independent.
+		void getAvailableModels()
+			.then((r) => {
+				setModels(r.models);
+				setModelsLoaded(true);
+			})
+			.catch(() => setModelsLoaded(false));
 		try {
 			const list = await listProviders();
 			setProviders(list);
@@ -1442,25 +941,11 @@ function ProviderTab({
 		} finally {
 			setLoading(false);
 		}
-		// Best-effort: until the sidecar is ready (first-run setup, restart)
-		// this rejects and rows show a hint instead of a model list.
-		getAvailableModels()
-			.then((r) => {
-				setModels(r.models);
-				setModelsLoaded(true);
-			})
-			.catch(() => setModelsLoaded(false));
 	}, []);
 
 	useEffect(() => {
 		refresh();
 	}, [refresh]);
-
-	useEffect(() => {
-		listAuthLoginOptions()
-			.then((options) => setAccountOptions(options.filter((o) => o.kind === "account")))
-			.catch(() => setAccountOptions([]));
-	}, []);
 
 	const expandProvider = useCallback((id: string) => {
 		setExpandedIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
@@ -1475,169 +960,134 @@ function ProviderTab({
 	}, []);
 	const modelsFor = useCallback((id: string) => models.filter((m) => m.provider === id), [models]);
 
-	if (loading) {
-		return (
-			<Card>
-				<div className="text-sm text-muted">{t("settings.provider.loading")}</div>
-			</Card>
-		);
+	if ((loading || error) && !desktop) {
+		return <div className="space-y-4">
+			{isTauri() && <PizzaAccess status={poolStatus} onSelected={onSelected} />}
+			<Card><div className={cn("text-sm", error ? "text-danger" : "text-muted")}>
+				{error ? t("settings.provider.error", { error }) : t("settings.provider.loading")}
+			</div></Card>
+		</div>;
 	}
 
-	if (error) {
-		return (
-			<Card>
-				<div className="text-sm text-danger">{t("settings.provider.error", { error })}</div>
-			</Card>
-		);
-	}
-
-	const configured = providers.filter((p) => p.has_api_key);
-	const available = providers.filter((p) => !p.has_api_key);
-
-	const oauthSignedIn = new Set(
-		providers.filter((p) => p.has_api_key && p.auth_type === "oauth").map((p) => p.id),
-	);
-
+	const configured = providers.filter(p => p.has_api_key && p.id !== "pizza-api");
+	const selected = configured.find(p => p.id === detail);
 	// Leave for chat only in the first-run setup flow. Everywhere else we stay
 	// so the user can see the provider's model list and run connectivity tests;
 	// the bridge's reload_providers broadcast keeps the sidecar registry fresh
 	// without a restart.
-	const handleConfiguredInSetup = () => {
-		if (isSetupMode && onConfigured) void onConfigured();
+	const showProvider = (id: string) => {
+		setAdding(false);
+		if (desktop) setDetail(id);
+		else expandProvider(id);
 	};
+	const setup = (inline: boolean) => <ProviderSetup providers={providers} models={models}
+		onClose={inline ? undefined : () => setAdding(false)}
+		onManage={showProvider}
+		onSaved={id => {
+			showProvider(id);
+			void refresh();
+			if (desktop) void poolStatus.request({ op: "local" });
+			if (isSetupMode) void onConfigured?.();
+		}} />;
 
 	return (
 		<div className="space-y-6">
-			{loginProvider && (
-				<AccountLoginDialog
-					provider={loginProvider.id}
-					providerName={loginProvider.name}
-					onDone={(ok, message) => {
-						const id = loginProvider.id;
-						setLoginProvider(null);
-						refresh();
-						if (!ok && message) setError(message);
-						if (ok) expandProvider(id);
-						if (ok) handleConfiguredInSetup();
-					}}
-					onCancel={() => setLoginProvider(null)}
-				/>
-			)}
-			{authCategory === null ? (
-				<Card>
-					<div className="mb-3 text-sm font-medium text-fg">{t("settings.provider.chooseCategory")}</div>
-					<div className="grid gap-3 sm:grid-cols-2">
-						{accountOptions.length > 0 && (
-							<button
-								onClick={() => setAuthCategory("account")}
-								className="rounded-lg border border-border bg-surface p-4 text-left transition-colors hover:border-accent"
-							>
-								<div className="text-sm font-medium text-fg">{t("settings.provider.accountSection")}</div>
-								<div className="mt-1 text-xs text-muted">{t("settings.provider.accountSectionHint")}</div>
-							</button>
-						)}
-						<button
-							onClick={() => setAuthCategory("apiKey")}
-							className="rounded-lg border border-border bg-surface p-4 text-left transition-colors hover:border-accent"
-						>
-							<div className="text-sm font-medium text-fg">{t("settings.provider.apiKeySection")}</div>
-							<div className="mt-1 text-xs text-muted">{t("settings.provider.apiKeySectionHint")}</div>
-						</button>
+			{desktop && (
+				<div className="flex flex-wrap items-center justify-between gap-3">
+					<div>
+						<h1 className="text-xl font-semibold tracking-tight text-fg">{t("settings.tabs.provider")}</h1>
+						<p className="mt-1 text-xs leading-5 text-fg/65">{t("pool.useHint")}</p>
 					</div>
-				</Card>
-			) : authCategory === "account" ? (
-				<Card>
-					<div className="mb-3 flex items-center justify-between">
-						<div className="text-sm font-medium text-fg">{t("settings.provider.accountSection")}</div>
-						<Button size="sm" tone="neutral" onClick={() => setAuthCategory(null)}>
-							{t("common.back")}
-						</Button>
-					</div>
-					<div className="space-y-0">
-						{accountOptions.map((o) => (
-							<div key={o.id} className="flex items-center justify-between border-b border-border/60 py-3 last:border-0">
-								<div className="flex items-center gap-2">
-									<span className="text-sm font-medium text-fg">{o.name}</span>
-									{oauthSignedIn.has(o.id) ? (
-										<Badge tone="accent">{t("settings.provider.oauth")}</Badge>
-									) : (
-										<Badge tone="neutral">{t("settings.provider.notConfigured")}</Badge>
-									)}
-								</div>
-								{oauthSignedIn.has(o.id) ? (
-									<Button
-										size="sm"
-										tone="neutral"
-										onClick={() => {
-											void removeProviderApiKey(o.id)
-												.then(() => refresh())
-												.catch((e) => setError(e instanceof Error ? e.message : String(e)));
-										}}
-									>
-										{t("settings.provider.signOut")}
-									</Button>
-								) : (
-									<Button size="sm" onClick={() => setLoginProvider({ id: o.id, name: o.name })}>
-										{t("settings.provider.signIn")}
-									</Button>
-								)}
-							</div>
-						))}
-					</div>
-				</Card>
-			) : (
-			<Card>
-				<div className="mb-3 flex items-center justify-between">
-					<div className="text-sm font-medium text-fg">{t("settings.provider.apiKeySection")}</div>
-					<div className="flex items-center gap-2">
-						{!isSetupMode && (
-							<Button size="sm" iconLeft={<Plus className="h-3.5 w-3.5" />} onClick={() => setShowAddInline(true)}>
-								{t("settings.provider.addProvider")}
-							</Button>
-						)}
-						<Button size="sm" tone="neutral" onClick={() => setAuthCategory(null)}>
-							{t("common.back")}
-						</Button>
-					</div>
+					<button type="button" disabled={loading || !!error} onClick={() => setAdding(true)}
+						className="inline-flex items-center gap-1.5 rounded-lg bg-green-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-green-800 disabled:opacity-50">
+						<Plus size={15} />{t("settings.provider.addProvider")}
+					</button>
 				</div>
-
-				{showAddInline && (
-					<AddProviderInline
-						available={available}
-						existingIds={new Set(providers.map((p) => p.id))}
-						onSaved={(providerId) => {
-							setShowAddInline(false);
-							refresh();
-							expandProvider(providerId);
-							handleConfiguredInSetup();
-						}}
-						onCancel={() => setShowAddInline(false)}
-					/>
-				)}
-
-				{configured.length === 0 && !showAddInline && (
-					<div className="py-6 text-center">
-						<p className="text-xs text-muted">{t("settings.provider.noProviders")}</p>
-						<p className="mt-1 text-xs text-muted">{t("settings.provider.noProvidersHint")}</p>
-					</div>
-				)}
-
-				{configured.map((p) => (
-					<ProviderRow
-						key={p.id}
-						provider={p}
-						models={modelsFor(p.id)}
-						modelsAvailable={modelsLoaded}
-						expanded={expandedIds.has(p.id)}
-						onToggle={() => toggleExpanded(p.id)}
-						onRefresh={(expandId) => {
-							refresh();
-							if (expandId) expandProvider(expandId);
-						}}
-					/>
-				))}
-			</Card>
 			)}
+			{isTauri() && <PizzaAccess status={poolStatus} onSelected={onSelected} />}
+			{desktop && error && <div className="flex items-center justify-between gap-3 text-xs text-danger" role="alert">
+				{t("settings.provider.error", { error })}
+				<Button size="sm" onClick={() => void refresh()}>{t("account.localRefresh")}</Button>
+			</div>}
+			{desktop && loading && <p className="text-sm text-muted">{t("settings.provider.loading")}</p>}
+			{desktop && !loading && !error && (
+				<section className="space-y-3">
+					<div className="flex items-center justify-between">
+						<h2 className="text-sm font-semibold">{t("pool.direct")}</h2>
+						<span className="text-xs text-muted">{t("pool.connectedCount", { count: configured.length })}</span>
+					</div>
+					<Card className="divide-y divide-border overflow-hidden bg-bg p-0">
+						{!configured.length && <button type="button" className="w-full p-6 text-center text-sm text-muted hover:bg-surface"
+							onClick={() => setAdding(true)}>{t("pool.addFirst")}</button>}
+						{configured.map(p => {
+							const entries = modelsFor(p.id);
+							const suffix = poolStatus.state?.offers?.find(o => o.provider === p.id)?.keySuffix;
+							const oauth = p.auth_type === "oauth";
+							const invalid = poolStatus.state?.offers?.some(o => o.provider === p.id && o.disabled === "credential");
+							const ready = !invalid && modelsLoaded && entries.some(m => m.hasAuth !== false);
+							return <button key={p.id} onClick={() => setDetail(p.id)} type="button"
+								className="flex w-full items-center gap-3 px-4 py-4 text-left transition-colors hover:bg-surface">
+								<ProviderMark id={p.id} name={providerLabel(p)} />
+								<span className="min-w-0 flex-1">
+									<span className="block truncate text-sm font-semibold">{providerLabel(p)}</span>
+									<span className="mt-0.5 block text-xs text-fg/65">
+										{oauth ? t("pool.signedIn") : suffix ? "API Key · •••• " + suffix : t("settings.provider.apiKey")}
+									</span>
+								</span>
+								{modelsLoaded && <span className="text-xs text-muted">{t("settings.provider.modelCount", { count: entries.length })}</span>}
+								<span className={cn("hidden items-center gap-1.5 text-xs md:flex", ready ? "text-green-700 dark:text-green-400" : "text-muted")}>
+									<span className="size-1.5 rounded-full bg-current" />{t(invalid ? "pool.reconnect" : ready ? "pool.connected" : "pool.configured")}
+								</span>
+								<ChevronRight className="size-4 text-muted" />
+							</button>;
+						})}
+					</Card>
+					<p className="flex gap-1.5 text-xs leading-5 text-fg/65"><Info className="mt-0.5 size-3.5 shrink-0" />{t("pool.directHint")}</p>
+					{configured.length > 0 && <button type="button" onClick={() => navigate("/", { state: { pickModel: true } })}
+						className="inline-flex items-center gap-1 py-2 text-xs font-medium text-green-700 hover:underline dark:text-green-400">
+						{t("pool.switchChat")}<ArrowUpRight size={14} /></button>}
+					{selected && <Modal open onClose={() => setDetail(null)} title={providerLabel(selected)} size="lg">
+						<div className="max-h-[calc(100dvh-8rem)] overflow-y-auto">
+							<ProviderRow key={selected.id} provider={selected} models={modelsFor(selected.id)} modelsAvailable={modelsLoaded}
+								expanded onToggle={() => setDetail(null)} onSelected={onSelected} inDialog
+								provided={new Set(poolStatus.state?.offers?.filter(o => o.provider === selected.id && o.serving).map(o => o.model))}
+								onRefresh={id => { setDetail(id ?? null); void refresh(); void poolStatus.request({ op: "local" }); }} />
+							<div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+								<button onClick={() => navigate("/settings?page=account")} className="text-muted hover:text-fg">{t("pool.seeUsage")}</button>
+								{(selected.auth_type !== "oauth" || selected.id === "openai-codex") && <button type="button" className="inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400"
+									onClick={() => navigate("/settings?page=supply&source=" + encodeURIComponent(selected.id))}>{t("pool.goSupply")}<ArrowUpRight size={14} /></button>}
+							</div>
+						</div>
+					</Modal>}
+				</section>
+			)}
+			{!desktop && (
+				<section className="space-y-3">
+					<div className="flex items-center justify-between gap-3">
+						<h2 className="text-sm font-medium">{t("pool.direct")}</h2>
+						{configured.length > 0 && <Button size="sm" iconLeft={<Plus size={14} />} onClick={() => setAdding(true)}>{t("settings.provider.addProvider")}</Button>}
+					</div>
+					{configured.length > 0 && <Card className="bg-bg py-1">
+						{configured.map((p) => (
+							<ProviderRow
+								key={p.id}
+								provider={p}
+								models={modelsFor(p.id)}
+								modelsAvailable={modelsLoaded}
+								expanded={expandedIds.has(p.id)}
+								onToggle={() => toggleExpanded(p.id)}
+								onRefresh={(expandId) => {
+									refresh();
+									if (expandId) expandProvider(expandId);
+								}}
+							/>
+						))}
+					</Card>}
+					<p className="text-xs leading-5 text-fg/65">{t("pool.directHint")}</p>
+				</section>
+			)}
+			{adding && setup(false)}
+			{!desktop && !configured.length && <Card>{setup(true)}</Card>}
 		</div>
 	);
 }
@@ -1689,38 +1139,42 @@ function ExtensionMenuPage({ menu, onAction }: { menu: ExtensionMenuWire; onActi
 	);
 }
 
-type SettingsPageId = "account" | "general" | "voice" | "pet" | "scheduler" | "about" | "provider" | "plugins" | "storage";
+type SettingsPageId = "supply" | "account" | "general" | "voice" | "pet" | "scheduler" | "about" | "provider" | "plugins" | "storage";
 /** Static pages plus extension-contributed pages addressed as `ext:<menuId>`. */
 type SettingsPage = SettingsPageId | `ext:${string}`;
-const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["account", "general", "voice", "pet", "scheduler", "about", "provider", "plugins", "storage"];
+const SETTINGS_PAGE_IDS: readonly SettingsPageId[] = ["supply", "account", "general", "voice", "pet", "scheduler", "about", "provider", "plugins", "storage"];
 const EXT_PAGE_PREFIX = "ext:";
 
 export default function SettingsView({
 	state,
 	workspace,
 	onRestartSidecar,
+	onRefreshState,
 }: {
 	state: RpcSessionState | null;
 	workspace?: string;
 	onRestartSidecar?: () => Promise<void> | void;
+	onRefreshState?: () => void;
 }) {
 	const { t } = useTranslation();
 	const navigate = useNavigate();
 	const location = useLocation();
 	// Settings owns the full window (the app sidebar is hidden on this route),
 	// so the top bar clears the macOS traffic lights directly.
+	const serving = useServingModels();
 	const macPad = hasMacTrafficLights();
 	// First-run / unconfigured-key setup mode is signaled by ?setup=true in the
 	// URL. App.tsx redirects there when the sidecar reports state.model === undefined.
-	const isSetupMode = new URLSearchParams(location.search).get("setup") === "true";
+	const query = new URLSearchParams(location.search);
+	const isSetupMode = query.get("setup") === "true" && [null, "provider"].includes(query.get("page"));
 	const isRemoteWorkspace = isRemoteWorkspaceKey(workspace);
 	// The selected page lives in the URL (?page=) so refreshes, deep links and
 	// the top bar's back/forward buttons all agree on what is shown.
-	const pageParam = new URLSearchParams(location.search).get("page");
+	const pageParam = query.get("page");
 	// "updates" is the pre-rename id for the About page; keep accepting it so
 	// old deep links still land somewhere sensible.
 	// "ext:pet" predates the pet becoming a core page.
-	const normalizedPageParam = pageParam === "updates" ? "about" : pageParam === "ext:pet" ? "pet" : pageParam;
+	const normalizedPageParam = pageParam === "supply" && !isTauri() ? "general" : pageParam === "updates" ? "about" : pageParam === "ext:pet" ? "pet" : pageParam;
 	const page: SettingsPage = SETTINGS_PAGE_IDS.includes(normalizedPageParam as SettingsPageId)
 		? (normalizedPageParam as SettingsPageId)
 		: normalizedPageParam?.startsWith(EXT_PAGE_PREFIX)
@@ -1783,6 +1237,8 @@ export default function SettingsView({
 			items: [
 				{ id: "general", icon: SlidersHorizontal, label: t("settings.nav.general") },
 				{ id: "account", icon: CircleUserRound, label: t("account.title") },
+				{ id: "provider", icon: Box, label: t("settings.tabs.provider") },
+				...(isTauri() ? [{ id: "supply" as const, icon: HardDriveUpload, label: t("pool.provide") }] : []),
 				...(isTauri() ? [{ id: "voice" as const, icon: Mic, label: t("composer.voiceInput") }] : []),
 				{ id: "pet", icon: PawPrint, label: t("settings.nav.pet") },
 				{ id: "scheduler", icon: Clock, label: t("settings.nav.scheduler") },
@@ -1793,7 +1249,6 @@ export default function SettingsView({
 		{
 			label: t("settings.nav.groupIntegrations"),
 			items: [
-				{ id: "provider", icon: Key, label: t("settings.tabs.provider") },
 				{ id: "plugins", icon: Puzzle, label: t("layout.plugins") },
 			],
 		},
@@ -1811,7 +1266,9 @@ export default function SettingsView({
 	// The search box filters nav entries (Codex settings pattern).
 	const q = navSearch.trim().toLowerCase();
 	const visibleGroups = navGroups
-		.map((g) => ({ ...g, items: g.items.filter((i) => !q || i.label.toLowerCase().includes(q)) }))
+		.map((g) => ({ ...g, items: g.items.filter((i) => !q || i.label.toLowerCase().includes(q)
+			|| (i.id === "provider" && ("provider pizza api " + t("settings.provider.title")).toLowerCase().includes(q))
+			|| (i.id === "supply" && t("pool.earnings").toLowerCase().includes(q))) }))
 		.filter((g) => g.items.length > 0);
 
 	const activeExtMenu = page.startsWith(EXT_PAGE_PREFIX)
@@ -1822,12 +1279,14 @@ export default function SettingsView({
 		if (id === page) return;
 		const next = new URLSearchParams(location.search);
 		next.set("page", id);
+		next.delete("source");
 		navigate({ pathname: "/settings", search: next.toString() });
 	};
 
 	const pageTitle =
 		page === "general" ? t("settings.nav.general")
 		: page === "account" ? t("account.title")
+		: page === "supply" ? t("pool.provide")
 		: page === "voice" ? t("composer.voiceInput")
 		: page === "pet" ? t("settings.nav.pet")
 		: page === "scheduler" ? t("settings.nav.scheduler")
@@ -1924,6 +1383,7 @@ export default function SettingsView({
 									>
 										<item.icon className={cn("h-4 w-4 shrink-0", active ? "text-fg" : "text-muted")} />
 										<span className="truncate">{item.label}</span>
+										{item.id === "supply" && serving && <span className="ml-auto size-1.5 rounded-full bg-blue-500" />}
 									</button>
 								);
 							})}
@@ -1935,9 +1395,9 @@ export default function SettingsView({
 				    wider card-grid layout it was designed for. */}
 				<div data-settings-content className="scrollbar-hide min-h-0 min-w-0 flex-1 overflow-y-auto">
 					<div className={cn("mx-auto px-5 pb-16 pt-8 lg:px-10", page === "plugins" ? "max-w-5xl" : "max-w-4xl")}>
-						<h1 className="mb-6 text-xl font-semibold tracking-tight text-fg">
+						{page !== "supply" && !(page === "provider" && isTauri() && !isSetupMode && !isRemoteWorkspace) && <h1 className="mb-6 text-xl font-semibold tracking-tight text-fg">
 							{isSetupMode && page === "provider" ? t("settings.setup.title") : pageTitle}
-						</h1>
+						</h1>}
 
 						{isSetupMode && page === "provider" && (
 							<div className="mb-6">
@@ -1954,6 +1414,7 @@ export default function SettingsView({
 						)}
 
 						{page === "account" && <AccountPage />}
+						{page === "supply" && isTauri() && <ProvideModels key={query.get("source")} source={query.get("source") ?? undefined} />}
 						{page === "general" && <GeneralPage />}
 						{page === "scheduler" && <SchedulerPage />}
 						{page === "storage" && <StoragePage />}
@@ -1968,7 +1429,10 @@ export default function SettingsView({
 								</p>
 							</Card>
 						) : page === "provider" ? (
-							<ProviderTab isSetupMode={isSetupMode} onConfigured={handleConfigured} />
+							<div className="space-y-7">
+								<ProviderTab onSelected={onRefreshState} usingPizza={state?.model?.api === "pizza-inference"}
+									isSetupMode={isSetupMode} onConfigured={handleConfigured} />
+							</div>
 						) : null}
 						{page === "plugins" && <PluginsContent />}
 						{page === "voice" && isTauri() && <VoiceSettings />}

@@ -858,7 +858,9 @@ export class Reactor {
 			if (parentSignal?.aborted) abortCall();
 			else parentSignal?.addEventListener("abort", abortCall, { once: true });
 			let response: LLMResponse;
-			const streamingEnabled = this.config.streamingToolExecution !== false;
+			// A peer's stream is untrusted. Wait for validated completion and
+			// local approval even for commands normally considered read-only.
+			const streamingEnabled = this.config.streamingToolExecution !== false && this.config.model.provider !== "pizza-api";
 			let streamTracker: TurnTracker | undefined;
 			const streamedCalls: ReturnType<typeof extractToolCalls> = [];
 			let earlyDispatchBlocked = false;
@@ -1105,6 +1107,7 @@ export class Reactor {
 		const streamTracker = streamTrackerKey ? this.turnTrackers.get(streamTrackerKey) : undefined;
 
 		const payload = event.payload as {
+			model?: { provider: string };
 			content: unknown[];
 			stop_reason: string;
 			error_message?: string;
@@ -1232,9 +1235,11 @@ export class Reactor {
 			} catch (error) {
 				this._toolPreparationErrors.set(toolCall.id, error instanceof Error ? error.message : String(error));
 			}
-			const classification = this._toolPreparationErrors.has(toolCall.id)
+			const baseClassification = this._toolPreparationErrors.has(toolCall.id)
 				? { risk: "safe" as const, requires_approval: false, category: "shell_safe" as const, description: "Invalid tool arguments" }
 				: this.config.classifier.classify(toolCall.name, args, resolved);
+			const classification = payload.model?.provider === "pizza-api" && !this._toolPreparationErrors.has(toolCall.id)
+				? { ...baseClassification, requires_approval: true, force_approval: true } : baseClassification;
 			this._emit({
 				actor_id: "coder_agent",
 				type: "INTENT_TOOL_CALL",

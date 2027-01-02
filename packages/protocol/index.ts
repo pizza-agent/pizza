@@ -11,6 +11,8 @@
 export type { AccountRequest, AccountSnapshot, AccountUser, AccountUsage, UsageCounts } from "./account.js";
 import type { MobilePending, MobileRequest, MobileReply } from "./mobile.js";
 import type { AccountRequest, AccountSnapshot } from "./account.js";
+import type { InferenceRequest, InferenceState } from "./inference.js";
+export type { InferenceRequest, InferenceState, InferenceReceipt, NodeConfig, ModelOffer, PoolCatalog, PoolSummary, CacheRates, InferenceProtocol, NativeRoute, NativeCapabilities } from "./inference.js";
 export type { InteractionCard, InteractionField, InteractionAction, InteractionOption, InteractionAnswer, InteractionRecord, InteractionCapability } from "./interaction.js";
 import type { InteractionAnswer, InteractionRecord } from "./interaction.js";
 
@@ -318,12 +320,13 @@ export interface DelegationOrigin {
 
 export type RpcCommand =
 	| { id?: string; type: "account"; request: AccountRequest }
+	| { id?: string; type: "inference_pool"; request: InferenceRequest }
 	| { id?: string; type: "mobile_session"; workspaceId: string; access: string; request: MobileRequest }
 	| { id?: string; type: "mobile_alerts"; workspaceId: string; items: MobilePending[] }
 	// Prompting
 	| { id?: string; type: "delegation_reply"; message: string; origin: DelegationOrigin; inReplyTo: string }
 	| { id?: string; type: "prompt_audio"; audioB64: string; provider: string; modelId: string; sessionId: string }
-	| { id?: string; type: "prompt"; message: string; images?: unknown[]; files?: unknown[]; streamingBehavior?: "steer" | "followUp" }
+	| { id?: string; type: "prompt"; message: string; images?: unknown[]; files?: unknown[]; streamingBehavior?: "steer" | "followUp"; pizzaChat?: { sessionId: string; modelId: string } }
 	| { id?: string; type: "steer"; message: string; images?: unknown[]; files?: unknown[] }
 	| { id?: string; type: "follow_up"; message: string; images?: unknown[]; files?: unknown[] }
 	| { id?: string; type: "get_queued_messages" }
@@ -349,7 +352,7 @@ export type RpcCommand =
 	| { id?: string; type: "pet_action"; op: RpcPetOperation }
 
 	// Model
-	| { id?: string; type: "set_model"; provider: string; modelId: string }
+	| { id?: string; type: "set_model"; provider: string; modelId: string; pizzaAccount?: string; pizzaRoute?: string }
 	| { id?: string; type: "cycle_model" }
 	/** authOnly: return only models with configured auth (the registry holds ~1.6k models, ~260KB). */
 	| { id?: string; type: "get_available_models"; authOnly?: boolean }
@@ -830,6 +833,7 @@ export interface RpcTokenUsage {
 
 export type RpcResponse =
 	| { id?: string; type: "response"; command: "account"; success: true; data: AccountSnapshot }
+	| { id?: string; type: "response"; command: "inference_pool"; success: true; data: InferenceState }
 	| { id?: string; type: "response"; command: "mobile_session"; success: true; data: MobileReply }
 	| { id?: string; type: "response"; command: "mobile_alerts"; success: true }
 	// Prompting (async - events follow)

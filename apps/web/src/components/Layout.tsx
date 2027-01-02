@@ -1,4 +1,5 @@
-import { Outlet, useLocation } from "react-router-dom";
+import { Link, Outlet, useLocation } from "react-router-dom";
+import { useServingModels } from "@/lib/inference";
 import { Plus, MoreHorizontal, Pin, FolderOpen, Trash2, PanelLeft, Server, Pencil, Search, X, GitBranch, GitFork, ChevronRight, ChevronDown } from "lucide-react";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -142,6 +143,7 @@ export default function Layout({
 	// docks are hidden and the settings view provides its own "back to app".
 	const location = useLocation();
 	const isSettingsRoute = location.pathname.startsWith("/settings");
+	const serving = useServingModels();
 	const agentPet = usePet(!isSettingsRoute);
 	// macOS overlay title bar needs left padding so the collapse/expand
 	// buttons clear the traffic lights; other platforms have a normal title
@@ -881,6 +883,12 @@ export default function Layout({
 					})()}
 				</div>
 
+				{!isSettingsRoute && showSidebar && serving && (
+					<Link to="/settings?page=supply" className="mx-2 flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-blue-600 hover:bg-surface-2 dark:text-blue-400">
+						<span className="h-1.5 w-1.5 rounded-full bg-current" />{t("pool.servingHere")}
+						<ChevronRight className="ml-auto h-3 w-3" />
+					</Link>
+				)}
 				{!isSettingsRoute && showSidebar && <AccountMenu online={online} exited={sidecarExitCode !== null} />}
 			</aside>
 

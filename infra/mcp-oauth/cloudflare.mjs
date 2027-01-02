@@ -1,6 +1,7 @@
 import { AccountStore } from "./account.mjs";
 import { IOSHandoff } from "./ios-handoff.mjs";
 import { DurableObject } from "cloudflare:workers";
+export { PizzaInferencePool } from "./inference-pool.mjs";
 import worker, { GoogleOAuthSession as Session } from "./worker.mjs";
 
 export class GoogleOAuthSession extends DurableObject {
