@@ -24,6 +24,7 @@ import type { SessionListInfo } from "./core/session/session-listing.js";
 import { SettingsManager } from "./core/config/settings-manager.js";
 import { printTimings, resetTimings, time } from "./core/ops/timings.js";
 import { initTheme, stopThemeWatcher } from "../packages/tui/theme/theme.js";
+import { prefetchLoginShellPath } from "./utils/login-shell-path.js";
 import { isLocalPath } from "./utils/paths.js";
 
 // ── Lazy module handles ─────────────────────────────────────────────────
@@ -530,6 +531,7 @@ export async function main(args: string[], options?: MainOptions) {
 		const report = scanPizzaHome();
 		console.log(formatReport(report));
 		const { inspectShell, formatShellReport } = await import("./core/shell-doctor.js");
+		if (process.platform === "win32") await prefetchLoginShellPath();
 		console.log("");
 		console.log(formatShellReport(inspectShell()));
 		if (process.platform === "win32") {
@@ -767,6 +769,8 @@ export async function main(args: string[], options?: MainOptions) {
 		promptTemplates: resolveCliPaths(cwd, parsed.promptTemplates),
 		themes: resolveCliPaths(cwd, parsed.themes),
 	};
+	// Shell discovery in config and prompt generation is synchronous.
+	if (process.platform === "win32") await prefetchLoginShellPath();
 	const { AuthStorage } = await loadAuthStorage();
 	const authStorage = AuthStorage.create(join(agentDir, "auth.json"));
 

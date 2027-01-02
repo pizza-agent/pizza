@@ -13,8 +13,8 @@ import { platform } from "node:os";
  * `resolve_shell_path()` in apps/desktop/src/bridge.rs.
  *
  * Runs `<shell> -lic '<sentinel>$PATH'` with stdin wired to /dev/null and a
- * hard timeout, so a misbehaving rc file can't hang the process. The result is
- * captured once and cached for the lifetime of the process.
+ * hard timeout, so a misbehaving rc file can't hang the process. Windows uses
+ * the user and machine registry PATH instead. Both refresh in the background.
  */
 
 const CAPTURE_TIMEOUT_MS = 3000;
@@ -269,24 +269,28 @@ export function mergePathValues(...values: Array<string | undefined>): string {
 	return merged.join(delimiter);
 }
 
-/**
- * Resolve the login-shell PATH (cached, refreshed in the background after
- * {@link LOGIN_SHELL_PATH_TTL_MS}). Only the very first capture in a process
- * tree blocks. Returns undefined if no shell produced a PATH (caller should
- * then keep the inherited PATH).
- */
-export function resolveLoginShellPath(): string | undefined {
-	if (!loadCache()) {
-		if (platform() === "win32") return store(captureWindowsRegistryPath());
-		let path: string | undefined;
-		for (const shell of shellCandidates()) {
-			path = runShellCapturePath(shell);
-			if (path) break;
-		}
-		return store(path);
-	}
+/** Read an existing capture and refresh it if stale, without starting a cold lookup. */
+export function getCachedLoginShellPath(): string | undefined {
+	loadCache();
 	revalidateIfStale();
 	return cached?.path;
+}
+
+/** Resolve synchronously when no capture has been attempted or started yet. */
+export function resolveLoginShellPath(): string | undefined {
+	const current = getCachedLoginShellPath();
+	if (cached) return current;
+	if (platform() === "win32") {
+		// A sync caller cannot wait for the in-flight registry reads. Use the
+		// inherited PATH until they finish, without caching a failed capture.
+		return pending ? undefined : store(captureWindowsRegistryPath());
+	}
+	let path: string | undefined;
+	for (const shell of shellCandidates()) {
+		path = runShellCapturePath(shell);
+		if (path) break;
+	}
+	return store(path);
 }
 
 /**

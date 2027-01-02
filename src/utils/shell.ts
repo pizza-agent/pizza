@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
-import { spawn, spawnSync } from "child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { getBinDir } from "../config.js";
-import { mergePathValues, resolveLoginShellPath } from "./login-shell-path.js";
+import { getCachedLoginShellPath, mergePathValues, resolveLoginShellPath } from "./login-shell-path.js";
 
 export type ShellKind = "bash" | "powershell";
 
@@ -64,6 +64,7 @@ function shellCacheKey(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): strin
 		env.ProgramFiles ?? "",
 		env["ProgramFiles(x86)"] ?? "",
 		env.PATH ?? env.Path ?? "",
+		platform === "win32" ? getCachedLoginShellPath() ?? "" : "",
 		env.SystemRoot || env.windir || "",
 	].join("\u0000");
 }
@@ -158,8 +159,9 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 	const env = deps.env ?? process.env;
 	const exists = deps.exists ?? existsSync;
 	const lookupEnv = deps.lookupEnv;
-	const findBash = deps.findBash ?? ((lookup?: NodeJS.ProcessEnv) => findBashOnPath(platform, exists, lookup ?? lookupEnv ?? getShellEnv()));
-	const findPowerShell = deps.findPowerShell ?? ((lookup?: NodeJS.ProcessEnv) => findPowerShellOnPath(platform, exists, lookup ?? lookupEnv ?? getShellEnv()));
+	const findBash = deps.findBash ?? ((lookup = platform === "win32" ? getShellEnv() : env) =>
+		findBashOnPath(platform, exists, lookup));
+	const findPowerShell = deps.findPowerShell ?? ((lookup) => findPowerShellOnPath(platform, exists, lookup));
 
 	// 1. Check user-specified shell path
 	if (customShellPath) {
@@ -235,10 +237,12 @@ export function resolveShellConfig(customShellPath?: string, deps: ShellResoluti
 /** Resolve the shell configuration, caching the default (no custom path). */
 export function getShellConfig(customShellPath?: string): ShellConfig {
 	if (customShellPath) return resolveShellConfig(customShellPath);
-	const key = shellCacheKey(process.platform, process.env);
-	if (cachedDefaultShell?.key === key) return cachedDefaultShell.config;
+	if (cachedDefaultShell && cachedDefaultShell.key === shellCacheKey(process.platform, process.env)) {
+		return cachedDefaultShell.config;
+	}
 	const config = resolveShellConfig();
-	cachedDefaultShell = { key, config };
+	// The first PATH-based lookup may itself have populated the registry cache.
+	cachedDefaultShell = { key: shellCacheKey(process.platform, process.env), config };
 	return config;
 }
 
@@ -256,14 +260,11 @@ export function getShellDiagnostics(deps: ShellResolutionDeps = {}): ShellDiagno
 	const platform = deps.platform ?? process.platform;
 	const env = deps.env ?? process.env;
 	const exists = deps.exists ?? existsSync;
-	const lookupEnv = deps.lookupEnv;
-	const findBash = deps.findBash ?? ((lookup?: NodeJS.ProcessEnv) => findBashOnPath(platform, exists, lookup ?? lookupEnv ?? getShellEnv()));
-	const findPowerShell = deps.findPowerShell ?? ((lookup?: NodeJS.ProcessEnv) => findPowerShellOnPath(platform, exists, lookup ?? lookupEnv ?? getShellEnv()));
 
 	let config: ShellConfig | undefined;
 	let error: string | undefined;
 	try {
-		config = resolveShellConfig(undefined, { ...deps, platform, env, exists, findBash, findPowerShell });
+		config = resolveShellConfig(undefined, deps);
 	} catch (cause) {
 		error = cause instanceof Error ? cause.message : String(cause);
 	}
@@ -290,7 +291,8 @@ export function getShellDiagnostics(deps: ShellResolutionDeps = {}): ShellDiagno
 			...(programFiles ? [`${programFiles}\\PowerShell\\7\\pwsh.exe`] : []),
 			...(programFilesX86 ? [`${programFilesX86}\\PowerShell\\7\\pwsh.exe`] : []),
 		];
-		powerShell7 = powerShellCandidates.find((candidate) => exists(candidate)) ?? findPowerShell(lookupEnv) ?? undefined;
+		const findPowerShell = deps.findPowerShell ?? ((lookup) => findPowerShellOnPath(platform, exists, lookup));
+		powerShell7 = powerShellCandidates.find((candidate) => exists(candidate)) ?? findPowerShell(deps.lookupEnv) ?? undefined;
 	} else {
 		gitBash = config?.kind === "bash" && config.shell !== "sh" ? config.shell : undefined;
 	}
@@ -318,10 +320,8 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 	// agent was actually started in (an activated virtualenv, an nvm-selected
 	// node, a direnv-provisioned toolchain), and those must keep winning over
 	// whatever the login shell would have picked.
-	return {
-		...process.env,
-		[pathKey]: mergePathValues(binDir, currentPath, resolveLoginShellPath()),
-	};
+	const loginPath = resolveLoginShellPath();
+	return { ...process.env, [pathKey]: mergePathValues(binDir, currentPath, loginPath) };
 }
 
 /**
