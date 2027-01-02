@@ -43,13 +43,13 @@ struct MessageComposer: View {
 	@Binding var focused: Bool
 	let identifier: String
 	let destination: String
+	let workspace: String?
 	let connected: Bool
 	let running: Bool
 	let pendingApproval: Bool
 	let waiting: Bool
 	let sending: Bool
 	let send: () -> Void
-	let stop: (() -> Void)?
 	var needsSharingPermission = false
 	@State private var askInline = false
 	@State private var askExpanded = false
@@ -65,51 +65,28 @@ struct MessageComposer: View {
 	private var placeholder: String {
 		if !connected { return String(localized: "Offline. Keep writing your draft") }
 		if running || pendingApproval { return String(localized: "Draft your next message…") }
+		if let workspace { return String(localized: "Continue in \(workspace)") }
 		return String(localized: "Message Pizza")
 	}
 
 	var body: some View {
 		VStack(spacing: 6) {
-			if running {
-				HStack {
-					Label(pendingApproval ? String(localized: "Awaiting approval") : String(localized: "Working"), systemImage: pendingApproval ? "shield" : "waveform")
-						.foregroundStyle(.secondary)
-					Spacer()
-					if let stop {
-						Button(action: stop) {
-							Label("Stop", systemImage: "stop.fill")
-								.padding(.horizontal, 12).padding(.vertical, 6)
-								.background(Color.primary.opacity(0.065), in: Capsule())
-								.frame(minHeight: 40).contentShape(Rectangle())
-						}
-						.accessibilityLabel("Stop task")
-						.disabled(!connected || waiting)
-					}
-				}
-				.font(.subheadline.weight(.medium)).buttonStyle(.plain).padding(.horizontal, 6)
-			}
 			VStack(spacing: 0) {
-				HStack(alignment: .bottom, spacing: 0) {
-					editor(large: false).padding(.leading, 10).padding(.trailing, 4)
-					if !focused {
-						expandButton
-						sendButton
-					}
-				}
-				if focused { tools(large: false) }
+				editor(large: false).padding(.horizontal, 11)
+				tools(large: false)
 			}
 			.padding(6)
-			.background(Color.surface, in: RoundedRectangle(cornerRadius: 25, style: .continuous))
+			.background(Color.chatCanvas, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 			.overlay {
-				RoundedRectangle(cornerRadius: 25, style: .continuous)
-					.strokeBorder(draft.tooLong ? Color.red : focused ? Color.brand.opacity(0.6) : .primary.opacity(0.08),
+				RoundedRectangle(cornerRadius: 22, style: .continuous)
+					.strokeBorder(draft.tooLong ? Color.red : focused ? Color.primary.opacity(0.35) : .primary.opacity(0.14),
 								  lineWidth: focused || draft.tooLong ? 1.25 : 0.75)
 					.allowsHitTesting(false)
 			}
 			if !expanded { validation }
 		}
 		.padding(.horizontal, 14).padding(.vertical, 8)
-		.background(.background)
+		.background(Color.chatCanvas)
 		.layoutPriority(1)
 		.sheet(isPresented: $expanded) {
 			NavigationStack {
@@ -169,17 +146,35 @@ struct MessageComposer: View {
 		.accessibilityLabel("Expand editor").accessibilityIdentifier("composer.expand")
 	}
 
+	private func insertCode() {
+		text = selection.wrapInCode(text)
+		if expanded { expandedFocus = true } else { focused = true }
+	}
+
 	private func tools(large: Bool) -> some View {
 		HStack(spacing: 0) {
-			Button {
-				text = selection.wrapInCode(text)
-				if large { expandedFocus = true } else { focused = true }
-			} label: {
-				Image(systemName: "chevron.left.forwardslash.chevron.right")
-					.frame(width: 44, height: 44).contentShape(Rectangle())
+			if !large && !focused {
+				Menu {
+					if workspace == nil {
+						Button {
+							text = taskSummaryPrompt
+							focused = true
+						} label: { Label("Summarize tasks", systemImage: "list.bullet") }
+						.disabled(!text.isEmpty)
+					}
+					Button(action: insertCode) { Label("Insert code block", systemImage: "chevron.left.forwardslash.chevron.right") }
+				} label: {
+					Image(systemName: "plus").font(.title3).frame(width: 44, height: 44)
+				}
+				.disabled(marking || sending)
+				.accessibilityLabel("More tools").accessibilityIdentifier("composer.more")
+			} else {
+				Button(action: insertCode) {
+					Image(systemName: "chevron.left.forwardslash.chevron.right").frame(width: 44, height: 44)
+				}
+				.disabled(marking || sending)
+				.accessibilityLabel("Insert code block").accessibilityIdentifier("composer.code")
 			}
-			.disabled(marking || sending)
-			.accessibilityLabel("Insert code block").accessibilityIdentifier("composer.code")
 			if !large { expandButton }
 			Spacer(minLength: 2)
 			if large || draft.count >= 3600 {
@@ -188,7 +183,7 @@ struct MessageComposer: View {
 					.foregroundStyle(draft.tooLong ? Color.red : .secondary)
 					.accessibilityIdentifier("composer.count")
 			}
-			if !large || expandedFocus {
+			if large ? expandedFocus : focused {
 				Button {
 					if large { expandedFocus = false } else { focused = false }
 				} label: {
@@ -232,7 +227,7 @@ struct MessageComposer: View {
 	private var sendButton: some View {
 		Button(action: submit) {
 			ZStack {
-				Circle().fill(canSend ? Color.brand : Color.primary.opacity(0.09)).frame(width: 36, height: 36)
+				Circle().fill(canSend ? Color.primary : Color.primary.opacity(0.09)).frame(width: 36, height: 36)
 				if sending { ProgressView().controlSize(.small) }
 				else {
 					Image(systemName: "arrow.up").font(.system(size: 19, weight: .bold))

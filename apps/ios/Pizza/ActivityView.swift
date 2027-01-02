@@ -27,14 +27,15 @@ private struct ActivityEntry: Identifiable {
 
 struct ActivityView: View {
 	@Environment(CloudClient.self) private var cloud
-	@State private var filter = BrowserFilter()
+	@Environment(\.dismiss) private var dismiss
+	@State private var query = ""
 
 	var body: some View {
-		let term = filter.term
+		let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
 		let entries = ActivityEntry.entries(cloud.activity, workspaces: cloud.workspaces, query: term)
 		let days = Dictionary(grouping: entries) { Calendar.current.startOfDay(for: $0.event.date) }
 		VStack(spacing: 0) {
-			BrowserHeading(title: "Activity", prompt: "Search activity", filter: $filter)
+			BrowserSearch(prompt: "Search activity", query: $query).padding(.horizontal, 18).padding(.bottom, 16)
 			ScrollView {
 				LazyVStack(alignment: .leading, spacing: 22) {
 					if entries.isEmpty {
@@ -54,6 +55,8 @@ struct ActivityView: View {
 								let event = entry.event
 								Button {
 									let project = cloud.workspaces.first { $0.id == event.workspaceId }
+									guard project?.id == event.workspaceId else { return }
+									dismiss()
 									cloud.visit(project, session: event.sessionId)
 								} label: {
 									ActivityRow(entry: entry, last: entry.id == group.last?.id)
@@ -67,6 +70,8 @@ struct ActivityView: View {
 			.scrollDismissesKeyboard(.interactively)
 			.refreshable { await cloud.refresh() }
 		}.background(Color.desk)
+		.navigationTitle("Activity").navigationBarTitleDisplayMode(.inline)
+		.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
 	}
 
 	private func dayLabel(_ date: Date) -> String {

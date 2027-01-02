@@ -2,17 +2,20 @@ import AuthenticationServices
 import CryptoKit
 import UIKit
 
-struct PizzaUser: Codable {
+struct PizzaUser: Codable, Equatable {
 	let id: String
-	let displayName: String
+	var displayName: String
+	var avatarUrl: String?
+	var createdAt: Int64?
 }
 
 struct PizzaSession: Codable {
 	let token: String
-	let user: PizzaUser
+	var user: PizzaUser
 	let expiresAt: Double
 	// Local to this Keychain session. Ignore any value sent by the identity service.
 	var taskSharingVersion: Int?
+	var lastComputerSource: String?
 
 	var expired: Bool { expiresAt <= Date.now.timeIntervalSince1970 * 1000 }
 }
