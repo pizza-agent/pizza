@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 struct CloudComputer: Decodable, Identifiable, Equatable {
 	let id: String
@@ -79,6 +80,17 @@ private struct RelayFrame: Decodable {
 @MainActor @Observable
 final class CloudClient {
 	private(set) var user: PizzaUser?
+	private(set) var photo: UIImage?
+
+	func refreshPhoto() async {
+		guard let user, !isDemo else { return }
+		photo = ProfilePhoto.cached(user)
+		if let fresh = try? await ProfilePhoto.refresh(user), !Task.isCancelled, self.user == user {
+			ProfilePhoto.save(fresh, for: user)
+			photo = fresh
+		}
+	}
+
 	private var profileRevision = 0
 	private var syncingToken: String?
 	private var usageUpdatedAt = Date.distantPast
@@ -105,7 +117,8 @@ final class CloudClient {
 	private(set) var recentChats: [String: CloudChat] = [:]
 	private var demo: DemoRelay?
 	var isDemo: Bool { demo != nil }
-	var path: [PhonePage] = []
+	private var autoJoin = false
+	private var refreshingChat = false
 	var presentingComputers = false
 	var pendingVisit: CloudThread?
 	private var visitID: String?
@@ -120,12 +133,15 @@ final class CloudClient {
 		online = true
 		notice = nil
 		computers = relay.computers
+		autoJoin = true
+		joinIfPossible()
 	}
 
 	func addSampleComputer() {
 		guard let demo else { return }
 		demo.addComputer()
 		computers = demo.computers
+		joinIfPossible()
 	}
 
 	func offline(_ device: CloudComputer) -> Bool { demo?.offline(device) ?? false }
@@ -161,7 +177,7 @@ final class CloudClient {
 		   destination.to == nil || destination.to == snapshot.sessionId {
 			clearPending()
 		}
-		if path.last == .chat, visitID != nil || visitReview { resolveVisit() }
+		if visitID != nil || visitReview { resolveVisit() }
 	}
 
 	private func cache(_ snapshot: CloudChat, scope: String?) {
@@ -172,12 +188,11 @@ final class CloudClient {
 	}
 
 	// Explicit navigation only. A metadata row cannot activate a stale desktop thread.
-	func visit(_ project: CloudWorkspace?, session id: String? = nil, reviewPending: Bool = false, list: Bool = false) {
+	func visit(_ project: CloudWorkspace?, session id: String? = nil, reviewPending: Bool = false) {
 		guard let selected, !waiting else { return }
 		cancelTarget()
 		cancelVisit()
 		if workspace?.id != project?.id || unavailable { select(selected, workspace: project) }
-		path = [list ? .threads : .chat]
 		visitID = id
 		visitReview = reviewPending
 		resolveVisit()
@@ -285,7 +300,8 @@ final class CloudClient {
 		switchingThread = false
 		target = route
 		presentingComputers = false
-		path = [.chat]
+		autoJoin = false
+		cancelVisit()
 		navigation = UUID()
 		if online { locateApproval() }
 		else { open() }
@@ -363,13 +379,18 @@ final class CloudClient {
 		drafts[key] = text.isEmpty ? nil : text
 	}
 	var sendingPrompt: Bool { pending?.key != nil }
-	var connected: Bool { online && selected.map { computers.contains($0) } == true }
+	private var deviceOnline: Bool { online && selected.map { computers.contains($0) } == true }
+	var connected: Bool { deviceOnline && !refreshingChat }
 
 	func restore() {
 		guard credentials == nil, !signingIn else { return }
 		do {
 			guard let saved = try AccountAPI.read() else { return }
-			if saved.expired { try AccountAPI.save(nil); return }
+			if saved.expired {
+				ProfilePhoto.remove(saved.user)
+				try AccountAPI.save(nil)
+				return
+			}
 			activate(saved)
 		} catch { notice = LoginError.storage.localizedDescription }
 	}
@@ -420,6 +441,7 @@ final class CloudClient {
 				let data = try await AccountAPI.post("exchange", proof)
 				var session = try JSONDecoder().decode(PizzaSession.self, from: data)
 				session.taskSharingVersion = nil
+				session.lastComputerSource = nil
 				guard !Task.isCancelled else {
 					_ = try? await AccountAPI.post("logout", [:], token: session.token)
 					return
@@ -451,6 +473,7 @@ final class CloudClient {
 		guard !isDemo else { return }
 		credentials = session
 		user = session.user
+		autoJoin = true
 		open()
 	}
 
@@ -462,7 +485,8 @@ final class CloudClient {
 		overview = []
 		recentChats = [:]
 		mainPending = 0
-		path = []
+		autoJoin = false
+		refreshingChat = false
 		presentingComputers = false
 		cancelVisit()
 		let token = credentials?.token
@@ -472,6 +496,8 @@ final class CloudClient {
 		dismissBanner()
 		seenAlerts.removeAll()
 		review = nil
+		if let user, !sample { ProfilePhoto.remove(user) }
+		photo = nil
 		user = nil
 		profileRevision = 0
 		usage = nil
@@ -500,6 +526,37 @@ final class CloudClient {
 		}
 	}
 
+	private func applyProfile(_ profile: PizzaUser, revision: Int) {
+		guard revision >= profileRevision, profile.id == user?.id else { return }
+		profileRevision = revision
+		guard user != profile, var session = credentials else { return }
+		if let previous = user, previous.avatarUrl != profile.avatarUrl {
+			photo = nil
+			ProfilePhoto.remove(previous)
+		}
+		user = profile
+		session.user = profile
+		credentials = session
+		try? AccountAPI.save(session)
+	}
+
+	func rename(_ name: String) async throws {
+		let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !name.isEmpty, name.utf16.count <= 48 else { throw LoginError.invalid }
+		if isDemo { user?.displayName = name; return }
+		guard let token = credentials?.token else { throw LoginError.expired }
+		struct Result: Decodable { let user: PizzaUser; let revision: Int }
+		do {
+			let data = try await AccountAPI.post("rename", ["displayName": name], token: token)
+			let result = try JSONDecoder().decode(Result.self, from: data)
+			guard token == credentials?.token, result.user.id == user?.id else { throw LoginError.different }
+			applyProfile(result.user, revision: result.revision)
+		} catch LoginError.expired {
+			if token == credentials?.token { logout(expired: true) }
+			throw LoginError.expired
+		}
+	}
+
 	func refreshUsageIfNeeded() async {
 		guard Date.now.timeIntervalSince(usageUpdatedAt) >= 30 else { return }
 		await sync()
@@ -514,11 +571,10 @@ final class CloudClient {
 			let updated = try JSONDecoder().decode(CloudProfile.self, from: data)
 			guard credentials?.token == token, updated.user.id == user?.id,
 				updated.revision >= profileRevision else { return }
-			profileRevision = updated.revision
 			usage = UsageReport(rows: updated.usage.rows)
 			usageUpdatedAt = .now
 			usageSyncFailed = false
-			user = updated.user
+			applyProfile(updated.user, revision: updated.revision)
 		} catch LoginError.expired {
 			if credentials?.token == token { logout(expired: true) }
 		} catch {
@@ -597,7 +653,32 @@ final class CloudClient {
 		await sync()
 	}
 
-	func select(_ device: CloudComputer?, workspace project: CloudWorkspace? = nil, locating: Bool = false) {
+	// Only an explicit choice (or an unambiguous first connection) becomes
+	// the default. Push routes and transient WebSocket IDs must never replace it.
+	private func joinIfPossible() {
+		guard autoJoin, selected == nil, target == nil else { return }
+		let available = computers.filter { !offline($0) }
+		guard !available.isEmpty else { return }
+		autoJoin = false
+		if let source = credentials?.lastComputerSource {
+			if let device = computer(for: source) { select(device) }
+			else { notice = String(localized: "Your last computer is unavailable. Choose a computer to continue.") }
+		} else if available.count == 1 {
+			chooseComputer(available[0])
+		}
+	}
+
+	func chooseComputer(_ device: CloudComputer?) {
+		guard !waiting, device.map({ computers.contains($0) }) ?? true else { return }
+		autoJoin = false
+		select(device)
+		guard let device, var session = credentials, session.lastComputerSource != device.source else { return }
+		session.lastComputerSource = device.source
+		credentials = session
+		try? AccountAPI.save(session)
+	}
+
+	func select(_ device: CloudComputer?, workspace project: CloudWorkspace? = nil, locating: Bool = false, resuming: Bool = false) {
 		if !locating { cancelTarget() }
 		cancelVisit()
 		review = nil
@@ -615,7 +696,10 @@ final class CloudClient {
 		unavailable = false
 		handled.removeAll()
 		subscription = UUID().uuidString
-		chat = nil
+		// Keep the transcript and reading position across a reconnect to the
+		// same desktop, but require a fresh snapshot before any action.
+		refreshingChat = resuming && chat != nil
+		if !refreshingChat { chat = nil }
 		notice = nil
 		if let demo {
 			if device == nil { demo.leave(); online = true }
@@ -639,16 +723,17 @@ final class CloudClient {
 			return
 		}
 		if frame.type == "devices" {
-			let wasConnected = connected
+			let wasConnected = deviceOnline
 			computers = frame.devices ?? []
 			online = true
 			if !connected { clearPending() }
-			if target != nil && (!wasConnected || !connected) { locateApproval() }
-			else if !wasConnected && connected { select(selected, workspace: workspace) }
-			else if !connected, let source = selected?.source, let replacement = computer(for: source) {
+			if target != nil && (!wasConnected || !deviceOnline) { locateApproval() }
+			else if selected == nil { joinIfPossible() }
+			else if !wasConnected && deviceOnline { select(selected, workspace: workspace, resuming: true) }
+			else if !deviceOnline, let source = selected?.source, let replacement = computer(for: source) {
 				// Subscribe afresh and wait for the current snapshot. Pending
 				// commands, including decisions, are never replayed.
-				select(replacement, workspace: workspace)
+				select(replacement, workspace: workspace, resuming: true)
 			}
 			return
 		}
@@ -671,6 +756,7 @@ final class CloudClient {
 			}
 		} else if frame.type == "snapshot" || frame.type == "unavailable" {
 			guard workspace?.id == frame.workspaceId else { return }
+			refreshingChat = false
 			unavailable = frame.type == "unavailable"
 			if unavailable { chat = nil; clearPending(); cancelVisit(); cancelTarget(); return }
 			let next = try JSONDecoder().decode(CloudChat.self, from: data)

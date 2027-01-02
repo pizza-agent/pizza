@@ -2,13 +2,10 @@ import SwiftUI
 
 struct CloudView: View {
 	@Environment(CloudClient.self) private var cloud
-	@EnvironmentObject private var notifications: ApprovalNotifications
-	@State private var showNotifications = false
-	@State private var showAccount = false
-	@State private var tab = 0
 
 	var body: some View {
 		content
+			.task(id: cloud.user) { await cloud.refreshPhoto() }
 			.overlay(alignment: .top) {
 				if let route = cloud.alert,
 					let host = cloud.computers.first(where: { $0.source == route.source }) {
@@ -39,80 +36,25 @@ struct CloudView: View {
 	@ViewBuilder private var content: some View {
 		@Bindable var cloud = cloud
 		if let device = cloud.selected {
-			NavigationStack(path: $cloud.path) {
-				VStack(spacing: 0) {
-					bar
-					if !cloud.connected {
-						Button("Disconnected. Switch computers") { cloud.presentingComputers = true }
-							.font(.subheadline).padding(10)
-					}
-					if let notice = cloud.notice {
-						Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
-					}
-					TabView(selection: $tab) {
-						HomeView().tabItem { Label("Conversations", systemImage: "bubble.left.and.bubble.right") }.tag(0)
-						CloudWorkspaceView(showSessions: false, embedded: true)
-							.tabItem { Label("Workspaces", systemImage: "folder") }.tag(1)
-						ActivityView().tabItem { Label("Activity", systemImage: "clock") }.tag(2)
-					}
-					.id(device.id)
+			CloudConversation(device: device)
+				.id(device.source ?? device.id)
+				.sheet(isPresented: $cloud.presentingComputers) {
+					ComputerDirectory().presentationDragIndicator(.visible)
 				}
-				.background(Color.desk)
-				.toolbar(.hidden, for: .navigationBar)
-				.navigationDestination(for: PhonePage.self) { page in
-					switch page {
-					case .threads:
-						CloudWorkspaceView(showSessions: true, embedded: true)
-							.navigationBarTitleDisplayMode(.inline)
-					case .chat:
-						CloudConversation(device: device) { cloud.presentingComputers = true }
-							.toolbar(.hidden, for: .navigationBar)
-					}
-				}
-			}
-			.sheet(isPresented: $cloud.presentingComputers) { directory.presentationDragIndicator(.visible) }
-			.onChange(of: cloud.path) {
-				if cloud.path.last != .chat { cloud.cancelVisit(); cloud.cancelTarget(); cloud.review = nil }
-			}
-		} else { directory }
+		} else { ComputerDirectory() }
 	}
+}
 
-	private var bar: some View {
-		HStack(spacing: 7) {
-			PizzaPet().frame(width: 32, height: 32).accessibilityHidden(true)
-			Text("Pizza").font(.system(.title2, design: .rounded, weight: .bold)).tracking(-0.8)
-			if cloud.isDemo { Text("Demo").font(.caption.weight(.medium)).foregroundStyle(.secondary) }
-			Spacer(minLength: 0)
-			UsageLink(placement: .bar)
-			accountButton
-		}
-		.padding(.leading, 14).padding(.trailing, 12).padding(.top, 4)
-		.background(Color.desk)
-	}
+private struct ComputerDirectory: View {
+	@Environment(CloudClient.self) private var cloud
+	@EnvironmentObject private var notifications: ApprovalNotifications
+	@State private var showNotifications = false
 
-	private var accountButton: some View {
-		Button { showAccount = true } label: {
-			Text(verbatim: String((cloud.user?.displayName ?? "Pizza").prefix(1)).uppercased())
-				.font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
-				.dynamicTypeSize(...DynamicTypeSize.xxxLarge).lineLimit(1).minimumScaleFactor(0.7)
-				.frame(width: 31, height: 31).background(Color.brand.opacity(0.11), in: Circle())
-				.frame(width: 44, height: 44).contentShape(Rectangle())
-		}
-		.buttonStyle(.plain).accessibilityLabel("Account & Privacy")
-		.accessibilityIdentifier("cloud.account")
-		.sheet(isPresented: $showAccount) { CloudAccountView() }
-	}
-
-	private var directory: some View {
+	var body: some View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 24) {
 				HStack(spacing: 12) {
-					PizzaPet().frame(width: 48, height: 48).background(.background, in: Circle())
-					VStack(alignment: .leading, spacing: 3) {
-						Text(cloud.user?.displayName ?? "Pizza").font(.headline)
-						Text(cloud.isDemo ? String(localized: "Demo") : String(localized: "Pizza account")).font(.footnote).foregroundStyle(.secondary)
-					}
-					Spacer()
+					AccountButton()
 					if !cloud.isDemo {
 						Button { showNotifications = true } label: {
 							Image(systemName: notifications.enabled ? "bell.fill" : "bell")
@@ -123,9 +65,7 @@ struct CloudView: View {
 						.accessibilityIdentifier("cloud.notifications")
 						.sheet(isPresented: $showNotifications) { NotificationSettings() }
 					}
-					accountButton
 				}
-				if cloud.selected == nil { UsageLink() }
 				VStack(alignment: .leading, spacing: 7) {
 					Text(cloud.selected == nil ? String(localized: "My Computers") : String(localized: "Switch Computer")).font(.largeTitle.bold())
 					if !cloud.isDemo {
@@ -152,9 +92,7 @@ struct CloudView: View {
 							Button {
 								cloud.presentingComputers = false
 								if !current {
-									tab = 0
-									cloud.path = []
-									cloud.select(device)
+									cloud.chooseComputer(device)
 								}
 							} label: {
 								HStack(spacing: 14) {
@@ -203,8 +141,7 @@ struct CloudView: View {
 				if cloud.selected != nil {
 					Button("Back to My Computers") {
 						cloud.presentingComputers = false
-						cloud.path = []
-						cloud.select(nil)
+						cloud.chooseComputer(nil)
 					}.font(.subheadline.weight(.medium)).frame(minHeight: 44)
 				}
 				if let notice = cloud.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
@@ -219,58 +156,184 @@ struct CloudView: View {
 private struct CloudConversation: View {
 	@Environment(CloudClient.self) private var cloud
 	@Environment(\.dynamicTypeSize) private var typeSize
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	let device: CloudComputer
-	let switchDevice: () -> Void
-	private enum Browser: Identifiable {
-		case projects, sessions
-		var id: Self { self }
-	}
-	@State private var browser: Browser?
 	@State private var composing = false
-	@State private var branching = false
-	@Environment(\.dismiss) private var dismiss
+	@State private var sidebar = false
+	@State private var history = false
+	@State private var activity = false
+
+	private var main: Bool { cloud.workspace == nil }
+	private var needsAttention: Bool {
+		cloud.workspaces.contains { ($0.pending ?? 0) > 0 }
+			|| cloud.live?.contains { $0.pending > 0 && $0.workspaceId != nil } == true
+	}
+	private var historyNeedsAttention: Bool {
+		guard let chat = cloud.chat else { return false }
+		// Only flag conversations that can be reached from this history.
+		// Workspace totals may still include a decision that just completed.
+		return chat.sessions?.contains { $0.id != chat.sessionId && $0.pending > 0 } == true
+	}
+
+	private var attentionDot: some View {
+		Circle().fill(Color.brand).frame(width: 7, height: 7)
+			.overlay(Circle().stroke(Color.chatCanvas, lineWidth: 1.5)).offset(x: 3, y: -3)
+			.accessibilityHidden(true)
+	}
+
+	private func toggleSidebar(_ visible: Bool) {
+		composing = false
+		withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { sidebar = visible }
+	}
+
+	private func backOrOpen() {
+		if main { toggleSidebar(true) }
+		else if cloud.connected && !cloud.waiting {
+			composing = false
+			cloud.visit(nil)
+		}
+	}
 
 	var body: some View {
-		@Bindable var cloud = cloud
-		VStack(spacing: 0) {
-			HStack {
-				Button { dismiss() } label: {
-					Image(systemName: "chevron.left").frame(width: 44, height: 44)
-				}.accessibilityLabel("Back").accessibilityIdentifier("chat.back")
-				Spacer()
+		ZStack(alignment: .leading) {
+			conversation
+				.background(Color.chatCanvas.ignoresSafeArea())
+				.accessibilityHidden(sidebar)
+				.simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { drag in
+					if drag.startLocation.x < 20 && drag.translation.width > 45 && abs(drag.translation.height) < drag.translation.width {
+						backOrOpen()
+					}
+				})
+			if sidebar {
+				Color.black.opacity(0.38).ignoresSafeArea().onTapGesture { toggleSidebar(false) }
+					.transition(.opacity)
+				GeometryReader { bounds in
+					WorkspaceSidebar(close: { toggleSidebar(false) }, openActivity: {
+						toggleSidebar(false)
+						activity = true
+					})
+					.frame(width: min(390, bounds.size.width * 0.86), height: bounds.size.height)
+				}
+				.transition(.move(edge: .leading))
+				.simultaneousGesture(DragGesture(minimumDistance: 18).onEnded { value in
+					if value.translation.width < -45 && abs(value.translation.height) < -value.translation.width {
+						toggleSidebar(false)
+					}
+				})
+			}
+		}
+		.onChange(of: cloud.workspace?.id) { sidebar = false; composing = false }
+		.sheet(isPresented: $activity) { NavigationStack { ActivityView() }.presentationDragIndicator(.visible) }
+		.sheet(isPresented: $history) { ConversationHistory().presentationDragIndicator(.visible) }
+	}
+
+	private var header: some View {
+		HStack(spacing: 6) {
+			Button(action: backOrOpen) {
+				Group {
+					if main {
+						Image(systemName: "sidebar.left").font(.title3)
+							.overlay(alignment: .topTrailing) { if needsAttention { attentionDot } }
+					} else {
+						HStack(spacing: 0) {
+							Image(systemName: "chevron.left").font(.subheadline.bold())
+							PizzaPet().frame(width: 30, height: 30)
+						}
+					}
+				}.frame(width: 44, height: 44).contentShape(Rectangle())
+			}
+			.accessibilityLabel(main ? "Open sidebar" : "Back to Pizza")
+			.accessibilityValue(main && needsAttention ? String(localized: "Needs approval") : "")
+			.accessibilityIdentifier(main ? "cloud.workspaces" : "chat.back")
+			.disabled(!main && (cloud.waiting || !cloud.connected))
+			Spacer(minLength: 0)
+			Button(action: switchDevice) {
+				VStack(spacing: 0) {
+					if main {
+						HStack(spacing: 2) {
+							PizzaPet(smiling: cloud.chat?.running == true).frame(width: 28, height: 28)
+							Text("Pizza").font(.system(.headline, design: .monospaced))
+							if cloud.isDemo { Text("Demo").font(.caption2).foregroundStyle(.secondary).padding(.leading, 3) }
+						}
+					} else {
+						Text(verbatim: cloud.thread?.label ?? cloud.workspaceName).font(.headline).lineLimit(1)
+					}
+					HStack(spacing: 5) {
+						Circle().fill(cloud.connected ? Color.success : .gray).frame(width: 7, height: 7)
+						if let project = cloud.workspace {
+							Text(verbatim: project.name).truncationMode(.middle)
+							Text(verbatim: "·")
+						}
+						Text(verbatim: device.name).truncationMode(.middle).layoutPriority(1)
+						Image(systemName: "chevron.down").font(.caption2.bold())
+					}.lineLimit(1).font(.caption).foregroundStyle(.secondary)
+				}.frame(minHeight: 48).contentShape(Rectangle())
+			}.accessibilityIdentifier("cloud.switch")
+			.disabled(cloud.waiting)
+			Spacer(minLength: 0)
+			Button { composing = false; history = true } label: {
+				Image(systemName: "clock.arrow.circlepath").font(.title3)
+					.overlay(alignment: .topTrailing) { if historyNeedsAttention { attentionDot } }
+					.frame(width: 44, height: 44).contentShape(Rectangle())
+			}
+			.accessibilityLabel("Conversation history")
+			.accessibilityValue(historyNeedsAttention ? String(localized: "Needs approval") : "")
+			.accessibilityIdentifier("cloud.sessions")
+			.disabled(!cloud.supportsWorkspaces || cloud.waiting || cloud.chat == nil || !cloud.connected || cloud.pendingVisit != nil || cloud.requestedThread != nil)
+		}
+		.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 5)
+	}
+
+	private func switchDevice() {
+		composing = false
+		cloud.presentingComputers = true
+	}
+
+	private func taskControls(_ chat: CloudChat) -> some View {
+		HStack(spacing: 12) {
+			if let item = cloud.approvals.first {
 				Button {
 					composing = false
-					switchDevice()
+					cloud.review = item
 				} label: {
-					VStack(spacing: 4) {
-						Text(cloud.workspaceName).font(.headline).lineLimit(1)
-						HStack(spacing: 6) {
-							Circle().fill(cloud.connected ? Color.green : .gray).frame(width: 8, height: 8)
-							Text(device.name).lineLimit(1)
-							Image(systemName: "chevron.down")
-						}.font(.caption).foregroundStyle(.secondary)
+					HStack(spacing: 10) {
+						Image(systemName: "hand.raised").foregroundStyle(Color.brand)
+						VStack(alignment: .leading, spacing: 3) {
+							Text(item.action).fontWeight(.medium)
+							Text(verbatim: item.desktopOnly ? String(localized: "Review on your computer") : item.detail)
+								.font(.caption.monospaced()).lineLimit(1).foregroundStyle(.secondary)
+						}
+						Spacer(minLength: 0)
+						Text("Review").fontWeight(.semibold).foregroundStyle(Color.brand)
 					}
-					.frame(minHeight: 48)
-				}.accessibilityIdentifier("cloud.switch")
-				Spacer()
-				if let chat = cloud.chat, !chat.running, chat.messages.contains(where: { $0.role == "user" && $0.id != nil }) {
-					Button { composing = false; branching = true } label: {
-						Image(systemName: "arrow.triangle.branch").frame(width: 44, height: 44)
-					}.accessibilityLabel("Branch").accessibilityIdentifier("chat.branch")
-						.disabled(cloud.waiting || !cloud.connected || cloud.pendingVisit != nil || cloud.requestedThread != nil)
-						.sheet(isPresented: $branching) { BranchPicker(chat: chat) }
-				} else if cloud.supportsWorkspaces && cloud.chat != nil {
-					PizzaPet(smiling: cloud.chat?.running == true).frame(width: 44, height: 44)
-				} else {
-					Button {
-						composing = false
-						browser = .projects
-					} label: {
-						Image(systemName: "square.grid.2x2").font(.title3).frame(width: 44, height: 44)
-							.background(Color.canvas.opacity(0.8), in: Circle())
-					}.accessibilityLabel("Workspaces").accessibilityIdentifier("cloud.workspaces")
+					.padding(12).background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
 				}
-			}.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 4).background(headerColor)
+				.accessibilityHint("Awaiting approval")
+				.accessibilityIdentifier("cloud.approval." + item.id)
+			} else {
+				ProgressView().controlSize(.small)
+				Text("Working").foregroundStyle(.secondary)
+				Spacer()
+			}
+			if chat.running, let turn = chat.turnId, let key = cloud.draftKey {
+				Button { cloud.stopTask(turn, for: key) } label: {
+					Label("Stop", systemImage: "stop.fill")
+						.padding(.horizontal, 12).padding(.vertical, 7)
+						.background(Color.primary.opacity(0.065), in: Capsule())
+						.frame(minHeight: 44).contentShape(Rectangle())
+				}
+				.accessibilityLabel("Stop task")
+			}
+		}
+		.font(.subheadline).buttonStyle(.plain)
+		.disabled(cloud.waiting).padding(.horizontal, 16)
+	}
+
+	private var conversation: some View {
+		@Bindable var cloud = cloud
+		return VStack(spacing: 0) {
+			header.id(cloud.workspace?.id)
+			Divider()
 			if let target = cloud.pendingVisit ?? cloud.requestedThread {
 				let reviewing = cloud.requestedThread != nil
 				Spacer()
@@ -286,7 +349,7 @@ private struct CloudConversation: View {
 							.frame(maxWidth: .infinity)
 					}
 					.buttonStyle(PrimaryButton()).disabled(!cloud.connected || cloud.waiting)
-					Button("Cancel") { cloud.cancelVisit(); cloud.cancelTarget(); dismiss() }
+					Button("Cancel") { cloud.cancelVisit(); cloud.cancelTarget() }
 				}
 				.multilineTextAlignment(.center).padding(32)
 				Spacer()
@@ -295,49 +358,9 @@ private struct CloudConversation: View {
 				ProgressView("Loading conversation…")
 				Spacer()
 			} else if let chat = cloud.chat {
-				if cloud.supportsWorkspaces {
-					HStack(spacing: 8) {
-						Button {
-							composing = false
-							browser = .projects
-						} label: {
-							Label("Workspaces", systemImage: "folder").font(.subheadline.weight(.medium))
-						}
-						.accessibilityIdentifier("cloud.workspaces")
-						Divider().frame(height: 16)
-						Button {
-							composing = false
-							browser = .sessions
-						} label: {
-							HStack {
-								Text(cloud.thread?.label ?? String(localized: "Current conversation")).lineLimit(1).foregroundStyle(Color.primary)
-								Spacer()
-								Image(systemName: "chevron.up.chevron.down")
-							}.font(.subheadline).foregroundStyle(Color.secondary).frame(minHeight: 44).contentShape(Rectangle())
-						}.accessibilityIdentifier("cloud.sessions")
-					}.padding(.horizontal, 18)
-					Divider()
-				}
 				Transcript(chat: chat, composing: $composing)
-				if cloud.connected, let item = cloud.approvals.first {
-					Button {
-						composing = false
-						cloud.review = item
-					} label: {
-						HStack(spacing: 12) {
-							Image(systemName: "hand.raised").foregroundStyle(Color.brand)
-							VStack(alignment: .leading, spacing: 4) {
-								Text(item.action).font(.subheadline.weight(.medium))
-								Text(verbatim: item.desktopOnly ? String(localized: "Review on your computer") : item.detail)
-									.font(.caption.monospaced()).lineLimit(1).foregroundStyle(.secondary)
-							}
-							Spacer()
-							Text("Review").font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
-						}
-						.padding(14).background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-					}
-					.buttonStyle(.plain).padding(.horizontal, 14).accessibilityIdentifier("cloud.approval." + item.id)
-					.disabled(cloud.waiting)
+				if cloud.connected, chat.running || !cloud.approvals.isEmpty {
+					taskControls(chat)
 				}
 			} else if cloud.unavailable {
 				Spacer()
@@ -361,17 +384,13 @@ private struct CloudConversation: View {
 				MessageComposer(
 					text: Binding(get: { cloud.draft(for: key) }, set: { cloud.editDraft($0, for: key) }),
 					focused: $composing, identifier: "cloud.composer",
-					destination: device.name + " · " + cloud.workspaceName,
+					destination: device.name + " · " + cloud.workspaceName, workspace: cloud.workspace?.name,
 					connected: cloud.connected, running: chat.running, pendingApproval: !cloud.approvals.isEmpty,
 					waiting: cloud.waiting, sending: cloud.sendingPrompt,
 					send: { cloud.submitDraft(key) },
-					stop: chat.turnId.map { turn in { cloud.stopTask(turn, for: key) } },
 					needsSharingPermission: !cloud.sharingAllowed
 				).id(key)
 			}
-		}
-		.sheet(item: $browser) { page in
-			CloudWorkspaceView(showSessions: page == .sessions).presentationDragIndicator(.visible)
 		}
 		.sheet(item: $cloud.review) { item in
 			// A half-height sheet on a short phone can put even a one-line

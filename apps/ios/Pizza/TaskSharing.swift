@@ -17,7 +17,7 @@ struct TaskSharing: View {
 					row("sparkles", "AI and tool providers",
 						"Your computer may share prompts, code, file excerpts and tool results with the third-party AI and tool providers configured in Pizza Desktop. Check those providers before sharing personal data.")
 					row("person.crop.circle", "Your choice",
-						"This applies to all your computers for this sign-in on this iPhone. You can withdraw permission in Account & Privacy. This won’t stop tasks already running.")
+						"This applies to all your computers for this sign-in on this iPhone. You can withdraw permission in Privacy & Data. This won’t stop tasks already running.")
 					Link("Privacy Policy", destination: PizzaLinks.privacy)
 					if failed { Text(LoginError.storage.localizedDescription).foregroundStyle(.red) }
 				}
